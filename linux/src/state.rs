@@ -127,16 +127,15 @@ impl LinuxWorkbenchState {
         let config_dir = vault_path
             .parent()
             .map_or_else(|| PathBuf::from("."), PathBuf::from);
-        let theme = std::fs::read_to_string(config_dir.join("theme")).ok().map_or(
-            ThemeVariant::Dark,
-            |s| {
+        let theme = std::fs::read_to_string(config_dir.join("theme"))
+            .ok()
+            .map_or(ThemeVariant::Dark, |s| {
                 if s.trim().eq_ignore_ascii_case("light") {
                     ThemeVariant::Light
                 } else {
                     ThemeVariant::Dark
                 }
-            },
-        );
+            });
         let server_origin = std::fs::read_to_string(config_dir.join("server_origin"))
             .ok()
             .map(|s| s.trim().trim_end_matches('/').to_owned())

@@ -37,17 +37,25 @@ repository = "https://github.com/Pixel-Haven/TermBase"
 homepage = "https://termbase.app"
 
 [workspace.dependencies]
+aws-lc-rs = { version = "1.12", default-features = false, features = ["aws-lc-sys"] }
+base64 = "0.22"
+libc = "0.2"
+regex = "1.11"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
+zeroize = { version = "1.8", features = ["derive"] }
 
 # Workspace crates currently referenced across the workspace
 tb-core = { path = "core/crates/tb-core" }
 tb-term = { path = "core/crates/tb-term" }
+tb-pty = { path = "core/crates/tb-pty" }
 tb-safemode = { path = "core/crates/tb-safemode" }
 tb-records = { path = "core/crates/tb-records" }
 tb-keys = { path = "core/crates/tb-keys" }
 tb-cloud-api = { path = "core/crates/tb-cloud-api" }
+tb-import = { path = "core/crates/tb-import" }
+tb-mcp = { path = "core/crates/tb-mcp" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

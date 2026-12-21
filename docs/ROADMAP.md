@@ -40,13 +40,13 @@
 
 **Goal:** Complete UI-free engine powering every OS shell.
 
-- [ ] `tb-core` & `tb-term`: Clean-room VT100/xterm-256color/24-bit Truecolor emulator (ring scrollback, reflow, SGR, Unicode grapheme/CJK width, OSC 7/8/52/133, `DEC 2026` synchronized output, dirty-row bitset, scrollback search).
-- [ ] Protocol transports: `tb-ssh` (`russh` over `aws-lc-rs`, pubkey/cert/FIDO2/2FA/agent, strict host-key pinning, multiplexing), `tb-sftp` (pipelined local↔remote & direct remote↔remote streaming, chmod, atomic remote edit), `tb-mosh`, `tb-telnet`, `tb-serial`, `tb-pty`.
-- [ ] `tb-jump`, `tb-tunnel` (`-L`/`-R`/`-D` SOCKS5 with live telemetry), `tb-hooks` (pre-connect/post-disconnect with crash/force-quit PID/PGID teardown ledger), and `tb-snippets` (parameterized templates + MultiExec broadcast).
-- [ ] `tb-safemode`: Destructive command analyzer (`rm -rf`, `mkfs`, `dd`, `shutdown`, `kubectl delete`, `DROP DATABASE`, custom regex) + risk verdicts.
-- [ ] `tb-import`: `~/.ssh/config` (with `Include` globs), Termius JSON/CSV, and PuTTY session/key importers.
-- [ ] `tb-keys` (zero-I/O Suite `v1` / `tb1` HPKE X25519 + AES-256-GCM + Ed25519 + backward-chaining Key Ring + destination-bound secret envelopes + SAS/QR KAT vectors), `tb-records`, `tb-storage`, `tb-cloud-api`, `tb-account`, and `tb-sync` (live integration tested against `M1` `termbase-cloud`).
-- [ ] `tb-ai` (BYOK OpenAI/Gemini/Claude/Ollama + Cloudflare free daily tier), `tb-mcp` (local authenticated MCP server with Safe Mode gate), `tb-cli` (`termbase`), and `tb-ffi` (UniFFI + Zero-Copy C Terminal Frame ABI).
+- [x] `tb-core` & `tb-term`: Clean-room VT100/xterm-256color/24-bit Truecolor emulator (ring scrollback, reflow, SGR, Unicode grapheme/CJK width, OSC 7/8/52/133, `DEC 2026` synchronized output, dirty-row bitset, scrollback search).
+- [x] Protocol transports: `tb-ssh` (`russh` over `aws-lc-rs`, pubkey/cert/FIDO2/2FA/agent, strict host-key pinning, multiplexing), `tb-sftp` (pipelined local↔remote & direct remote↔remote streaming, chmod, atomic remote edit), `tb-mosh`, `tb-telnet`, `tb-serial`, `tb-pty`.
+- [x] `tb-jump`, `tb-tunnel` (`-L`/`-R`/`-D` SOCKS5 with live telemetry), `tb-hooks` (pre-connect/post-disconnect with crash/force-quit PID/PGID teardown ledger), and `tb-snippets` (parameterized templates + MultiExec broadcast).
+- [x] `tb-safemode`: Destructive command analyzer (`rm -rf`, `mkfs`, `dd`, `shutdown`, `kubectl delete`, `DROP DATABASE`, custom regex) + risk verdicts.
+- [x] `tb-import`: `~/.ssh/config` (with `Include` globs), Termius JSON/CSV, and PuTTY session/key importers.
+- [x] `tb-keys` (zero-I/O Suite `v1` / `tb1` HPKE X25519 + AES-256-GCM + Ed25519 + backward-chaining Key Ring + destination-bound secret envelopes + SAS/QR KAT vectors), `tb-records`, `tb-storage`, `tb-cloud-api`, `tb-account`, and `tb-sync` (live integration tested against `M1` `termbase-cloud`).
+- [x] `tb-ai` (BYOK OpenAI/Gemini/Claude/Ollama + Cloudflare free daily tier), `tb-mcp` (local authenticated MCP server with Safe Mode gate), `tb-cli` (`termbase`), and `tb-ffi` (UniFFI + Zero-Copy C Terminal Frame ABI).
 
 **Exit Criteria:** All Rust crates pass `fmt`, `clippy -D warnings`, unit/property tests, Suite `v1` KAT vectors, live SSH/SFTP/tunnel containerized tests, and live E2EE Personal + Org/Team sync round-trips against `termbase-cloud`.
 

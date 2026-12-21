@@ -1,6 +1,6 @@
 [package]
 name = "tb-cli"
-description = "TermBase command-line interface (ssh, sftp, tunnel, import, sync, mcp)."
+description = "TermBase command-line interface (ssh, sftp, tunnel, import, sync, safemode, keygen, mcp)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,12 @@ name = "termbase"
 path = "src/main.rs"
 
 [dependencies]
+serde_json.workspace = true
 tb-core.workspace = true
+tb-import.workspace = true
+tb-keys.workspace = true
+tb-mcp.workspace = true
+tb-safemode.workspace = true
 
 [lints]
 workspace = true

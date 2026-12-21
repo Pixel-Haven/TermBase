@@ -1,0 +1,45 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Environment & Secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.mobileprovision
+
+# Rust
+target/
+**/*.rs.bk
+*.pdb
+
+# Go
+cloud/bin/
+cloud/coverage.out
+
+# Apple / Swift
+apple/.build/
+apple/dist/
+apple/DerivedData/
+*.xcarchive
+*.ipa
+*.dmg
+
+# Windows / .NET
+windows/**/bin/
+windows/**/obj/
+*.msix
+*.appx
+
+# Linux packaging
+linux/target/
+*.AppImage
+*.flatpak
+.flatpak-builder/

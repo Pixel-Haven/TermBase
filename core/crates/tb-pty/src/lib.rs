@@ -76,6 +76,7 @@ impl LocalPtySession {
             unsafe {
                 libc::close(master);
                 libc::setsid();
+                #[allow(clippy::useless_conversion)]
                 let _ = libc::ioctl(slave, libc::TIOCSCTTY.into(), 0);
                 libc::dup2(slave, 0);
                 libc::dup2(slave, 1);

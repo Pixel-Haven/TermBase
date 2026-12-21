@@ -196,11 +196,30 @@ jobs:
           Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path $appDir, $cliDir | Out-Null
 
-          dotnet publish windows/TermBase.WinUI/TermBase.WinUI.csproj `
-            -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 `
-            -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
-            -p:SelfContained=true -p:PublishAot=false `
-            -p:Version=$env:VERSION -o $appDir
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = if (Test-Path $vswhere) {
+            & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+          }
+          if ($msbuild -and (Test-Path $msbuild)) {
+            Write-Host "Using MSBuild: $msbuild"
+            & $msbuild "windows/TermBase.WinUI/TermBase.WinUI.csproj" `
+              /restore /t:Publish `
+              /p:Configuration=Release /p:Platform=x64 `
+              /p:RuntimeIdentifier=win-x64 `
+              /p:WindowsPackageType=None `
+              /p:WindowsAppSDKSelfContained=true `
+              /p:SelfContained=true `
+              /p:PublishAot=false `
+              /p:Version=$env:VERSION `
+              /p:PublishDir="$appDir\"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            dotnet publish windows/TermBase.WinUI/TermBase.WinUI.csproj `
+              -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 `
+              -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
+              -p:SelfContained=true -p:PublishAot=false `
+              -p:Version=$env:VERSION -o $appDir
+          }
 
           Copy-Item "target/release/tb_ffi.dll" (Join-Path $appDir "tb_ffi.dll") -Force
           Copy-Item "target/release/termbase.exe" (Join-Path $appDir "termbase.exe") -Force

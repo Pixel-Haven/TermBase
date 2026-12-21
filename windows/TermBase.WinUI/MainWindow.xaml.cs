@@ -15,7 +15,7 @@ public sealed partial class MainWindow : Window
     private const string AppVersion = "0.1.0";
     private string _serverOrigin = "https://api.termbase.app";
     private string _currentSection = "Hosts";
-    private string? _accessToken;
+    private readonly string? _accessToken = null;
     private nint _rdpHandle = nint.Zero;
     private ulong _lastRdpGen = ulong.MaxValue;
     private WriteableBitmap? _rdpBitmap;

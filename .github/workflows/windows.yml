@@ -44,13 +44,36 @@ jobs:
       - name: Verify Rust core tests on Windows
         run: cargo test --workspace
 
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
       - name: Build Windows WinUI 3 solution (when present)
         shell: pwsh
         run: |
-          if (Test-Path "windows/TermBase.slnx") {
-            dotnet build windows/TermBase.slnx --configuration Release
-          } elseif (Test-Path "windows/TermBase.sln") {
-            dotnet build windows/TermBase.sln --configuration Release
+          $ErrorActionPreference = "Stop"
+          if (Test-Path "windows/TermBase.WinUI/TermBase.WinUI.csproj") {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $msbuild = if (Test-Path $vswhere) {
+              & $vswhere -latest -requires Microsoft.Component.MSBuild -find "MSBuild\**\Bin\MSBuild.exe" | Select-Object -First 1
+            }
+            if ($msbuild -and (Test-Path $msbuild)) {
+              Write-Host "Using MSBuild: $msbuild"
+              & $msbuild "windows/TermBase.WinUI/TermBase.WinUI.csproj" `
+                /restore /t:Build `
+                /p:Configuration=Release /p:Platform=x64 `
+                /p:RuntimeIdentifier=win-x64 `
+                /p:WindowsPackageType=None `
+                /p:WindowsAppSDKSelfContained=true `
+                /p:PublishAot=false
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+              dotnet build "windows/TermBase.WinUI/TermBase.WinUI.csproj" `
+                -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 `
+                -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
+                -p:PublishAot=false
+            }
           } else {
             Write-Host "windows/ solution not yet initialized (scheduled for Milestone 4)."
           }

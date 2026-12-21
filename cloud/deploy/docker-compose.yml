@@ -1,0 +1,43 @@
+# Turnkey Air-Gapped Self-Hosted TermBase Cloud (PostgreSQL 18 + termbase-cloud)
+# Quickstart: docker compose -f cloud/deploy/docker-compose.yml up -d
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-termbase}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_production}
+      POSTGRES_DB: ${POSTGRES_DB:-termbase}
+    volumes:
+      - termbase_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-termbase} -d ${POSTGRES_DB:-termbase}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  termbase-cloud:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: ghcr.io/pixel-haven/termbase-cloud:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PROFILE: selfhosted
+      LISTEN_ADDR: ":8080"
+      PUBLIC_ORIGIN: ${PUBLIC_ORIGIN:-https://termbase.local}
+      DATABASE_URL: postgres://${POSTGRES_USER:-termbase}:${POSTGRES_PASSWORD:-change_me_in_production}@postgres:5432/${POSTGRES_DB:-termbase}?sslmode=disable
+      CLIENT_IP_MODE: ${CLIENT_IP_MODE:-none}
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-}
+      SIGNING_ED25519_SEED_B64: ${SIGNING_ED25519_SEED_B64:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+    ports:
+      - "${TERMBASE_PORT:-8080}:8080"
+
+volumes:
+  termbase_pgdata:

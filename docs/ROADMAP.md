@@ -23,14 +23,14 @@
 
 **Goal:** Turnkey dual-mode backend (`PROFILE=saas|selfhosted`) powering Personal + Org/Team E2EE Sync, Audit Logs, OTA updates, Swipe Billing, and optional Cloudflare AI relay.
 
-- [ ] Forward-only PostgreSQL 18 SQL migrations (`uuidv7()` PKs for accounts, devices, organizations, teams, RBAC members, invitations, sync scopes/records, idempotency keys, subscriptions, donations, audit events).
-- [ ] `internal/identity` + `internal/oauth`: OAuth2 Authorization Code + PKCE (`S256`), RFC 9207 `iss`, RFC 9728 discovery, upstream OIDC integration for `PROFILE=selfhosted`, and `termbase-cloud bootstrap` owner CLI.
-- [ ] `internal/devices` + `internal/entitlements`: Device registry, Ed25519 JWKS (`/v2/entitlement-keys`), signed `termbase-entitlement+jwt` issuance.
-- [ ] `internal/orgs` + `internal/vaults` + `internal/sync`: Personal + Org + Team Vault scopes with strict 4-tier RBAC (`owner`/`admin`/`member`/`readonly`), `/v2/sync/scopes` & `/changes` (OCC `base_version`, RFC 7396 merge patch, 24h `Idempotency-Key`, DPoP verification, server-side plaintext secret-key rejection, SAS device approval state machine).
-- [ ] `internal/audit`: Structured compliance audit log across auth, vaults, membership, device revocations, and policy edits.
-- [ ] `internal/updates`: Ed25519-signed OTA check endpoint (`termbase-update-v1`), zero egress in `PROFILE=selfhosted` unless custom mirror configured.
-- [ ] `internal/billing` (Swipe Merchants API USD/MVR subscriptions + account-free Donate, strictly unmounted in `PROFILE=selfhosted`) & `internal/ai` (Cloudflare Workers AI daily free relay, zero persistence, disabled by default in `PROFILE=selfhosted`).
-- [ ] Multi-arch distroless `Dockerfile`, `cloud/deploy/docker-compose.yml`, and Kubernetes Helm chart (`cloud/deploy/helm/termbase-cloud/`) with air-gap `NetworkPolicy`.
+- [x] Forward-only PostgreSQL 18 SQL migrations (`uuidv7()` PKs for accounts, devices, organizations, teams, RBAC members, invitations, sync scopes/records, idempotency keys, subscriptions, donations, audit events).
+- [x] `internal/identity` + `internal/oauth`: OAuth2 Authorization Code + PKCE (`S256`), RFC 9207 `iss`, RFC 9728 discovery, upstream OIDC integration for `PROFILE=selfhosted`, and `termbase-cloud bootstrap` owner CLI.
+- [x] `internal/devices` + `internal/entitlements`: Device registry, Ed25519 JWKS (`/v2/entitlement-keys`), signed `termbase-entitlement+jwt` issuance.
+- [x] `internal/orgs` + `internal/vaults` + `internal/sync`: Personal + Org + Team Vault scopes with strict 4-tier RBAC (`owner`/`admin`/`member`/`readonly`), `/v2/sync/scopes` & `/changes` (OCC `base_version`, RFC 7396 merge patch, 24h `Idempotency-Key`, DPoP verification, server-side plaintext secret-key rejection, SAS device approval state machine).
+- [x] `internal/audit`: Structured compliance audit log across auth, vaults, membership, device revocations, and policy edits.
+- [x] `internal/updates`: Ed25519-signed OTA check endpoint (`termbase-update-v1`), zero egress in `PROFILE=selfhosted` unless custom mirror configured.
+- [x] `internal/billing` (Swipe Merchants API USD/MVR subscriptions + account-free Donate, strictly unmounted in `PROFILE=selfhosted`) & `internal/ai` (Cloudflare Workers AI daily free relay, zero persistence, disabled by default in `PROFILE=selfhosted`).
+- [x] Multi-arch distroless `Dockerfile`, `cloud/deploy/docker-compose.yml`, and Kubernetes Helm chart (`cloud/deploy/helm/termbase-cloud/`) with air-gap `NetworkPolicy`.
 
 **Exit Criteria:** `docker compose up` boots a full self-hosted `termbase-cloud` locally; `go test -race ./...` passes full integration tests against PostgreSQL 18 (including air-gap zero-egress assertions for `PROFILE=selfhosted`).
 

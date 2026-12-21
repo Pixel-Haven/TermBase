@@ -1,10 +1,11 @@
 // Command termbase-cloud runs the dual-mode TermBase Cloud API server (PROFILE=saas|selfhosted)
-// and operational subcommands (serve, migrate, bootstrap, healthcheck, version).
+// and operational subcommands (serve, migrate up, bootstrap, healthcheck, version).
 package main
 
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,7 +15,9 @@ import (
 	"time"
 
 	"github.com/Pixel-Haven/TermBase/cloud/internal/config"
+	"github.com/Pixel-Haven/TermBase/cloud/internal/db"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/httpapi"
+	"github.com/Pixel-Haven/TermBase/cloud/internal/identity"
 )
 
 func main() {
@@ -26,8 +29,10 @@ func main() {
 
 func run(args []string) error {
 	subcmd := "serve"
+	subargs := []string{}
 	if len(args) > 0 {
 		subcmd = args[0]
+		subargs = args[1:]
 	}
 
 	switch subcmd {
@@ -37,14 +42,76 @@ func run(args []string) error {
 	case "healthcheck":
 		return runHealthcheck()
 	case "migrate":
-		return errors.New("database migrations will be implemented in Milestone 1 (PostgreSQL 18 uuidv7)")
+		return runMigrate(subargs)
 	case "bootstrap":
-		return errors.New("self-hosted owner bootstrap CLI will be implemented in Milestone 1")
+		return runBootstrap(subargs)
 	case "serve":
 		return runServe()
 	default:
 		return fmt.Errorf("unknown subcommand %q (expected serve, migrate, bootstrap, healthcheck, or version)", subcmd)
 	}
+}
+
+func runMigrate(args []string) error {
+	if len(args) > 0 && args[0] != "up" {
+		return fmt.Errorf("unsupported migrate direction %q (TermBase uses forward-only `migrate up`)", args[0])
+	}
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	pool, err := db.OpenPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	applied, err := db.MigrateUp(ctx, pool)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("termbase-cloud: applied %d migration(s)\n", applied)
+	return nil
+}
+
+func runBootstrap(args []string) error {
+	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	email := fs.String("email", "", "Initial owner email address")
+	name := fs.String("name", "", "Initial owner display name")
+	orgName := fs.String("org", "Default Organization", "Initial organization name")
+	orgSlug := fs.String("slug", "default-org", "Initial organization slug")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *email == "" {
+		return errors.New("bootstrap requires --email")
+	}
+
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := db.OpenPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if _, err := db.MigrateUp(ctx, pool); err != nil {
+		return err
+	}
+	acc, orgID, err := identity.NewStore(pool).BootstrapOwner(ctx, *email, *name, *orgName, *orgSlug)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("termbase-cloud: bootstrapped owner %s (%s) for org %s (%s)\n", acc.Email, acc.ID, *orgSlug, orgID)
+	return nil
 }
 
 func runServe() error {
@@ -54,6 +121,24 @@ func runServe() error {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.OpenPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if _, err := db.MigrateUp(ctx, pool); err != nil {
+		return err
+	}
+
+	deps, err := httpapi.NewDependencies(cfg, pool)
+	if err != nil {
+		return err
+	}
+
 	logger.Info("starting termbase-cloud",
 		"version", cfg.Version,
 		"profile", cfg.Profile,
@@ -65,15 +150,12 @@ func runServe() error {
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           httpapi.NewHandler(cfg, nil),
+		Handler:           httpapi.NewServerHandler(deps),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {

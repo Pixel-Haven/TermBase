@@ -1,0 +1,9 @@
+apiVersion: v2
+name: termbase-cloud
+description: Open-source air-gappable self-hosted TermBase E2EE Vault & Sync backend (Go + PostgreSQL 18)
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+home: https://termbase.app
+sources:
+  - https://github.com/Pixel-Haven/TermBase

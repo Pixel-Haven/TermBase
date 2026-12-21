@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -41,10 +42,18 @@ type Config struct {
 	ClientIPMode       ClientIPMode
 	ClientIPHeader     string
 	TrustedProxyCIDRs  []netip.Prefix
+	SigningSeedB64     string
+	OIDCIssuer         string
+	OIDCClientID       string
 	UpdateManifestFile string
 	UpdateManifestURL  string
+	SwipeAPIURL        string
+	SwipeAPIKey        string
+	SwipeWebhookSecret string
 	CFAIAccountID      string
 	CFAIApiToken       string
+	CFAIModel          string
+	CFAIDailyLimit     int
 	Version            string
 }
 
@@ -104,6 +113,15 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		}
 	}
 
+	dailyLimit := 20
+	if rawLimit := get("CF_AI_DAILY_LIMIT", ""); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n < 1 {
+			return Config{}, fmt.Errorf("invalid CF_AI_DAILY_LIMIT %q: must be positive integer", rawLimit)
+		}
+		dailyLimit = n
+	}
+
 	cfg := Config{
 		Profile:            profile,
 		ListenAddr:         get("LISTEN_ADDR", ":8080"),
@@ -112,10 +130,18 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		ClientIPMode:       ipMode,
 		ClientIPHeader:     get("CLIENT_IP_HEADER", ""),
 		TrustedProxyCIDRs:  trusted,
+		SigningSeedB64:     get("SIGNING_ED25519_SEED_B64", ""),
+		OIDCIssuer:         strings.TrimRight(get("OIDC_ISSUER", ""), "/"),
+		OIDCClientID:       get("OIDC_CLIENT_ID", ""),
 		UpdateManifestFile: get("UPDATE_MANIFEST_FILE", ""),
 		UpdateManifestURL:  get("UPDATE_MANIFEST_URL", ""),
+		SwipeAPIURL:        strings.TrimRight(get("SWIPE_API_URL", "https://api.swipe.mv"), "/"),
+		SwipeAPIKey:        get("SWIPE_API_KEY", ""),
+		SwipeWebhookSecret: get("SWIPE_WEBHOOK_SECRET", ""),
 		CFAIAccountID:      get("CF_AI_ACCOUNT_ID", ""),
 		CFAIApiToken:       get("CF_AI_API_TOKEN", ""),
+		CFAIModel:          get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
+		CFAIDailyLimit:     dailyLimit,
 		Version:            DefaultVersion,
 	}
 
@@ -170,4 +196,9 @@ func (c Config) OTAUpdatesEnabled() bool {
 		return true
 	}
 	return c.UpdateManifestFile != "" || c.UpdateManifestURL != ""
+}
+
+// OIDCSSOEnabled reports whether upstream enterprise OIDC federation is configured.
+func (c Config) OIDCSSOEnabled() bool {
+	return c.OIDCIssuer != "" && c.OIDCClientID != ""
 }

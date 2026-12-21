@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TermBase — Native UI Design Preview</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* Scoped TermBase pure-neutral R=G=B design tokens (docs/DESIGN_SYSTEM.md) */
+    #tb-app.tb-dark {
+      --tb-rail: #191919;
+      --tb-toolbar: #1D1D1D;
+      --tb-canvas: #1E1E1E;
+      --tb-panel: #222222;
+      --tb-zebra: #232323;
+      --tb-hover: #2A2A2A;
+      --tb-active-tab: #2D2D2D;
+      --tb-border: #333333;
+      --tb-text: #E5E5E5;
+      --tb-muted: #8E8E8E;
+      --tb-subtle: #555555;
+      --tb-emerald: #22C55E;
+      --tb-emerald-bg: rgba(34, 197, 94, 0.14);
+      --tb-prod-banner: #7A0909;
+      --tb-prod-border: #B91C1C;
+      --tb-prod-accent: #E5484D;
+      --tb-stg-banner: #78350F;
+      --tb-stg-border: #B45309;
+      --tb-stg-accent: #D97706;
+      --tb-local-banner: #134E2A;
+      --tb-local-accent: #22C55E;
+      --tb-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    }
+
+    #tb-app.tb-light {
+      --tb-rail: #EBEBEB;
+      --tb-toolbar: #F2F2F2;
+      --tb-canvas: #FFFFFF;
+      --tb-panel: #F5F5F5;
+      --tb-zebra: #F9F9F9;
+      --tb-hover: #E8E8E8;
+      --tb-active-tab: #FFFFFF;
+      --tb-border: #DCDCDC;
+      --tb-text: #1A1A1A;
+      --tb-muted: #737373;
+      --tb-subtle: #A3A3A3;
+      --tb-emerald: #16A34A;
+      --tb-emerald-bg: rgba(22, 163, 74, 0.12);
+      --tb-prod-banner: #7A0909;
+      --tb-prod-border: #B91C1C;
+      --tb-prod-accent: #DC2626;
+      --tb-stg-banner: #78350F;
+      --tb-stg-border: #B45309;
+      --tb-stg-accent: #D97706;
+      --tb-local-banner: #134E2A;
+      --tb-local-accent: #16A34A;
+      --tb-shadow: 0 20px 48px rgba(0, 0, 0, 0.16);
+    }
+
+    .tb-mono {
+      font-family: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tb-surface-rail { background: var(--tb-rail); color: var(--tb-text); }
+    .tb-surface-toolbar { background: var(--tb-toolbar); color: var(--tb-text); }
+    .tb-surface-canvas { background: var(--tb-canvas); color: var(--tb-text); }
+    .tb-surface-panel { background: var(--tb-panel); color: var(--tb-text); }
+    .tb-border { border-color: var(--tb-border); }
+    .tb-muted { color: var(--tb-muted); }
+    .tb-subtle { color: var(--tb-subtle); }
+    .tb-row-hover:hover { background: var(--tb-hover); }
+    .tb-zebra-odd { background: var(--tb-canvas); }
+    .tb-zebra-even { background: var(--tb-zebra); }
+
+    @keyframes tb-pulse-prod {
+      0%, 100% { box-shadow: inset 0 0 0 1px rgba(229, 72, 77, 0.75); }
+      50% { box-shadow: inset 0 0 0 1px rgba(229, 72, 77, 0.25); }
+    }
+    .tb-prod-pulse { animation: tb-pulse-prod 1.8s ease-in-out infinite; }
+
+    @keyframes tb-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    .tb-spin { animation: tb-spin 0.9s linear infinite; }
+
+    /* Subtle pure-neutral scrollbar */
+    #tb-app ::-webkit-scrollbar { width: 7px; height: 7px; }
+    #tb-app ::-webkit-scrollbar-track { background: transparent; }
+    #tb-app ::-webkit-scrollbar-thumb { background: var(--tb-border); border-radius: 999px; }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-3 md:p-5">
+
+  <!-- Top Preview Harness Bar -->
+  <div class="max-w-[1440px] mx-auto mb-3 flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[var(--border)]">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <svg class="w-6 h-6 shrink-0" viewBox="0 0 64 64" fill="none">
+        <rect x="3" y="3" width="58" height="58" rx="14" fill="#1A1A1A" stroke="#F2F2F2" stroke-width="2.5"/>
+        <rect x="18" y="12" width="28" height="5" rx="2.5" fill="#3A3A3A"/>
+        <rect x="11" y="18" width="42" height="34" rx="7" fill="#161616" stroke="#383838" stroke-width="2"/>
+        <path d="M19 28L29 35L19 42" stroke="#22C55E" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <rect x="33" y="39" width="13" height="4.5" rx="2.25" fill="#F2F2F2"/>
+      </svg>
+      <div>
+        <div class="text-sm font-semibold leading-tight">TermBase Native UI Preview <span class="text-xs font-normal text-[var(--muted-foreground)]">· Pure-Neutral Charcoal Contract (Zero Blue-Grey)</span></div>
+        <div class="text-xs text-[var(--muted-foreground)]">Click tabs, vault switcher, hosts, SFTP targets, tunnels, or test Safe Mode, AI Composer &amp; ⌘K Palette below.</div>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-1.5 text-xs">
+      <!-- Viewport Mode -->
+      <div class="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5">
+        <button id="btn-mode-desktop" onclick="setViewport('desktop')" class="px-2.5 py-1 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">Desktop</button>
+        <button id="btn-mode-mobile" onclick="setViewport('mobile')" class="px-2.5 py-1 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]">iOS Mobile</button>
+      </div>
+      <!-- Theme Mode -->
+      <div class="inline-flex rounded-md border border-[var(--border)] bg-[var(--card)] p-0.5">
+        <button id="btn-theme-dark" onclick="setTheme('dark')" class="px-2.5 py-1 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]">Dark (#191919)</button>
+        <button id="btn-theme-light" onclick="setTheme('light')" class="px-2.5 py-1 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]">Light (#FFFFFF)</button>
+      </div>
+      <!-- Quick Demo Triggers -->
+      <button onclick="openCommandPalette()" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--accent)] font-medium">⌘K Palette</button>
+      <button onclick="openTerminalAndToggleAI()" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--card)] hover:bg-[var(--accent)] font-medium">⌘⇧K AI Composer</button>
+      <button onclick="openSafeModeModal('rm -rf /var/lib/postgresql/data/*', 'Recursive Force Delete', 'prod-api-01')" class="px-2.5 py-1.5 rounded-md border border-[#B91C1C] bg-[#7A0909] text-[#F5F5F5] hover:opacity-90 font-medium">Test Safe Mode</button>
+    </div>
+  </div>
+
+  <!-- Main TermBase Interactive Application Container -->
+  <div id="tb-app" class="tb-dark max-w-[1440px] mx-auto relative select-none">
+
+    <!-- ==================== DESKTOP SHELL ==================== -->
+    <div id="desktop-shell" class="rounded-xl overflow-hidden border tb-border tb-surface-canvas flex flex-col" style="box-shadow: var(--tb-shadow); min-height: 700px;">
+
+      <!-- 1. TOP HORIZONTAL TAB STRIP (36px, #191919) -->
+      <div class="h-9 tb-surface-rail border-b tb-border flex items-center justify-between px-2.5 gap-2 overflow-x-auto whitespace-nowrap shrink-0">
+        <div class="flex items-center gap-1 min-w-0">
+          <!-- macOS Traffic Lights -->
+          <div class="flex items-center gap-1.5 mr-2 shrink-0">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#555555] hover:bg-[#E5484D] transition-colors cursor-pointer" title="Close window (prompts if remote sessions active)" onclick="showCloseWindowWarning()"></span>
+            <span class="w-2.5 h-2.5 rounded-full bg-[#555555]"></span>
+            <span class="w-2.5 h-2.5 rounded-full bg-[#555555]"></span>
+          </div>
+
+          <!-- Pinned Vaults Launcher Tab (⌘1) -->
+          <button id="tab-vaults" onclick="switchTab('vaults')" class="tb-tab h-7 px-2.5 rounded-t-md flex items-center gap-1.5 text-xs font-medium border-t-2 transition-colors">
+            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 16 16" fill="none">
+              <rect x="4.5" y="1.5" width="7" height="1.5" rx="0.75" fill="currentColor"/>
+              <rect x="1.75" y="3.75" width="12.5" height="10.5" rx="2.25" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M4.75 7L7.25 9L4.75 11" stroke="#22C55E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M8.75 11H11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <span>Vaults</span>
+            <span class="text-[11px] tb-subtle ml-0.5">⌘1</span>
+          </button>
+
+          <div class="w-px h-4 bg-[var(--tb-border)] mx-0.5 shrink-0"></div>
+
+          <!-- Dynamic Open Tabs -->
+          <div id="dynamic-tabs" class="flex items-center gap-1"></div>
+        </div>
+
+        <!-- Far-Right Quick Actions -->
+        <div class="flex items-center gap-1.5 shrink-0 text-xs">
+          <button onclick="openNewLocalTab()" class="h-6 px-2 rounded tb-row-hover border tb-border flex items-center gap-1 font-medium" title="New Local Shell Tab (⌘T)">
+            <span style="color: var(--tb-emerald);">+</span> Local
+          </button>
+          <button onclick="openCommandPalette()" class="h-6 px-2 rounded tb-row-hover border tb-border tb-muted hover:text-[var(--tb-text)] flex items-center gap-1" title="Global Command Palette (⌘K)">
+            <span>⌘K</span>
+          </button>
+          <!-- E2EE Sync Status Pill -->
+          <button id="sync-pill" onclick="triggerSyncPulse()" class="h-6 px-2 rounded border tb-border tb-row-hover flex items-center gap-1.5" title="Suite v1 (tb1) Zero-Knowledge E2EE Sync — click to sync">
+            <span id="sync-dot" class="w-1.5 h-1.5 rounded-full" style="background: var(--tb-emerald);"></span>
+            <span id="sync-label" class="text-xs">E2EE Synced</span>
+          </button>
+          <!-- Cloud / Self-Hosted Origin Switcher -->
+          <button id="origin-pill" onclick="toggleServerOrigin()" class="h-6 px-2 rounded border tb-border tb-row-hover tb-muted hover:text-[var(--tb-text)] flex items-center gap-1.5" title="Click to preview runtime switching between TermBase Cloud and Self-Hosted">
+            <span id="origin-label" class="tb-mono text-[11px]">api.termbase.app</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 1: VAULTS LAUNCHER (3-COLUMN) ==================== -->
+      <div id="view-vaults" class="flex-1 flex flex-col lg:flex-row min-h-[630px]">
+
+        <!-- Left Navigation Rail (210px, #222222) -->
+        <aside class="w-full lg:w-[220px] shrink-0 tb-surface-panel border-b lg:border-b-0 lg:border-r tb-border flex flex-col justify-between p-2.5 gap-3">
+          <div class="space-y-2.5">
+            <!-- Vault Switcher Dropdown -->
+            <div>
+              <div class="text-[11px] uppercase tracking-wider tb-muted font-semibold px-1.5 mb-1 flex items-center justify-between">
+                <span>Active Vault</span>
+                <span id="vault-role-badge" class="px-1.5 py-0.5 rounded text-[11px] font-semibold" style="background: var(--tb-emerald-bg); color: var(--tb-emerald);">Owner</span>
+              </div>
+              <select id="vault-selector" onchange="onVaultChange(this.value)" class="w-full h-8 px-2 rounded-md border tb-border tb-surface-toolbar text-xs font-medium focus:outline-none">
+                <option value="all">All Vaults (E2EE)</option>
+                <option value="personal">Personal Vault</option>
+                <option value="org-pixelhaven" selected>Org: PixelHaven</option>
+                <option value="team-sre">Team: Platform SRE</option>
+                <option value="team-audit">Team: Finance Audit</option>
+              </select>
+            </div>
+
+            <!-- Primary Nav Sections -->
+            <nav class="space-y-0.5 text-xs" id="vault-nav">
+              <button onclick="setVaultSection('hosts')" data-sec="hosts" class="vault-nav-btn w-full flex items-center justify-between px-2 py-1.5 rounded-md font-medium">
+                <span class="flex items-center gap-2"><span>▣</span> Hosts</span>
+                <span id="count-hosts" class="tb-mono tb-muted">7</span>
+              </button>
+              <!-- Collapsible Groups Tree -->
+              <div class="pl-5 space-y-0.5 pb-1">
+                <button onclick="filterByGroup('Production Bastions')" class="w-full text-left px-2 py-1 rounded tb-row-hover tb-muted hover:text-[var(--tb-text)] flex items-center justify-between">
+                  <span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#E5484D]"></span> Prod Bastions</span>
+                  <span class="tb-mono text-[11px]">3</span>
+                </button>
+                <button onclick="filterByGroup('Staging K8s')" class="w-full text-left px-2 py-1 rounded tb-row-hover tb-muted hover:text-[var(--tb-text)] flex items-center justify-between">
+                  <span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#D97706]"></span> Staging K8s</span>
+                  <span class="tb-mono text-[11px]">2</span>
+                </button>
+                <button onclick="filterByGroup('Edge & Serial')" class="w-full text-left px-2 py-1 rounded tb-row-hover tb-muted hover:text-[var(--tb-text)] flex items-center justify-between">
+                  <span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-[#22C55E]"></span> Edge &amp; Serial</span>
+                  <span class="tb-mono text-[11px]">2</span>
+                </button>
+              </div>
+              <button onclick="switchTab('sftp')" class="vault-nav-btn w-full flex items-center justify-between px-2 py-1.5 rounded-md tb-row-hover tb-muted">
+                <span class="flex items-center gap-2"><span>⇄</span> SFTP</span>
+                <span class="tb-mono text-[11px]">2 panes</span>
+              </button>
+              <button onclick="switchTab('tunnels')" class="vault-nav-btn w-full flex items-center justify-between px-2 py-1.5 rounded-md tb-row-hover tb-muted">
+                <span class="flex items-center gap-2"><span>⇢</span> Port Forwarding</span>
+                <span class="tb-mono text-[11px]" style="color: var(--tb-emerald);">3 on</span>
+              </button>
+              <button onclick="setVaultSection('keychain')" data-sec="keychain" class="vault-nav-btn w-full flex items-center justify-between px-2 py-1.5 rounded-md tb-row-hover tb-muted">
+                <span class="flex items-center gap-2"><span>⚿</span> Keychain</span>
+                <span class="tb-mono text-[11px]">4</span>
+              </button>
+              <button onclick="setVaultSection('snippets')" data-sec="snippets" class="vault-nav-btn w-full flex items-center justify-between px-2 py-1.5 rounded-md tb-row-hover tb-muted">
+                <span class="flex items-center gap-2"><span>⌘</span> Snippets</span>
+                <span class="tb-mono text-[11px]">4</span>
+              </button>
+              <button onclick="switchTab('term-prod')" class="vault-nav-btn w-full flex items-center justify-between px-2 py-1.5 rounded-md tb-row-hover tb-muted">
+                <span class="flex items-center gap-2"><span>◫</span> Workspaces</span>
+                <span class="tb-mono text-[11px]">2</span>
+              </button>
+              <button onclick="setVaultSection('known-hosts')" data-sec="known-hosts" class="vault-nav-btn w-full flex items-center justify-between px-2 py-1.5 rounded-md tb-row-hover tb-muted">
+                <span class="flex items-center gap-2"><span>✓</span> Known Hosts</span>
+                <span class="tb-mono text-[11px]">18</span>
+              </button>
+            </nav>
+          </div>
+
+          <!-- Bottom Pinned Utilities -->
+          <div class="pt-2 border-t tb-border space-y-1 text-xs">
+            <button onclick="showToast('Import ready: ~/.ssh/config (Include globs), Termius JSON/CSV, PuTTY .reg/.ppk')" class="w-full text-left px-2 py-1.5 rounded tb-row-hover tb-muted hover:text-[var(--tb-text)] flex items-center justify-between">
+              <span>Import…</span>
+              <span class="text-[11px] tb-subtle">SSH / Termius</span>
+            </button>
+            <button onclick="checkOtaUpdates()" class="w-full text-left px-2 py-1.5 rounded tb-row-hover tb-muted hover:text-[var(--tb-text)] flex items-center justify-between">
+              <span>Check for Updates</span>
+              <span id="ota-mini-status" class="text-[11px]" style="color: var(--tb-emerald);">v1.0.0</span>
+            </button>
+            <div id="ota-banner" class="hidden px-2 py-1.5 rounded border tb-border tb-surface-toolbar text-[11px] leading-snug"></div>
+          </div>
+        </aside>
+
+        <!-- Center Workspace (#1E1E1E) -->
+        <main class="flex-1 min-w-0 tb-surface-canvas flex flex-col">
+          <!-- Top Action Bar -->
+          <div class="p-2.5 tb-surface-toolbar border-b tb-border flex flex-wrap items-center gap-2">
+            <div class="relative flex-1 min-w-[180px]">
+              <input id="host-search" oninput="renderVaultCenter()" type="text" placeholder="Filter hosts, groups, tags… or quick-connect user@host:port" class="w-full h-8 pl-3 pr-8 rounded-md border tb-border tb-surface-canvas text-xs focus:outline-none focus:border-[#555555]" onkeydown="if(event.key==='Enter' && this.value.includes('@')) quickConnect(this.value)" />
+              <span class="absolute right-2.5 top-2 text-[11px] tb-subtle">/</span>
+            </div>
+            <button onclick="clearGroupFilter()" id="btn-clear-filter" class="hidden h-8 px-2.5 rounded-md border tb-border tb-row-hover text-xs tb-muted">Clear group ×</button>
+            <button onclick="toggleViewMode()" id="btn-view-toggle" class="h-8 px-2.5 rounded-md border tb-border tb-row-hover text-xs tb-muted">Cards</button>
+            <button onclick="showToast('New Host inspector ready — inherits defaults from selected Group')" class="h-8 px-3 rounded-md text-xs font-semibold text-[#111111]" style="background: var(--tb-emerald);">+ New Host</button>
+          </div>
+
+          <!-- ReadOnly RBAC Banner (shown when Finance Audit vault selected) -->
+          <div id="readonly-banner" class="hidden px-3 py-1.5 text-xs border-b tb-border tb-surface-panel flex items-center justify-between">
+            <span><strong style="color: var(--tb-stg-accent);">ReadOnly Vault:</strong> You can decrypt credentials &amp; connect, but vault edits are disabled by RBAC policy.</span>
+            <span class="tb-mono text-[11px] tb-muted">403 enforced server-side</span>
+          </div>
+
+          <!-- Dynamic Center Content (Hosts / Keychain / Snippets / Known Hosts) -->
+          <div id="vault-center-body" class="flex-1 overflow-y-auto p-3 space-y-4"></div>
+        </main>
+
+        <!-- Right Slide-Over Inspector (300px, #222222) -->
+        <aside id="host-inspector" class="w-full lg:w-[300px] shrink-0 tb-surface-panel border-t lg:border-t-0 lg:border-l tb-border p-3 flex flex-col justify-between gap-3 text-xs">
+          <div id="inspector-content" class="space-y-3"></div>
+          <div class="pt-3 border-t tb-border flex items-center gap-2">
+            <button onclick="switchTab('term-prod')" class="flex-1 h-8 rounded-md font-semibold text-[#111111]" style="background: var(--tb-emerald);">Connect Terminal</button>
+            <button onclick="switchTab('sftp')" class="h-8 px-3 rounded-md border tb-border tb-row-hover font-medium">SFTP</button>
+          </div>
+        </aside>
+      </div>
+
+      <!-- ==================== VIEW 2: ACTIVE SPLIT TERMINAL WORKSPACE ==================== -->
+      <div id="view-term-prod" class="hidden flex-1 flex flex-col min-h-[630px] relative">
+        <!-- Full-Width PRODUCTION Environment Banner (26px, #7A0909) -->
+        <div class="min-h-[30px] px-3 py-1 flex flex-wrap items-center justify-between gap-2 text-xs text-[#F5F5F5] shrink-0" style="background: var(--tb-prod-banner); border-bottom: 1px solid var(--tb-prod-border);">
+          <div class="flex items-center gap-2 tb-mono text-[11px]">
+            <span class="px-1.5 py-0.5 rounded font-bold bg-[#E5484D] text-[#FFFFFF] tracking-wide">PRODUCTION</span>
+            <span>SSHv2 (Ed25519)</span>
+            <span class="opacity-60">·</span>
+            <span class="font-semibold">deploy@prod-api-01</span>
+            <span class="opacity-80">(via bastion-sg)</span>
+            <span class="opacity-60">·</span>
+            <span>Safe Mode: <strong>Guarded</strong></span>
+          </div>
+          <div class="flex items-center gap-1 text-[11px]">
+            <button onclick="switchTab('sftp')" class="px-2 py-0.5 rounded bg-black/25 hover:bg-black/40">SFTP</button>
+            <button onclick="toggleThirdPane()" class="px-2 py-0.5 rounded bg-black/25 hover:bg-black/40">Split ◫</button>
+            <button onclick="toggleBroadcast()" id="btn-broadcast-toggle" class="px-2 py-0.5 rounded bg-black/25 hover:bg-black/40">Broadcast</button>
+            <button onclick="toggleAiComposer()" class="px-2 py-0.5 rounded bg-black/25 hover:bg-black/40">AI ⌘⇧K</button>
+            <button onclick="switchTab('tunnels')" class="px-2 py-0.5 rounded bg-black/25 hover:bg-black/40">Tunnels (3)</button>
+          </div>
+        </div>
+
+        <!-- MultiExec Broadcast Warning Bar -->
+        <div id="broadcast-bar" class="hidden px-3 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2 tb-prod-pulse shrink-0" style="background: rgba(229, 72, 77, 0.22); border-bottom: 1px solid #E5484D;">
+          <div class="flex items-center gap-2 font-medium">
+            <span class="w-2 h-2 rounded-full bg-[#E5484D]"></span>
+            <span>BROADCASTING TO <strong id="broadcast-pane-count">2 OF 2 PANES</strong> (<strong class="text-[#E5484D]">1 PRODUCTION</strong>) — Keystrokes &amp; Snippets mirrored simultaneously</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="openSafeModeModal('systemctl restart api-gateway && rm -rf /tmp/cache/*', 'MultiExec Production Destructive Guard', 'prod-api-01 + staging-k8s-02')" class="px-2 py-0.5 rounded border border-[#E5484D] bg-[#7A0909] text-white text-[11px]">Send Snippet</button>
+            <button onclick="toggleBroadcast()" class="px-2 py-0.5 rounded border tb-border tb-surface-panel text-[11px]">Stop Broadcast (Esc)</button>
+          </div>
+        </div>
+
+        <!-- Split-Pane Terminal Canvas (#1E1E1E) -->
+        <div id="split-grid" class="flex-1 grid grid-cols-1 lg:grid-cols-2 tb-surface-canvas divide-y lg:divide-y-0 lg:divide-x tb-border relative">
+          <!-- Pane 1: PRODUCTION -->
+          <div class="flex flex-col min-h-[360px] relative" style="box-shadow: inset 0 0 0 1px rgba(229, 72, 77, 0.35);">
+            <div class="h-7 px-2.5 tb-surface-toolbar border-b tb-border flex items-center justify-between text-[11px] tb-mono">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-[#E5484D]"></span>
+                <span class="font-semibold">prod-api-01</span>
+                <span class="tb-muted">10.0.4.12:22</span>
+                <span class="px-1.5 rounded bg-[#7A0909] text-[#F5F5F5]">PROD</span>
+              </div>
+              <span class="tb-muted">120 FPS · Metal/CoreText · DEC 2026</span>
+            </div>
+            <div id="term-prod-output" class="flex-1 p-3 tb-mono text-xs leading-relaxed overflow-y-auto space-y-1">
+              <div class="tb-muted">TermBase SSHv2 · russh (aws-lc-rs) · Ed25519 host key verified (SHA256:9xK4m…Q8vL)</div>
+              <div class="tb-muted">ProxyJump: bastion-sg.pixelhaven.internal (14ms RTT) · Hook: vpn-check OK</div>
+              <div class="pt-1"><span style="color: var(--tb-emerald);">deploy@prod-api-01</span>:<span class="tb-muted">/srv/termbase</span>$ systemctl status termbase-cloud --no-pager</div>
+              <div><span style="color: var(--tb-emerald);">●</span> termbase-cloud.service - TermBase Cloud API (Go 1.26 / PG 18)</div>
+              <div class="pl-3 tb-muted">Loaded: loaded (/etc/systemd/system/termbase-cloud.service; enabled)</div>
+              <div class="pl-3">Active: <span style="color: var(--tb-emerald); font-weight: 600;">active (running)</span> since Sun 2026-12-20 04:12:08 UTC; 1 day ago</div>
+              <div class="pl-3 tb-muted">Memory: 31.4M · Tasks: 14 · E2EE Sync Scopes: 412 active · 0 errors</div>
+              <div class="pt-1"><span style="color: var(--tb-emerald);">deploy@prod-api-01</span>:<span class="tb-muted">/srv/termbase</span>$ pg_isready -h db-primary.internal -p 5432</div>
+              <div>db-primary.internal:5432 - <span style="color: var(--tb-emerald);">accepting connections</span></div>
+              <div class="pt-1.5 flex items-center gap-1.5 flex-wrap">
+                <span style="color: var(--tb-emerald);">deploy@prod-api-01</span>:<span class="tb-muted">/srv/termbase</span>$
+                <input id="term-cmd-input" type="text" value="" placeholder="Type command (try: rm -rf /var/log/app) &amp; press Enter…" class="flex-1 min-w-[220px] bg-transparent border-none outline-none tb-mono text-xs" onkeydown="handleTermInput(event)" />
+              </div>
+              <div class="pt-2 flex flex-wrap gap-1.5">
+                <button onclick="simulateTermCommand('rm -rf /var/lib/postgresql/data/*')" class="px-2 py-0.5 rounded border tb-border tb-surface-panel tb-row-hover text-[11px] tb-muted">Try destructive: <span class="text-[#E5484D]">rm -rf /var/lib/postgresql/data/*</span></button>
+                <button onclick="simulateTermCommand('df -h /srv')" class="px-2 py-0.5 rounded border tb-border tb-surface-panel tb-row-hover text-[11px] tb-muted">Try safe: <span style="color: var(--tb-emerald);">df -h /srv</span></button>
+              </div>
+            </div>
+
+            <!-- Inline AI Shell Composer Overlay (⌘⇧K) -->
+            <div id="ai-composer" class="hidden absolute left-3 right-3 bottom-3 rounded-lg border border-[#444444] tb-surface-panel p-3 space-y-2.5 z-20" style="box-shadow: 0 16px 40px rgba(0,0,0,0.6);">
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-2 font-semibold">
+                  <span class="px-1.5 py-0.5 rounded text-[11px] tb-mono" style="background: var(--tb-emerald-bg); color: var(--tb-emerald);">⌘⇧K AI Composer</span>
+                  <span class="tb-muted font-normal">Scrollback excluded (PRODUCTION Ask policy)</span>
+                </div>
+                <select class="h-6 px-1.5 rounded border tb-border tb-surface-toolbar text-[11px]">
+                  <option>Free Daily Tier (18/20 left)</option>
+                  <option>Claude (BYOK)</option>
+                  <option>Gemini (BYOK)</option>
+                  <option>OpenAI (BYOK)</option>
+                  <option>Ollama Local</option>
+                </select>
+              </div>
+              <input id="ai-prompt-input" type="text" value="find top 10 largest files under /var/log modified in the last 24h" class="w-full h-8 px-2.5 rounded border tb-border tb-surface-canvas text-xs focus:outline-none" />
+              <div class="rounded border tb-border tb-surface-canvas p-2.5 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="tb-mono text-xs" style="color: var(--tb-emerald);">find /var/log -type f -mtime -1 -printf '%s %p\n' | sort -nr | head -n 10</span>
+                  <span class="px-1.5 py-0.5 rounded text-[11px] font-semibold shrink-0" style="background: var(--tb-emerald-bg); color: var(--tb-emerald);">Read-Only</span>
+                </div>
+                <div class="text-[11px] tb-muted">Lists the 10 largest files under /var/log modified within 24 hours without mutating disk state.</div>
+              </div>
+              <div class="flex items-center justify-between text-xs">
+                <span class="text-[11px] tb-subtle">Never auto-executes silently — inserts into prompt for review.</span>
+                <div class="flex items-center gap-1.5">
+                  <button onclick="toggleAiComposer()" class="h-7 px-2.5 rounded border tb-border tb-row-hover">Cancel (Esc)</button>
+                  <button onclick="insertAiCommand()" class="h-7 px-3 rounded font-semibold text-[#111111]" style="background: var(--tb-emerald);">Insert into Prompt ↩</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Pane 2: STAGING -->
+          <div class="flex flex-col min-h-[360px]">
+            <div class="h-7 px-2.5 flex items-center justify-between text-[11px] tb-mono text-[#F5F5F5]" style="background: var(--tb-stg-banner); border-bottom: 1px solid var(--tb-stg-border);">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-[#D97706]"></span>
+                <span class="font-semibold">staging-k8s-02</span>
+                <span class="opacity-80">kubectl exec · ns/platform</span>
+              </div>
+              <span>STAGING · Safe Mode: Alert</span>
+            </div>
+            <div class="flex-1 p-3 tb-mono text-xs leading-relaxed overflow-y-auto space-y-1">
+              <div class="tb-muted">TermBase Transport: kubectl exec · context=staging-sg · pod/worker-7c9d4</div>
+              <div class="pt-1"><span style="color: var(--tb-stg-accent);">sre@staging-k8s-02</span>:<span class="tb-muted">~</span>$ kubectl get pods -n platform</div>
+              <div class="tb-muted">NAME                       READY   STATUS    RESTARTS   AGE</div>
+              <div>api-gateway-6b8f9c-xk2m9   1/1     <span style="color: var(--tb-emerald);">Running</span>   0          4d11h</div>
+              <div>sync-worker-7c9d4b-p8q2w   1/1     <span style="color: var(--tb-emerald);">Running</span>   0          18h</div>
+              <div>pg-backup-cron-28910-j4l1  0/1     <span class="tb-muted">Completed</span> 0          3h</div>
+              <div class="pt-1"><span style="color: var(--tb-stg-accent);">sre@staging-k8s-02</span>:<span class="tb-muted">~</span>$ tail -n 3 /var/log/sync-worker.jsonl</div>
+              <div class="tb-muted">{"lvl":"info","scope":"org:0196f…","rev":4821,"ms":2.4}</div>
+              <div class="tb-muted">{"lvl":"info","scope":"team:0196f…","rev":910,"ms":1.8}</div>
+              <div class="tb-muted">{"lvl":"info","msg":"e2ee_envelope_verified","suite":"tb1"}</div>
+              <div class="pt-1"><span style="color: var(--tb-stg-accent);">sre@staging-k8s-02</span>:<span class="tb-muted">~</span>$ <span class="inline-block w-2 h-3.5 align-middle" style="background: var(--tb-text);"></span></div>
+            </div>
+          </div>
+
+          <!-- Optional Pane 3 (toggled via Split ◫) -->
+          <div id="pane-three" class="hidden flex-col min-h-[260px] lg:col-span-2 border-t tb-border">
+            <div class="h-7 px-2.5 flex items-center justify-between text-[11px] tb-mono text-[#F5F5F5]" style="background: var(--tb-local-banner);">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-[#22C55E]"></span>
+                <span class="font-semibold">Local Shell (zsh)</span>
+                <span class="opacity-80">~/Development/PixelHaven/TermBase</span>
+              </div>
+              <span>LOCAL · Safe Mode: Off</span>
+            </div>
+            <div class="p-3 tb-mono text-xs space-y-1">
+              <div><span style="color: var(--tb-emerald);">ncodex@macbook</span>:<span class="tb-muted">TermBase</span>$ cargo test --workspace --quiet</div>
+              <div style="color: var(--tb-emerald);">✓ 24 crates compiled · 14 unit tests passed · 0 warnings</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 3: DUAL-PANE SFTP (LOCAL↔REMOTE & REMOTE↔REMOTE) ==================== -->
+      <div id="view-sftp" class="hidden flex-1 flex flex-col min-h-[630px]">
+        <div class="px-3 py-2 tb-surface-toolbar border-b tb-border flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="font-semibold">Dual-Pane SFTP</span>
+            <span id="sftp-mode-pill" class="px-2 py-0.5 rounded text-[11px] font-semibold" style="background: var(--tb-emerald-bg); color: var(--tb-emerald);">Remote ⇄ Remote Direct Stream (Zero Local Staging)</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button onclick="setSftpPreset('remote-remote')" class="h-7 px-2.5 rounded border tb-border tb-row-hover text-xs">Remote ⇄ Remote</button>
+            <button onclick="setSftpPreset('local-remote')" class="h-7 px-2.5 rounded border tb-border tb-row-hover text-xs">Local ⇄ Remote</button>
+            <button onclick="triggerSftpTransfer()" class="h-7 px-3 rounded font-semibold text-[#111111]" style="background: var(--tb-emerald);">Transfer Selected →</button>
+          </div>
+        </div>
+
+        <div class="flex-1 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x tb-border tb-surface-canvas">
+          <!-- Left SFTP Pane -->
+          <div class="flex flex-col min-w-0">
+            <div class="p-2 tb-surface-panel border-b tb-border flex items-center gap-2 text-xs">
+              <select id="sftp-left-target" onchange="updateSftpModePill()" class="h-7 px-2 rounded border tb-border tb-surface-toolbar font-medium">
+                <option value="prod-api-01" selected>SSH: prod-api-01 (PROD)</option>
+                <option value="local">Local Machine (macOS)</option>
+                <option value="db-backup-eu">SSH: db-backup-eu (PROD)</option>
+              </select>
+              <div class="flex-1 h-7 px-2.5 rounded border tb-border tb-surface-canvas flex items-center tb-mono text-[11px] truncate">/srv/termbase/releases</div>
+              <button onclick="switchTab('term-prod')" class="h-7 px-2 rounded border tb-border tb-row-hover text-[11px]" title="Open Terminal Here">&gt;_</button>
+            </div>
+            <div class="overflow-x-auto flex-1">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="tb-surface-toolbar border-b tb-border tb-muted text-[11px]">
+                    <th class="py-1.5 px-3 font-medium">Name</th>
+                    <th class="py-1.5 px-2 font-medium text-right">Size</th>
+                    <th class="py-1.5 px-2 font-medium">Mode</th>
+                    <th class="py-1.5 px-3 font-medium text-right">Modified</th>
+                  </tr>
+                </thead>
+                <tbody class="tb-mono text-[12px]">
+                  <tr class="tb-zebra-odd tb-row-hover h-7 cursor-pointer"><td class="px-3">📁 ..</td><td class="px-2 text-right tb-muted">—</td><td class="px-2 tb-muted">0755</td><td class="px-3 text-right tb-muted">Dec 20 11:02</td></tr>
+                  <tr class="tb-zebra-even tb-row-hover h-7 cursor-pointer" style="background: var(--tb-emerald-bg);"><td class="px-3 font-semibold">📦 pg-snapshot-2026-12-21.zst</td><td class="px-2 text-right">1.42 GiB</td><td class="px-2 tb-muted">0600</td><td class="px-3 text-right tb-muted">Dec 21 09:00</td></tr>
+                  <tr class="tb-zebra-odd tb-row-hover h-7 cursor-pointer"><td class="px-3">📄 termbase-cloud.toml</td><td class="px-2 text-right">4.2 KiB</td><td class="px-2 tb-muted">0640</td><td class="px-3 text-right tb-muted">Dec 20 18:45</td></tr>
+                  <tr class="tb-zebra-even tb-row-hover h-7 cursor-pointer"><td class="px-3">📄 systemd-unit.service</td><td class="px-2 text-right">1.8 KiB</td><td class="px-2 tb-muted">0644</td><td class="px-3 text-right tb-muted">Dec 19 14:12</td></tr>
+                  <tr class="tb-zebra-odd tb-row-hover h-7 cursor-pointer"><td class="px-3">📄 audit-export-2026-12.csv</td><td class="px-2 text-right">18.6 MiB</td><td class="px-2 tb-muted">0600</td><td class="px-3 text-right tb-muted">Dec 21 08:15</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Right SFTP Pane -->
+          <div class="flex flex-col min-w-0">
+            <div class="p-2 tb-surface-panel border-b tb-border flex items-center gap-2 text-xs">
+              <select id="sftp-right-target" onchange="updateSftpModePill()" class="h-7 px-2 rounded border tb-border tb-surface-toolbar font-medium">
+                <option value="db-backup-eu" selected>SSH: db-backup-eu (PROD)</option>
+                <option value="local">Local Machine (macOS)</option>
+                <option value="staging-k8s-02">SSH: staging-k8s-02 (STG)</option>
+              </select>
+              <div class="flex-1 h-7 px-2.5 rounded border tb-border tb-surface-canvas flex items-center tb-mono text-[11px] truncate">/mnt/archive/daily</div>
+              <button onclick="showToast('chmod editor: octal 0600 (rw-------)')" class="h-7 px-2 rounded border tb-border tb-row-hover text-[11px]">chmod</button>
+            </div>
+            <div class="overflow-x-auto flex-1">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="tb-surface-toolbar border-b tb-border tb-muted text-[11px]">
+                    <th class="py-1.5 px-3 font-medium">Name</th>
+                    <th class="py-1.5 px-2 font-medium text-right">Size</th>
+                    <th class="py-1.5 px-2 font-medium">Mode</th>
+                    <th class="py-1.5 px-3 font-medium text-right">Modified</th>
+                  </tr>
+                </thead>
+                <tbody class="tb-mono text-[12px]">
+                  <tr class="tb-zebra-odd tb-row-hover h-7 cursor-pointer"><td class="px-3">📁 ..</td><td class="px-2 text-right tb-muted">—</td><td class="px-2 tb-muted">0750</td><td class="px-3 text-right tb-muted">Dec 18 02:00</td></tr>
+                  <tr class="tb-zebra-even tb-row-hover h-7 cursor-pointer"><td class="px-3">📦 pg-snapshot-2026-12-20.zst</td><td class="px-2 text-right">1.39 GiB</td><td class="px-2 tb-muted">0600</td><td class="px-3 text-right tb-muted">Dec 20 09:04</td></tr>
+                  <tr class="tb-zebra-odd tb-row-hover h-7 cursor-pointer"><td class="px-3">📦 pg-snapshot-2026-12-19.zst</td><td class="px-2 text-right">1.38 GiB</td><td class="px-2 tb-muted">0600</td><td class="px-3 text-right tb-muted">Dec 19 09:03</td></tr>
+                  <tr class="tb-zebra-even tb-row-hover h-7 cursor-pointer"><td class="px-3">📄 SHA256SUMS.sig</td><td class="px-2 text-right">612 B</td><td class="px-2 tb-muted">0644</td><td class="px-3 text-right tb-muted">Dec 20 09:05</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Compact Bottom Transfer Queue Drawer -->
+        <div class="tb-surface-panel border-t tb-border p-2.5 text-xs space-y-2">
+          <div class="flex items-center justify-between">
+            <span class="font-semibold">Transfer Queue <span class="tb-muted font-normal">· Pipelined 64 KiB × 32 window</span></span>
+            <span class="tb-mono text-[11px]" style="color: var(--tb-emerald);">62.4 MB/s · 0 bytes written to local /tmp</span>
+          </div>
+          <div class="flex items-center gap-3 tb-mono text-[11px]">
+            <span class="truncate max-w-[260px]">pg-snapshot-2026-12-21.zst</span>
+            <span class="tb-muted shrink-0">prod-api-01 ⇄ db-backup-eu</span>
+            <div class="flex-1 h-1.5 rounded-full overflow-hidden" style="background: var(--tb-border);">
+              <div id="sftp-progress-bar" class="h-full rounded-full transition-all duration-500" style="width: 74%; background: var(--tb-emerald);"></div>
+            </div>
+            <span id="sftp-progress-pct" class="shrink-0 w-10 text-right">74%</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== VIEW 4: VISUAL PORT FORWARDING MANAGER ==================== -->
+      <div id="view-tunnels" class="hidden flex-1 flex flex-col min-h-[630px]">
+        <div class="px-3 py-2.5 tb-surface-toolbar border-b tb-border flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div>
+            <span class="font-semibold">Port Forwarding Manager</span>
+            <span class="tb-muted ml-2">Visual topology for Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) tunnels</span>
+          </div>
+          <button onclick="showToast('Port Forward Wizard: choose Local (-L), Remote (-R), or Dynamic SOCKS5 (-D)')" class="h-7 px-3 rounded font-semibold text-[#111111]" style="background: var(--tb-emerald);">+ New Port Forward</button>
+        </div>
+
+        <div id="tunnels-list" class="flex-1 overflow-y-auto p-3.5 space-y-3 tb-surface-canvas"></div>
+      </div>
+
+      <!-- Bottom Status Bar (24px, #191919) -->
+      <footer class="h-6 px-3 tb-surface-rail border-t tb-border flex items-center justify-between text-[11px] tb-muted tb-mono shrink-0">
+        <div class="flex items-center gap-3">
+          <span>TermBase Native · Zero Electron</span>
+          <span>RSS: 48.2 MB</span>
+          <span>Suite: tb1 (HPKE X25519 + AES-256-GCM)</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <span id="status-toast" style="color: var(--tb-emerald);">Ready</span>
+          <span>Hooks Ledger: 1 active</span>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ==================== iOS MOBILE PREVIEW ==================== -->
+    <div id="mobile-shell" class="hidden flex justify-center py-2">
+      <div class="w-[375px] rounded-[42px] border-4 tb-border tb-surface-rail overflow-hidden flex flex-col" style="box-shadow: var(--tb-shadow); min-height: 700px;">
+        <!-- iOS Status Notch -->
+        <div class="h-8 px-6 flex items-center justify-between text-[11px] font-semibold tb-mono">
+          <span>9:41</span>
+          <div class="w-24 h-4 rounded-full bg-black"></div>
+          <span>5G · 94%</span>
+        </div>
+        <!-- Mobile Production Banner -->
+        <div class="px-3 py-2 text-xs text-white flex items-center justify-between" style="background: var(--tb-prod-banner);">
+          <div class="tb-mono text-[11px] truncate">
+            <span class="px-1 py-0.5 rounded bg-[#E5484D] font-bold mr-1">PROD</span>
+            deploy@prod-api-01
+          </div>
+          <span class="text-[11px] opacity-85">Face ID Guard</span>
+        </div>
+        <!-- Mobile Terminal Canvas -->
+        <div class="flex-1 p-3 tb-surface-canvas tb-mono text-xs leading-relaxed space-y-1.5">
+          <div class="tb-muted">Mosh SSP/UDP roaming · 18ms · Secure Enclave key</div>
+          <div><span style="color: var(--tb-emerald);">deploy@prod-api-01</span>:~$ uptime</div>
+          <div class="tb-muted">15:19:12 up 42 days, 11:08, 1 user, load avg: 0.14, 0.18, 0.12</div>
+          <div><span style="color: var(--tb-emerald);">deploy@prod-api-01</span>:~$ docker ps --format "table {{.Names}}\t{{.Status}}"</div>
+          <div>termbase-cloud   <span style="color: var(--tb-emerald);">Up 42 days (healthy)</span></div>
+          <div>postgres-18      <span style="color: var(--tb-emerald);">Up 42 days (healthy)</span></div>
+          <div><span style="color: var(--tb-emerald);">deploy@prod-api-01</span>:~$ <span class="inline-block w-2 h-3.5 align-middle" style="background: var(--tb-emerald);"></span></div>
+        </div>
+        <!-- Touch Trackpad Hint -->
+        <div class="px-3 py-1 tb-surface-toolbar border-t tb-border text-[11px] tb-muted text-center">
+          Hold &amp; drag for cursor trackpad · Double-tap for Tab
+        </div>
+        <!-- Customizable Extra Keys Accessory Bar -->
+        <div class="p-1.5 tb-surface-panel border-t tb-border flex items-center gap-1 overflow-x-auto whitespace-nowrap tb-mono text-xs">
+          <button class="px-2.5 py-1.5 rounded tb-surface-toolbar border tb-border font-medium">Esc</button>
+          <button class="px-2.5 py-1.5 rounded tb-surface-toolbar border tb-border font-medium">Tab</button>
+          <button onclick="this.classList.toggle('text-[#22C55E]')" class="px-2.5 py-1.5 rounded tb-surface-toolbar border tb-border font-medium">Ctrl</button>
+          <button class="px-2.5 py-1.5 rounded tb-surface-toolbar border tb-border font-medium">Alt</button>
+          <button class="px-2.5 py-1.5 rounded tb-surface-toolbar border tb-border font-medium">|</button>
+          <button class="px-2.5 py-1.5 rounded tb-surface-toolbar border tb-border font-medium">/</button>
+          <button class="px-2.5 py-1.5 rounded tb-surface-toolbar border tb-border font-medium">~</button>
+          <button class="px-2 py-1.5 rounded tb-surface-toolbar border tb-border">←</button>
+          <button class="px-2 py-1.5 rounded tb-surface-toolbar border tb-border">↑</button>
+          <button class="px-2 py-1.5 rounded tb-surface-toolbar border tb-border">↓</button>
+          <button class="px-2 py-1.5 rounded tb-surface-toolbar border tb-border">→</button>
+          <button onclick="openSafeModeModal('kubectl delete pod -n prod --all', 'Kubernetes Pod Wipe', 'prod-api-01 (iOS)')" class="px-2.5 py-1.5 rounded border border-[#22C55E] font-semibold" style="color: var(--tb-emerald);">AI</button>
+        </div>
+        <!-- Simulated Compact iOS Bottom Bar -->
+        <div class="h-12 px-6 tb-surface-rail border-t tb-border flex items-center justify-between text-xs tb-muted">
+          <button onclick="setViewport('desktop'); switchTab('vaults');" class="flex flex-col items-center"><span>▣</span><span class="text-[11px]">Vaults</span></button>
+          <button class="flex flex-col items-center" style="color: var(--tb-emerald);"><span>&gt;_</span><span class="text-[11px]">Terminal</span></button>
+          <button onclick="setViewport('desktop'); switchTab('sftp');" class="flex flex-col items-center"><span>⇄</span><span class="text-[11px]">SFTP</span></button>
+          <button onclick="setViewport('desktop'); switchTab('tunnels');" class="flex flex-col items-center"><span>⇢</span><span class="text-[11px]">Tunnels</span></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== OVERLAY: PRODUCTION SAFE MODE SHEET ==================== -->
+    <div id="safemode-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4" style="background: rgba(0, 0, 0, 0.72);">
+      <div class="w-full max-w-lg rounded-xl overflow-hidden border border-[#B91C1C] tb-surface-panel" style="box-shadow: 0 28px 80px rgba(0,0,0,0.75);">
+        <div class="px-4 py-3 flex items-center justify-between text-white" style="background: #7A0909; border-bottom: 1px solid #B91C1C;">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#E5484D]"></span>
+            <span class="font-semibold text-sm">Production Safe Mode Intercepted Command</span>
+          </div>
+          <span class="px-2 py-0.5 rounded bg-[#E5484D] text-[11px] font-bold tb-mono">GUARDED</span>
+        </div>
+        <div class="p-4 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div><span class="tb-muted">Target Host:</span> <strong id="sm-host" class="tb-mono">prod-api-01</strong></div>
+            <div><span class="tb-muted">Matched Rule:</span> <strong id="sm-rule" class="text-[#E5484D]">Recursive Force Delete</strong></div>
+          </div>
+          <div class="p-3 rounded-lg border border-[#B91C1C]/60 tb-surface-canvas tb-mono text-xs text-[#E5484D] break-all" id="sm-command">
+            rm -rf /var/lib/postgresql/data/*
+          </div>
+          <p class="tb-muted leading-relaxed">
+            Newline dispatch was held in <span class="tb-mono">tb-safemode</span> before transmission to the remote PTY. Confirm with OS biometrics (Touch ID / Face ID / Windows Hello / Polkit) to execute, or cancel safely.
+          </p>
+          <div class="pt-2 flex items-center justify-end gap-2">
+            <button onclick="closeSafeModeModal(false)" class="h-8 px-3.5 rounded-md border tb-border tb-row-hover font-medium">Cancel (Esc)</button>
+            <button onclick="closeSafeModeModal(true)" class="h-8 px-3.5 rounded-md bg-[#E5484D] hover:bg-[#DC2626] text-white font-semibold">Touch ID · Authenticate &amp; Run</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== OVERLAY: ⌘K COMMAND PALETTE ==================== -->
+    <div id="cmd-palette" class="hidden fixed inset-0 z-50 flex items-start justify-center pt-16 p-4" style="background: rgba(0, 0, 0, 0.62);" onclick="if(event.target===this) closeCommandPalette()">
+      <div class="w-full max-w-xl rounded-xl overflow-hidden border border-[#444444] tb-surface-panel" style="box-shadow: 0 28px 80px rgba(0,0,0,0.75);">
+        <div class="p-3 border-b tb-border flex items-center gap-2">
+          <span class="tb-mono text-xs px-1.5 py-0.5 rounded tb-surface-toolbar border tb-border">⌘K</span>
+          <input id="palette-input" oninput="renderPaletteItems()" type="text" placeholder="Jump to host, vault, SFTP, tunnel, snippet, or action…" class="flex-1 bg-transparent outline-none text-sm" />
+          <span class="text-[11px] tb-subtle">ESC</span>
+        </div>
+        <div id="palette-results" class="max-h-80 overflow-y-auto p-1.5 space-y-0.5 text-xs"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    const HOSTS = [
+      { id: 'h1', label: 'prod-api-01', user: 'deploy', address: '10.0.4.12', port: 22, protocol: 'SSH', env: 'PRODUCTION', safeMode: 'Guarded', aiPolicy: 'Ask', group: 'Production Bastions', vault: 'org-pixelhaven', jump: 'via bastion-sg', hook: 'vpn-check.sh (verified)', tags: ['api', 'go', 'sg'] },
+      { id: 'h2', label: 'db-primary-pg18', user: 'postgres', address: '10.0.4.20', port: 22, protocol: 'SSH', env: 'PRODUCTION', safeMode: 'Guarded', aiPolicy: 'Never', group: 'Production Bastions', vault: 'org-pixelhaven', jump: 'via bastion-sg', hook: 'pg-audit-notify.sh', tags: ['postgres', 'rds'] },
+      { id: 'h3', label: 'aws-eks-prod-node', user: 'ssm-user', address: 'i-0a9f24bc81e04', port: null, protocol: 'SSM', env: 'PRODUCTION', safeMode: 'Guarded', aiPolicy: 'Ask', group: 'Production Bastions', vault: 'team-sre', jump: 'AWS SSM Session', hook: null, tags: ['aws', 'eks'] },
+      { id: 'h4', label: 'staging-k8s-02', user: 'sre', address: 'pod/worker-7c9d4', port: null, protocol: 'K8S', env: 'STAGING', safeMode: 'Alert', aiPolicy: 'Always', group: 'Staging K8s', vault: 'team-sre', jump: 'ns/platform', hook: null, tags: ['k8s', 'staging'] },
+      { id: 'h5', label: 'staging-edge-01', user: 'ops', address: '159.65.13.32', port: 22, protocol: 'MOSH', env: 'STAGING', safeMode: 'Alert', aiPolicy: 'Always', group: 'Staging K8s', vault: 'org-pixelhaven', jump: 'UDP 60001 roaming', hook: null, tags: ['mosh', 'roaming'] },
+      { id: 'h6', label: 'core-switch-rack2', user: 'admin', address: '192.168.10.2', port: 23, protocol: 'TELNET', env: 'LOCAL', safeMode: 'Alert', aiPolicy: 'Always', group: 'Edge & Serial', vault: 'personal', jump: 'Plaintext lab VLAN', hook: null, tags: ['switch', 'lab'] },
+      { id: 'h7', label: 'esp32-uart-console', user: null, address: '/dev/cu.usbserial-1410', port: null, protocol: 'SERIAL', env: 'LOCAL', safeMode: 'Off', aiPolicy: 'Always', group: 'Edge & Serial', vault: 'personal', jump: '115200 8N1', hook: null, tags: ['uart', 'iot'] }
+    ];
+
+    const TUNNELS = [
+      { id: 't1', label: 'Prod PostgreSQL 18 Read-Only', type: 'Local -L', active: true, left: 'Local 127.0.0.1:5432', via: 'SSH bastion-sg', right: 'db-primary.internal:5432', rx: '142.8 MB', tx: '18.4 MB', conns: 4, env: 'PRODUCTION' },
+      { id: 't2', label: 'Staging Metrics Prometheus', type: 'Local -L', active: true, left: 'Local 127.0.0.1:9090', via: 'SSH staging-edge-01', right: 'prometheus.svc:9090', rx: '31.2 MB', tx: '2.1 MB', conns: 2, env: 'STAGING' },
+      { id: 't3', label: 'Corporate VPC SOCKS5 Proxy', type: 'Dynamic -D', active: true, left: 'Local SOCKS5 :1080', via: 'SSH bastion-sg', right: 'Dynamic VPC Egress', rx: '614.0 MB', tx: '88.9 MB', conns: 11, env: 'PRODUCTION' },
+      { id: 't4', label: 'Webhook Local Dev Reverse', type: 'Remote -R', active: false, left: 'Remote :8443', via: 'SSH staging-edge-01', right: 'Local 127.0.0.1:8080', rx: '0 B', tx: '0 B', conns: 0, env: 'LOCAL' }
+    ];
+
+    const VAULT_ROLES = {
+      'all': { label: 'Mixed', bg: 'var(--tb-emerald-bg)', fg: 'var(--tb-emerald)' },
+      'personal': { label: 'Owner', bg: 'var(--tb-emerald-bg)', fg: 'var(--tb-emerald)' },
+      'org-pixelhaven': { label: 'Admin', bg: 'var(--tb-emerald-bg)', fg: 'var(--tb-emerald)' },
+      'team-sre': { label: 'Member', bg: 'rgba(217,119,6,0.16)', fg: '#D97706' },
+      'team-audit': { label: 'ReadOnly', bg: 'rgba(229,72,77,0.16)', fg: '#E5484D' }
+    };
+
+    let state = {
+      activeTab: 'vaults',
+      vaultSection: 'hosts',
+      selectedVault: 'org-pixelhaven',
+      selectedHostId: 'h1',
+      groupFilter: null,
+      cardMode: false,
+      selfHostedOrigin: false,
+      openTabs: [
+        { id: 'term-prod', title: 'prod-api-01 ◫', env: 'PRODUCTION', dot: '#22C55E' },
+        { id: 'sftp', title: 'SFTP: prod ⇄ backup', env: 'LOCAL', dot: '#22C55E' },
+        { id: 'tunnels', title: 'Port Forwarding (3)', env: 'STAGING', dot: '#22C55E' }
+      ]
+    };
+
+    function envAccent(env) {
+      if (env === 'PRODUCTION') return '#E5484D';
+      if (env === 'STAGING') return '#D97706';
+      return '#22C55E';
+    }
+
+    function envPill(env) {
+      if (env === 'PRODUCTION') return `<span class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[#7A0909] text-[#F5F5F5]">PROD</span>`;
+      if (env === 'STAGING') return `<span class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[#78350F] text-[#F5F5F5]">STG</span>`;
+      return `<span class="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-[#134E2A] text-[#F5F5F5]">LOCAL</span>`;
+    }
+
+    function renderTabs() {
+      const vaultBtn = document.getElementById('tab-vaults');
+      const isVaults = state.activeTab === 'vaults';
+      vaultBtn.style.background = isVaults ? 'var(--tb-active-tab)' : 'transparent';
+      vaultBtn.style.borderTopColor = isVaults ? 'var(--tb-emerald)' : 'transparent';
+      vaultBtn.style.color = isVaults ? 'var(--tb-text)' : 'var(--tb-muted)';
+
+      const container = document.getElementById('dynamic-tabs');
+      container.innerHTML = state.openTabs.map(t => {
+        const active = state.activeTab === t.id;
+        return `
+          <div onclick="switchTab('${t.id}')" class="h-7 px-2.5 rounded-t-md flex items-center gap-1.5 text-xs cursor-pointer border-t-2 transition-colors"
+               style="background:${active ? 'var(--tb-active-tab)' : 'transparent'}; border-top-color:${active ? envAccent(t.env) : 'transparent'}; color:${active ? 'var(--tb-text)' : 'var(--tb-muted)'};">
+            <span class="w-1.5 h-1.5 rounded-full" style="background:${t.dot};"></span>
+            <span class="font-medium">${t.title}</span>
+            <span onclick="event.stopPropagation(); closeTab('${t.id}')" class="ml-1 opacity-55 hover:opacity-100 px-0.5">×</span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function switchTab(id) {
+      state.activeTab = id;
+      ['vaults', 'term-prod', 'sftp', 'tunnels'].forEach(v => {
+        const el = document.getElementById('view-' + v);
+        if (el) el.classList.toggle('hidden', v !== id);
+      });
+      renderTabs();
+      if (id === 'tunnels') renderTunnels();
+      if (id === 'vaults') renderVaultCenter();
+    }
+
+    function closeTab(id) {
+      state.openTabs = state.openTabs.filter(t => t.id !== id);
+      if (state.activeTab === id) {
+        switchTab(state.openTabs.length ? state.openTabs[0].id : 'vaults');
+      } else {
+        renderTabs();
+      }
+      showToast('Closed tab · post-disconnect hook teardown verified');
+    }
+
+    function openNewLocalTab() {
+      const existing = state.openTabs.find(t => t.id === 'term-prod');
+      if (!existing) {
+        state.openTabs.push({ id: 'term-prod', title: 'prod-api-01 ◫', env: 'PRODUCTION', dot: '#22C55E' });
+      }
+      switchTab('term-prod');
+      document.getElementById('pane-three').classList.remove('hidden');
+      document.getElementById('pane-three').classList.add('flex');
+      showToast('Opened Local Shell (zsh) & auto-selected tab');
+    }
+
+    function onVaultChange(val) {
+      state.selectedVault = val;
+      const badge = document.getElementById('vault-role-badge');
+      const role = VAULT_ROLES[val] || VAULT_ROLES.all;
+      badge.textContent = role.label;
+      badge.style.background = role.bg;
+      badge.style.color = role.fg;
+      document.getElementById('readonly-banner').classList.toggle('hidden', val !== 'team-audit');
+      renderVaultCenter();
+    }
+
+    function setVaultSection(sec) {
+      state.vaultSection = sec;
+      document.querySelectorAll('.vault-nav-btn').forEach(b => {
+        const active = b.dataset.sec === sec;
+        b.style.background = active ? 'var(--tb-hover)' : '';
+        b.style.color = active ? 'var(--tb-text)' : '';
+      });
+      renderVaultCenter();
+    }
+
+    function filterByGroup(g) {
+      state.vaultSection = 'hosts';
+      state.groupFilter = g;
+      document.getElementById('btn-clear-filter').classList.remove('hidden');
+      renderVaultCenter();
+    }
+
+    function clearGroupFilter() {
+      state.groupFilter = null;
+      document.getElementById('btn-clear-filter').classList.add('hidden');
+      renderVaultCenter();
+    }
+
+    function toggleViewMode() {
+      state.cardMode = !state.cardMode;
+      document.getElementById('btn-view-toggle').textContent = state.cardMode ? 'Dense List' : 'Cards';
+      renderVaultCenter();
+    }
+
+    function renderVaultCenter() {
+      const body = document.getElementById('vault-center-body');
+      const query = (document.getElementById('host-search').value || '').toLowerCase();
+
+      if (state.vaultSection === 'keychain') {
+        body.innerHTML = `
+          <div class="text-xs font-semibold tb-muted uppercase tracking-wider">Dedicated Keychain (Suite tb1 Destination-Bound Envelopes)</div>
+          <div class="rounded-lg border tb-border overflow-hidden divide-y tb-border">
+            ${[
+              ['pixelhaven-prod-ed25519', 'Ed25519 · OS Keychain', 'SHA256:4kP9vR2mN8xQ1zL0sT6w', 'Synced (tb1)'],
+              ['apple-secure-enclave-ops', 'Secure Enclave · Hardware Non-Exportable', 'SHA256:9mZ2bY7kF3cJ5pH8dV1n', 'DeviceOnly'],
+              ['yubikey-fido2-prod', 'FIDO2 sk-ssh-ed25519 · Touch Required', 'SHA256:7wQ1xC5vR9nB2tM4eK6a', 'Hardware'],
+              ['ops-shortlived-cert', 'OpenSSH Cert (12h TTL)', 'SHA256:2hJ8nL4pS6dF0gK9wX3r', 'Active']
+            ].map((k, i) => `
+              <div class="${i % 2 === 0 ? 'tb-zebra-odd' : 'tb-zebra-even'} tb-row-hover p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div>
+                  <div class="font-semibold">${k[0]}</div>
+                  <div class="tb-muted text-[11px]">${k[1]} · <span class="tb-mono">${k[2]}</span></div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded border tb-border text-[11px] tb-mono">${k[3]}</span>
+                  <button onclick="showToast('ssh-copy-id deployed public key cleanly')" class="px-2 py-1 rounded border tb-border tb-row-hover text-[11px]">ssh-copy-id</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>`;
+        return;
+      }
+
+      if (state.vaultSection === 'snippets') {
+        body.innerHTML = `
+          <div class="text-xs font-semibold tb-muted uppercase tracking-wider">Snippets &amp; MultiExec Templates</div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            ${[
+              ['Rolling K8s Restart', 'kubectl -n {{namespace}} rollout restart deploy/{{service}}', 'Mutating'],
+              ['Disk & Inode Audit', 'df -hT && df -i | sort -k5 -nr | head -n 10', 'Read-Only'],
+              ['PG18 Active Locks', 'psql -c "SELECT pid, state, query FROM pg_stat_activity WHERE state != \'idle\';"', 'Read-Only'],
+              ['Flush Redis Cache', 'redis-cli -n {{db}} FLUSHDB ASYNC', 'Destructive']
+            ].map(s => `
+              <div class="rounded-lg border tb-border tb-surface-panel p-3 space-y-2 text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="font-semibold">${s[0]}</span>
+                  <span class="px-1.5 py-0.5 rounded text-[11px]" style="background:${s[2]==='Destructive' ? 'rgba(229,72,77,0.18)' : 'var(--tb-emerald-bg)'}; color:${s[2]==='Destructive' ? '#E5484D' : 'var(--tb-emerald)'};">${s[2]}</span>
+                </div>
+                <div class="p-2 rounded tb-surface-canvas border tb-border tb-mono text-[11px] break-all">${s[1]}</div>
+                <div class="flex justify-end gap-1.5">
+                  <button onclick="openTerminalAndBroadcast()" class="px-2 py-1 rounded border tb-border tb-row-hover text-[11px]">MultiExec Broadcast</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>`;
+        return;
+      }
+
+      if (state.vaultSection === 'known-hosts') {
+        body.innerHTML = `
+          <div class="text-xs font-semibold tb-muted uppercase tracking-wider">Strict TOFU Known Hosts Pinning</div>
+          <div class="rounded-lg border tb-border overflow-hidden divide-y tb-border tb-mono text-xs">
+            <div class="tb-zebra-odd p-2.5 flex justify-between"><span>prod-api-01:22 (ssh-ed25519)</span><span style="color:var(--tb-emerald);">SHA256:9xK4m…Q8vL · Pinned</span></div>
+            <div class="tb-zebra-even p-2.5 flex justify-between"><span>bastion-sg.pixelhaven.internal:22</span><span style="color:var(--tb-emerald);">SHA256:3vR8p…T2nM · Pinned</span></div>
+            <div class="tb-zebra-odd p-2.5 flex justify-between"><span>159.65.13.32:22 (ssh-ed25519)</span><span style="color:var(--tb-emerald);">SHA256:8cH1q…W5kZ · Pinned</span></div>
+          </div>`;
+        return;
+      }
+
+      const filtered = HOSTS.filter(h => {
+        if (state.groupFilter && h.group !== state.groupFilter) return false;
+        if (query && !(h.label.toLowerCase().includes(query) || h.address.toLowerCase().includes(query) || h.protocol.toLowerCase().includes(query) || h.tags.some(t => t.includes(query)))) return false;
+        return true;
+      });
+      document.getElementById('count-hosts').textContent = filtered.length;
+
+      const groupsHtml = !state.groupFilter ? `
+        <div>
+          <div class="text-[11px] uppercase tracking-wider tb-muted font-semibold mb-2">Groups (Inherited Defaults)</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            ${[
+              ['Production Bastions', '3 hosts · Guarded · bastion-sg', '#E5484D'],
+              ['Staging K8s', '2 hosts · Alert · ns/platform', '#D97706'],
+              ['Edge & Serial', '2 hosts · Local Lab & UART', '#22C55E']
+            ].map(g => `
+              <button onclick="filterByGroup('${g[0]}')" class="text-left p-2.5 rounded-lg border tb-border tb-surface-panel tb-row-hover flex items-start gap-2">
+                <span class="w-1.5 h-8 rounded-full shrink-0" style="background:${g[2]};"></span>
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold truncate">${g[0]}</div>
+                  <div class="text-[11px] tb-muted truncate">${g[1]}</div>
+                </div>
+              </button>
+            `).join('')}
+          </div>
+        </div>` : '';
+
+      const hostsHtml = state.cardMode ? `
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          ${filtered.map(h => {
+            const sel = h.id === state.selectedHostId;
+            return `
+              <div onclick="selectHost('${h.id}')" ondblclick="switchTab('term-prod')" class="p-3 rounded-lg border tb-surface-panel tb-row-hover cursor-pointer space-y-2" style="border-color:${sel ? envAccent(h.env) : 'var(--tb-border)'};">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="px-1.5 py-0.5 rounded tb-mono text-[11px] font-semibold tb-surface-toolbar border tb-border ${h.protocol==='TELNET' ? 'text-[#D97706]' : ''}">${h.protocol}</span>
+                    <span class="text-xs font-semibold truncate">${h.label}</span>
+                  </div>
+                  ${envPill(h.env)}
+                </div>
+                <div class="tb-mono text-[11px] tb-muted truncate">${h.user ? h.user + '@' : ''}${h.address}${h.port ? ':' + h.port : ''}</div>
+                <div class="flex items-center justify-between text-[11px] tb-subtle">
+                  <span>${h.jump}</span>
+                  <span>Safe Mode: ${h.safeMode}</span>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>` : `
+        <div class="rounded-lg border tb-border overflow-hidden divide-y tb-border">
+          ${filtered.map((h, i) => {
+            const sel = h.id === state.selectedHostId;
+            return `
+              <div onclick="selectHost('${h.id}')" ondblclick="switchTab('term-prod')" class="${i % 2 === 0 ? 'tb-zebra-odd' : 'tb-zebra-even'} tb-row-hover px-3 py-2 flex items-center justify-between gap-3 cursor-pointer" style="${sel ? 'box-shadow: inset 3px 0 0 ' + envAccent(h.env) + '; background: var(--tb-hover);' : ''}">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="w-14 text-center py-0.5 rounded tb-mono text-[11px] font-semibold tb-surface-toolbar border tb-border shrink-0 ${h.protocol==='TELNET' ? 'text-[#D97706] border-[#B45309]' : ''}">${h.protocol}</span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold flex items-center gap-2">
+                      <span class="truncate">${h.label}</span>
+                      ${h.protocol === 'TELNET' ? '<span class="text-[11px] text-[#D97706] font-normal">⚠ Plaintext</span>' : ''}
+                    </div>
+                    <div class="tb-mono text-[11px] tb-muted truncate">${h.user ? h.user + '@' : ''}${h.address}${h.port ? ':' + h.port : ''} · <span class="tb-subtle">${h.jump}</span></div>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                  ${envPill(h.env)}
+                  <button onclick="event.stopPropagation(); switchTab('term-prod')" class="h-6 px-2 rounded border tb-border tb-surface-toolbar text-[11px] hover:border-[#555555]">SSH</button>
+                  <button onclick="event.stopPropagation(); switchTab('sftp')" class="h-6 px-2 rounded border tb-border tb-surface-toolbar text-[11px] hover:border-[#555555]">SFTP</button>
+                </div>
+              </div>`;
+          }).join('')}
+        </div>`;
+
+      body.innerHTML = `${groupsHtml}<div><div class="text-[11px] uppercase tracking-wider tb-muted font-semibold mb-2">Hosts (${filtered.length}) <span class="font-normal tb-subtle">· Double-click to connect</span></div>${hostsHtml}</div>`;
+      renderInspector();
+    }
+
+    function selectHost(id) {
+      state.selectedHostId = id;
+      renderVaultCenter();
+    }
+
+    function renderInspector() {
+      const h = HOSTS.find(x => x.id === state.selectedHostId) || HOSTS[0];
+      document.getElementById('inspector-content').innerHTML = `
+        <div class="flex items-start justify-between gap-2 pb-2.5 border-b tb-border">
+          <div>
+            <div class="text-sm font-semibold">${h.label}</div>
+            <div class="tb-mono text-[11px] tb-muted">${h.user ? h.user + '@' : ''}${h.address}${h.port ? ':' + h.port : ''}</div>
+          </div>
+          ${envPill(h.env)}
+        </div>
+        <div class="space-y-2">
+          <div class="flex justify-between"><span class="tb-muted">Protocol</span><span class="tb-mono font-medium">${h.protocol}</span></div>
+          <div class="flex justify-between"><span class="tb-muted">Group</span><span class="font-medium">${h.group}</span></div>
+          <div class="flex justify-between items-center"><span class="tb-muted">Auth Identity</span><span class="tb-mono text-[11px] px-1.5 py-0.5 rounded tb-surface-toolbar border tb-border">pixelhaven-prod-ed25519</span></div>
+          <div class="flex justify-between"><span class="tb-muted">Route / Jump</span><span class="tb-mono text-[11px]">${h.jump}</span></div>
+          <div class="flex justify-between items-center">
+            <span class="tb-muted">Safe Mode</span>
+            <span class="px-1.5 py-0.5 rounded font-semibold text-[11px]" style="background:${h.safeMode==='Guarded' ? 'rgba(229,72,77,0.18)' : 'var(--tb-emerald-bg)'}; color:${h.safeMode==='Guarded' ? '#E5484D' : 'var(--tb-emerald)'};">${h.safeMode}</span>
+          </div>
+          <div class="flex justify-between"><span class="tb-muted">AI Privacy Policy</span><span class="font-medium">${h.aiPolicy}</span></div>
+        </div>
+        <div class="p-2.5 rounded-lg border tb-border tb-surface-canvas space-y-1">
+          <div class="text-[11px] font-semibold flex items-center justify-between">
+            <span>Inherited from ${h.group}</span>
+            <span style="color: var(--tb-emerald);">Override</span>
+          </div>
+          <div class="text-[11px] tb-muted">Keychain identity, bastion jump chain &amp; Safe Mode level inherited automatically.</div>
+        </div>
+        <div class="p-2.5 rounded-lg border tb-border tb-surface-canvas space-y-1">
+          <div class="text-[11px] font-semibold flex items-center justify-between">
+            <span>Pre/Post Hooks</span>
+            <span class="text-[11px] tb-muted">ApprovalRequired</span>
+          </div>
+          <div class="tb-mono text-[11px] tb-muted">${h.hook || 'None configured'}</div>
+        </div>
+      `;
+    }
+
+    function renderTunnels() {
+      document.getElementById('tunnels-list').innerHTML = TUNNELS.map(t => `
+        <div class="rounded-xl border tb-border tb-surface-panel p-3.5 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full" style="background:${t.active ? 'var(--tb-emerald)' : 'var(--tb-subtle)'};"></span>
+              <span class="font-semibold text-sm">${t.label}</span>
+              <span class="px-1.5 py-0.5 rounded tb-mono text-[11px] tb-surface-toolbar border tb-border">${t.type}</span>
+              ${envPill(t.env)}
+            </div>
+            <div class="flex items-center gap-3 tb-mono text-[11px]">
+              <span class="tb-muted">RX ${t.rx} · TX ${t.tx} · ${t.conns} conn</span>
+              <button onclick="toggleTunnel('${t.id}')" class="h-7 px-3 rounded-md font-semibold border transition-colors"
+                style="background:${t.active ? 'var(--tb-emerald-bg)' : 'var(--tb-toolbar)'}; border-color:${t.active ? 'var(--tb-emerald)' : 'var(--tb-border)'}; color:${t.active ? 'var(--tb-emerald)' : 'var(--tb-text)'};">
+                ${t.active ? 'Running · Stop' : 'Stopped · Start'}
+              </button>
+            </div>
+          </div>
+          <!-- Visual 3-Node Topology Diagram -->
+          <div class="grid grid-cols-1 md:grid-cols-5 items-center gap-2 tb-mono text-[11px]">
+            <div class="p-2.5 rounded-lg border tb-border tb-surface-canvas text-center font-medium">${t.left}</div>
+            <div class="text-center tb-muted">────▶</div>
+            <div class="p-2.5 rounded-lg border tb-surface-canvas text-center font-semibold" style="border-color:${t.active ? 'var(--tb-emerald)' : 'var(--tb-border)'};">${t.via}</div>
+            <div class="text-center tb-muted">────▶</div>
+            <div class="p-2.5 rounded-lg border tb-border tb-surface-canvas text-center font-medium">${t.right}</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function toggleTunnel(id) {
+      const t = TUNNELS.find(x => x.id === id);
+      if (t) {
+        t.active = !t.active;
+        t.conns = t.active ? 1 : 0;
+        const activeCount = TUNNELS.filter(x => x.active).length;
+        const tab = state.openTabs.find(x => x.id === 'tunnels');
+        if (tab) tab.title = `Port Forwarding (${activeCount})`;
+        renderTabs();
+        renderTunnels();
+        showToast(`${t.label}: ${t.active ? 'tunnel started' : 'tunnel stopped cleanly'}`);
+      }
+    }
+
+    function handleTermInput(e) {
+      if (e.key === 'Enter') {
+        const val = e.target.value.trim();
+        if (!val) return;
+        simulateTermCommand(val);
+        e.target.value = '';
+      }
+    }
+
+    function simulateTermCommand(cmd) {
+      const destructive = /(rm\s+-rf|mkfs|dd\s+of=|shutdown|reboot|kubectl\s+delete|drop\s+database)/i;
+      if (destructive.test(cmd)) {
+        openSafeModeModal(cmd, 'Destructive Command Pattern', 'prod-api-01 (PRODUCTION)');
+        return;
+      }
+      const out = document.getElementById('term-prod-output');
+      const div = document.createElement('div');
+      div.className = 'tb-muted';
+      div.innerHTML = `<span style="color:var(--tb-emerald);">$ ${cmd}</span><br/>Filesystem      Size  Used Avail Use% Mounted on<br/>/dev/nvme0n1p2  196G   41G  146G  22% /srv`;
+      out.insertBefore(div, out.children[out.children.length - 2]);
+      showToast('Executed safe read-only command');
+    }
+
+    function openSafeModeModal(cmd, rule, host) {
+      document.getElementById('sm-command').textContent = cmd;
+      document.getElementById('sm-rule').textContent = rule;
+      document.getElementById('sm-host').textContent = host;
+      document.getElementById('safemode-modal').classList.remove('hidden');
+    }
+
+    function closeSafeModeModal(approved) {
+      document.getElementById('safemode-modal').classList.add('hidden');
+      showToast(approved ? 'Biometric verification confirmed (demo — command not executed)' : 'Blocked safely by Production Safe Mode');
+    }
+
+    function toggleAiComposer() {
+      document.getElementById('ai-composer').classList.toggle('hidden');
+    }
+
+    function openTerminalAndToggleAI() {
+      setViewport('desktop');
+      switchTab('term-prod');
+      document.getElementById('ai-composer').classList.remove('hidden');
+    }
+
+    function insertAiCommand() {
+      document.getElementById('term-cmd-input').value = "find /var/log -type f -mtime -1 -printf '%s %p\\n' | sort -nr | head -n 10";
+      document.getElementById('ai-composer').classList.add('hidden');
+      document.getElementById('term-cmd-input').focus();
+      showToast('AI command inserted into prompt (press Enter to run)');
+    }
+
+    function toggleBroadcast() {
+      const bar = document.getElementById('broadcast-bar');
+      bar.classList.toggle('hidden');
+      const active = !bar.classList.contains('hidden');
+      showToast(active ? 'MultiExec Broadcast active across panes' : 'MultiExec Broadcast stopped');
+    }
+
+    function openTerminalAndBroadcast() {
+      switchTab('term-prod');
+      document.getElementById('broadcast-bar').classList.remove('hidden');
+    }
+
+    function toggleThirdPane() {
+      const p3 = document.getElementById('pane-three');
+      p3.classList.toggle('hidden');
+      p3.classList.toggle('flex');
+      document.getElementById('broadcast-pane-count').textContent = p3.classList.contains('hidden') ? '2 OF 2 PANES' : '3 OF 3 PANES';
+    }
+
+    function setSftpPreset(preset) {
+      document.getElementById('sftp-left-target').value = preset === 'local-remote' ? 'local' : 'prod-api-01';
+      document.getElementById('sftp-right-target').value = 'db-backup-eu';
+      updateSftpModePill();
+    }
+
+    function updateSftpModePill() {
+      const l = document.getElementById('sftp-left-target').value;
+      const r = document.getElementById('sftp-right-target').value;
+      const pill = document.getElementById('sftp-mode-pill');
+      pill.textContent = (l !== 'local' && r !== 'local')
+        ? 'Remote ⇄ Remote Direct Stream (Zero Local Staging)'
+        : 'Local ⇄ Remote Pipelined Transfer';
+    }
+
+    function triggerSftpTransfer() {
+      const bar = document.getElementById('sftp-progress-bar');
+      const pct = document.getElementById('sftp-progress-pct');
+      bar.style.width = '100%';
+      pct.textContent = '100%';
+      showToast('SFTP direct remote-to-remote transfer complete · SHA-256 verified');
+    }
+
+    function triggerSyncPulse() {
+      const label = document.getElementById('sync-label');
+      label.textContent = 'Syncing tb1…';
+      setTimeout(() => {
+        label.textContent = 'E2EE Synced';
+        showToast('Suite v1 (tb1) Personal + Org + Team vaults synced (ETag 304)');
+      }, 650);
+    }
+
+    function toggleServerOrigin() {
+      state.selfHostedOrigin = !state.selfHostedOrigin;
+      document.getElementById('origin-label').textContent = state.selfHostedOrigin ? 'termbase.acme.internal (Air-Gap)' : 'api.termbase.app';
+      showToast(state.selfHostedOrigin ? 'Switched runtime origin to Self-Hosted PROFILE=selfhosted (zero external calls)' : 'Switched runtime origin to PixelHaven TermBase Cloud');
+    }
+
+    function checkOtaUpdates() {
+      const banner = document.getElementById('ota-banner');
+      banner.classList.remove('hidden');
+      banner.innerHTML = `<span class="tb-muted">Checking Ed25519 manifest (termbase-update-v1)…</span>`;
+      setTimeout(() => {
+        banner.innerHTML = `<span style="color: var(--tb-emerald); font-weight: 600;">✓ Up to date (v1.0.0)</span><br/><span class="tb-muted">Ed25519 signature &amp; SHA-256 verified</span>`;
+      }, 600);
+    }
+
+    function quickConnect(val) {
+      switchTab('term-prod');
+      showToast(`Quick-connecting to ${val}…`);
+    }
+
+    function showCloseWindowWarning() {
+      openSafeModeModal('Disconnect 2 active remote SSH sessions & execute post-disconnect hooks?', 'Last-Window Close Protection (⌘W)', 'TermBase Main Window');
+    }
+
+    const PALETTE_ITEMS = [
+      { label: 'Connect: prod-api-01 (PRODUCTION)', meta: 'SSH · deploy@10.0.4.12', run: () => switchTab('term-prod') },
+      { label: 'Open Dual-Pane SFTP (Remote ⇄ Remote)', meta: '⇧⌘F · prod-api-01 ⇄ db-backup-eu', run: () => switchTab('sftp') },
+      { label: 'Open Port Forwarding Manager', meta: '3 active tunnels (-L / -D)', run: () => switchTab('tunnels') },
+      { label: 'Open Vaults Launcher', meta: '⌘1 · Hosts, Groups, Keychain', run: () => switchTab('vaults') },
+      { label: 'Open Inline AI Shell Composer', meta: '⌘⇧K · BYOK + Free Daily Tier', run: () => openTerminalAndToggleAI() },
+      { label: 'Toggle MultiExec Broadcast Bar', meta: '⌥⌘I · Mirror input across panes', run: () => openTerminalAndBroadcast() },
+      { label: 'Switch Server Origin (Cloud ⇄ Self-Hosted)', meta: 'Runtime switch · Zero rebuild', run: () => toggleServerOrigin() },
+      { label: 'Check for Ed25519 OTA Updates', meta: 'termbase-update-v1', run: () => { switchTab('vaults'); checkOtaUpdates(); } }
+    ];
+
+    function openCommandPalette() {
+      document.getElementById('cmd-palette').classList.remove('hidden');
+      const input = document.getElementById('palette-input');
+      input.value = '';
+      renderPaletteItems();
+      setTimeout(() => input.focus(), 20);
+    }
+
+    function closeCommandPalette() {
+      document.getElementById('cmd-palette').classList.add('hidden');
+    }
+
+    function renderPaletteItems() {
+      const q = (document.getElementById('palette-input').value || '').toLowerCase();
+      const matches = PALETTE_ITEMS.filter(x => x.label.toLowerCase().includes(q) || x.meta.toLowerCase().includes(q));
+      document.getElementById('palette-results').innerHTML = matches.map((m, idx) => `
+        <button onclick="runPaletteItem(${PALETTE_ITEMS.indexOf(m)})" class="w-full text-left px-3 py-2 rounded-md tb-row-hover flex items-center justify-between gap-2" style="${idx === 0 ? 'background: var(--tb-hover);' : ''}">
+          <span class="font-medium">${m.label}</span>
+          <span class="tb-mono text-[11px] tb-muted">${m.meta}</span>
+        </button>
+      `).join('');
+    }
+
+    function runPaletteItem(idx) {
+      closeCommandPalette();
+      PALETTE_ITEMS[idx].run();
+    }
+
+    function setTheme(theme) {
+      const app = document.getElementById('tb-app');
+      app.classList.toggle('tb-dark', theme === 'dark');
+      app.classList.toggle('tb-light', theme === 'light');
+      document.getElementById('btn-theme-dark').className = theme === 'dark'
+        ? 'px-2.5 py-1 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+      document.getElementById('btn-theme-light').className = theme === 'light'
+        ? 'px-2.5 py-1 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+    }
+
+    function setViewport(mode) {
+      document.getElementById('desktop-shell').classList.toggle('hidden', mode !== 'desktop');
+      document.getElementById('mobile-shell').classList.toggle('hidden', mode !== 'mobile');
+      document.getElementById('btn-mode-desktop').className = mode === 'desktop'
+        ? 'px-2.5 py-1 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+      document.getElementById('btn-mode-mobile').className = mode === 'mobile'
+        ? 'px-2.5 py-1 rounded font-medium bg-[var(--primary)] text-[var(--primary-foreground)]'
+        : 'px-2.5 py-1 rounded font-medium text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+    }
+
+    function showToast(msg) {
+      document.getElementById('status-toast').textContent = msg;
+    }
+
+    document.addEventListener('keydown', e => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (e.shiftKey) openTerminalAndToggleAI();
+        else openCommandPalette();
+      } else if (e.key === 'Escape') {
+        closeCommandPalette();
+        document.getElementById('safemode-modal').classList.add('hidden');
+        document.getElementById('ai-composer').classList.add('hidden');
+      }
+    });
+
+    renderTabs();
+    setVaultSection('hosts');
+    renderVaultCenter();
+  </script>
+</body>
+</html>

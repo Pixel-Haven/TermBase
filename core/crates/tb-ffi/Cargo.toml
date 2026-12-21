@@ -19,6 +19,7 @@ tb-ai.workspace = true
 tb-cloud-api.workspace = true
 tb-core.workspace = true
 tb-pty.workspace = true
+tb-rdp.workspace = true
 tb-safemode.workspace = true
 tb-serial.workspace = true
 tb-sftp.workspace = true

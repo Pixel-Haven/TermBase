@@ -36,6 +36,7 @@ jobs:
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: clippy
 
       - name: Cache Cargo artifacts

@@ -9,30 +9,37 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=2">
+  <link rel="stylesheet" href="/styles.css?v=3">
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="index.html">
-      <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
-        <rect x="6" y="10" width="52" height="44" rx="10" stroke="currentColor" stroke-width="4.5"/>
-        <path d="M18 26L28 34L18 42" stroke="#22C55E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-        <path d="M33 42H46" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
-      </svg>
-      <span>TermBase</span>
-    </a>
+    <div class="brand-group">
+      <a class="brand" href="https://termbase.app/">
+        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="6" y="10" width="52" height="44" rx="10" stroke="currentColor" stroke-width="4.5"/>
+          <path d="M18 26L28 34L18 42" stroke="#22C55E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M33 42H46" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+        </svg>
+        <span>TermBase</span>
+      </a>
+      <a class="ph-byline" href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer" title="Built by Pixel Haven">
+        <span class="ph-by-prefix">by</span>
+        <img src="/pixel-haven-logo.svg" alt="" width="15" height="15">
+        <strong>Pixel Haven</strong>
+      </a>
+    </div>
     <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
       <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
       <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
     </button>
     <nav id="primary-nav" class="nav">
-      <a href="index.html#downloads">Download</a>
-      <a href="pricing.html">Pricing</a>
-      <a class="active" href="docs.html">Docs</a>
-      <a href="agents.html">AI Agents</a>
-      <a class="btn btn-sm btn-donate" href="donate.html">Donate</a>
+      <a href="https://termbase.app/#downloads">Download</a>
+      <a href="https://termbase.app/pricing">Pricing</a>
+      <a class="active" href="https://docs.termbase.app/">Docs</a>
+      <a href="https://termbase.app/agents">AI Agents</a>
+      <a class="btn btn-sm btn-donate" href="https://termbase.app/donate">Donate</a>
       <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
-      <a class="btn btn-sm btn-primary" href="portal.html">Sign In</a>
+      <a class="btn btn-sm btn-primary" href="https://account.termbase.app/">Sign In</a>
     </nav>
   </header>
 
@@ -40,7 +47,15 @@
     <article class="docs-content">
       <span class="section-tag">Documentation</span>
       <h1>TermBase Docs &amp; Self-Hosting</h1>
-      <p>Clean-room native SSH, SFTP, Mosh, Telnet, Serial, AWS SSM, and <code>kubectl exec</code> powered by one shared Rust core and optional Go 1.26 + PostgreSQL 18 sync server.</p>
+      <p>Clean-room native SSH, <strong>RDP</strong> (Remote Desktop Protocol over TLS + CredSSP/NLA), SFTP, Mosh, Telnet, Serial, AWS SSM, and <code>kubectl exec</code> powered by one shared Rust core and optional Go 1.26 + PostgreSQL 18 sync server.</p>
+
+      <h2 id="rdp">Native RDP (Pure-Rust <code>tb-rdp</code>)</h2>
+      <p>TermBase includes a native <code>ironrdp</code>-based RDP client (default port <code>3389</code>) compiled directly into <code>tb-ffi</code> and all desktop shells — zero WebViews or external RDP binaries required.</p>
+      <ul>
+        <li><strong>Security:</strong> TLS via <code>rustls</code> + <code>aws-lc-rs</code>, CredSSP/NLA pre-authentication, and strict TOFU SHA-256 server certificate pinning (<code>rdp_known_hosts.json</code>, mode <code>0600</code>).</li>
+        <li><strong>Desktop &amp; Input:</strong> Zero-copy RGBA32 framebuffer lease, XT scancode + Unicode keyboard input, mouse/wheel dispatch, dynamic desktop resize (<code>DISP</code>), and bidirectional text clipboard (<code>CLIPRDR</code>).</li>
+        <li><strong>Import &amp; CLI:</strong> Import standard Windows <code>.rdp</code> files with <code>termbase import rdp host.rdp --save</code> and verify reachability via <code>termbase rdp probe win-app.internal --port 3389</code>.</li>
+      </ul>
 
       <h2 id="self-hosting">Air-Gapped Self-Hosting (<code>PROFILE=selfhosted</code>)</h2>
       <pre class="code-box mono">docker run -d --name termbase-cloud \
@@ -72,15 +87,22 @@ termbase-cloud bootstrap \
 
   <footer class="footer">
     <div class="footer-inner">
-      <div><strong>TermBase</strong> by Pixel Haven · Apache-2.0 Open Source</div>
+      <div class="ph-footer-brand">
+        <a class="ph-footer-link" href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer">
+          <img src="/pixel-haven-logo.svg" alt="" width="22" height="22">
+          <span><strong>TermBase</strong> by <strong>Pixel Haven</strong></span>
+        </a>
+        <span class="ph-footer-sep">·</span>
+        <span>Apache-2.0 Open Source</span>
+      </div>
       <div class="footer-links">
-        <a href="index.html">Home</a><a href="pricing.html">Pricing</a><a href="docs.html">Docs</a>
-        <a href="privacy.html">Privacy</a><a href="terms.html">Terms</a>
+        <a href="https://termbase.app/">Home</a><a href="https://termbase.app/pricing">Pricing</a><a href="https://docs.termbase.app/">Docs</a>
+        <a href="https://termbase.app/privacy">Privacy</a><a href="https://termbase.app/terms">Terms</a>
         <a href="https://github.com/Pixel-Haven/TermBase" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="portal.html">Sign In</a>
+        <a href="https://account.termbase.app/">Sign In</a>
       </div>
     </div>
   </footer>
-  <script src="/site.js?v=2"></script>
+  <script src="/site.js?v=3"></script>
 </body>
 </html>

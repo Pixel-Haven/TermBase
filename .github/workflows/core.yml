@@ -38,6 +38,7 @@ jobs:
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
@@ -84,7 +85,7 @@ jobs:
               errors.append("tb-keys must perform ZERO I/O (must not depend on tokio)")
 
           forbidden_for_proto = {"tb-sync", "tb-account", "tb-cloud-api", "tb-ffi", "tb-mcp", "tb-ai"}
-          for proto in ("tb-ssh", "tb-sftp", "tb-mosh", "tb-telnet", "tb-serial", "tb-pty"):
+          for proto in ("tb-ssh", "tb-sftp", "tb-mosh", "tb-telnet", "tb-serial", "tb-rdp", "tb-pty"):
               bad = set(ws_deps(proto)) & forbidden_for_proto
               if bad:
                   errors.append(f"{proto} must not depend on sync/cloud/UI crates: {sorted(bad)}")

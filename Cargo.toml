@@ -9,6 +9,7 @@ members = [
     "core/crates/tb-mosh",
     "core/crates/tb-telnet",
     "core/crates/tb-serial",
+    "core/crates/tb-rdp",
     "core/crates/tb-pty",
     "core/crates/tb-jump",
     "core/crates/tb-tunnel",
@@ -68,6 +69,7 @@ tb-ssh = { path = "core/crates/tb-ssh" }
 tb-sftp = { path = "core/crates/tb-sftp" }
 tb-tunnel = { path = "core/crates/tb-tunnel" }
 tb-serial = { path = "core/crates/tb-serial" }
+tb-rdp = { path = "core/crates/tb-rdp" }
 tb-ai = { path = "core/crates/tb-ai" }
 tb-import = { path = "core/crates/tb-import" }
 tb-mcp = { path = "core/crates/tb-mcp" }

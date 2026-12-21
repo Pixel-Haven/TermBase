@@ -1,0 +1,27 @@
+[package]
+name = "tb-rdp"
+description = "Clean-room pure-Rust RDP client (X.224, MCS, TLS/rustls-aws-lc-rs, CredSSP/NLA, TOFU cert pinning, RGBA framebuffer, input, resize, and CLIPRDR clipboard)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+ironrdp = { version = "0.19", features = ["connector", "session", "graphics", "input", "cliprdr", "dvc", "displaycontrol", "svc"] }
+ironrdp-async = "0.14"
+ironrdp-tls = { version = "0.3", features = ["rustls-aws-lc-rs"] }
+ironrdp-tokio = "0.14"
+serde.workspace = true
+serde_json.workspace = true
+tb-core.workspace = true
+tokio.workspace = true
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+zeroize.workspace = true
+
+[lints]
+workspace = true

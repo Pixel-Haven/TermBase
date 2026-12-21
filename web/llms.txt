@@ -1,5 +1,5 @@
 # TermBase by PixelHaven
-> Clean-room, Apache-2.0 open-source native SSH, SFTP, Mosh, Telnet, Serial, AWS SSM, kubectl exec, and Zero-Knowledge E2EE Vault client (macOS, iOS, Linux, Windows). Zero Electron.
+> Clean-room, Apache-2.0 open-source native SSH, RDP, SFTP, Mosh, Telnet, Serial, AWS SSM, kubectl exec, and Zero-Knowledge E2EE Vault client (macOS, iOS, Linux, Windows). Zero Electron.
 
 - Homepage: https://termbase.app
 - Documentation & Self-Hosting: https://docs.termbase.app

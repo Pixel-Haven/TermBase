@@ -18,6 +18,12 @@
       const span = btn.querySelector(".icon-label");
       if (span) span.textContent = next === "light" ? "Dark Mode" : "Light Mode";
     }
+    const eyebrow = document.getElementById("wb-surface-eyebrow");
+    if (eyebrow) {
+      eyebrow.textContent = next === "light"
+        ? "Pure-Neutral Light · Zero WebView"
+        : "Pure-Neutral Charcoal · Zero WebView";
+    }
   }
 
   try {
@@ -26,6 +32,7 @@
   } catch {}
 
   document.addEventListener("DOMContentLoaded", () => {
+    applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
     const themeBtn = document.getElementById("theme-toggle");
     if (themeBtn) {
       themeBtn.addEventListener("click", () => {
@@ -95,19 +102,22 @@
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") closeAll();
     });
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 900) closeAll();
+    });
   }
 
   function initCommandPalette() {
     const items = [
-      { label: "Download TermBase (macOS / Linux / Windows)", meta: "#downloads", action: () => location.href = "index.html#downloads" },
-      { label: "Sign In & Account Portal (Google / Email)", meta: "account.termbase.app", action: () => location.href = "portal.html" },
-      { label: "Organizations, Teams & Vault Sync", meta: "portal.html#teams", action: () => location.href = "portal.html#teams" },
-      { label: "Pricing — Free Local, Pro & Team (USD/MVR)", meta: "pricing.html", action: () => location.href = "pricing.html" },
-      { label: "Documentation & Self-Hosting Guide", meta: "docs.html", action: () => location.href = "docs.html" },
-      { label: "AI Agents & Local MCP Server", meta: "agents.html", action: () => location.href = "agents.html" },
-      { label: "Support Open-Source TermBase (Swipe)", meta: "donate.html", action: () => location.href = "donate.html" },
-      { label: "Privacy Policy", meta: "privacy.html", action: () => location.href = "privacy.html" },
-      { label: "Terms of Service", meta: "terms.html", action: () => location.href = "terms.html" },
+      { label: "Download TermBase (macOS / Linux / Windows)", meta: "#downloads", action: () => location.href = "https://termbase.app/#downloads" },
+      { label: "Sign In & Account Portal (Google / Email)", meta: "account.termbase.app", action: () => location.href = "https://account.termbase.app/" },
+      { label: "Organizations, Teams & Vault Sync", meta: "account.termbase.app#teams", action: () => location.href = "https://account.termbase.app/#teams" },
+      { label: "Pricing — Free Local, Pro & Team (USD/MVR)", meta: "pricing.html", action: () => location.href = "https://termbase.app/pricing" },
+      { label: "Documentation & Self-Hosting Guide", meta: "docs.termbase.app", action: () => location.href = "https://docs.termbase.app/" },
+      { label: "AI Agents & Local MCP Server", meta: "agents.html", action: () => location.href = "https://termbase.app/agents" },
+      { label: "Support Open-Source TermBase (Swipe)", meta: "donate.html", action: () => location.href = "https://termbase.app/donate" },
+      { label: "Privacy Policy", meta: "privacy.html", action: () => location.href = "https://termbase.app/privacy" },
+      { label: "Terms of Service", meta: "terms.html", action: () => location.href = "https://termbase.app/terms" },
       { label: "Toggle Dark / Light Theme", meta: "Appearance", action: () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light") },
       { label: "GitHub Repository — Pixel-Haven/TermBase", meta: "Apache-2.0", action: () => window.open("https://github.com/Pixel-Haven/TermBase", "_blank", "noopener,noreferrer") },
     ];
@@ -169,17 +179,29 @@
   }
 
   function initRevealObserver() {
-    const els = document.querySelectorAll(".reveal");
+    const els = Array.from(document.querySelectorAll(".reveal"));
     if (!els.length) return;
+    const revealVisibleAndAbove = () => {
+      const limit = (window.innerHeight || 900) * 1.08;
+      els.forEach((el) => {
+        if (!el.classList.contains("in-view") && el.getBoundingClientRect().top <= limit) {
+          el.classList.add("in-view");
+        }
+      });
+    };
     const io = new IntersectionObserver((entries) => {
       entries.forEach((en) => {
-        if (en.isIntersecting) {
+        if (en.isIntersecting || en.boundingClientRect.top <= (window.innerHeight || 900) * 1.08) {
           en.target.classList.add("in-view");
           io.unobserve(en.target);
         }
       });
-    }, { threshold: 0.12 });
+    }, { threshold: 0.01, rootMargin: "0px 0px 80px 0px" });
     els.forEach((el) => io.observe(el));
+    revealVisibleAndAbove();
+    window.addEventListener("scroll", revealVisibleAndAbove, { passive: true });
+    setTimeout(revealVisibleAndAbove, 450);
+    setTimeout(() => els.forEach((el) => el.classList.add("in-view")), 1100);
   }
 
   function initProtocolCycler() {
@@ -189,6 +211,7 @@
     if (!btn || !badge || !name) return;
     const protos = [
       { code: ">_", label: "SSH & SFTP" },
+      { code: "RDP", label: "Native RDP" },
       { code: "UDP", label: "Mosh" },
       { code: "SSM", label: "AWS SSM" },
       { code: "K8s", label: "kubectl exec" },
@@ -274,14 +297,15 @@
     const termView = document.getElementById("wb-term-view");
     const sftpView = document.getElementById("wb-sftp-view");
     const tunnelView = document.getElementById("wb-tunnel-view");
+    const rdpView = document.getElementById("wb-rdp-view");
     const safeOverlay = document.getElementById("wb-safe-overlay");
     const safeCmd = document.getElementById("wb-safe-overlay-cmd");
     if (!wrap || !banner) return;
 
     const hosts = {
-      production: { name: "prod-api-01", user: "ops", host: "10.20.4.12", port: 22, env: "PRODUCTION", jump: "bastion.pixelhaven.mv", key: "ed25519 · tb1 E2EE", safe: "GUARDED (Biometric)" },
-      staging: { name: "stg-web-02", user: "deploy", host: "10.20.12.8", port: 22, env: "STAGING", jump: "direct", key: "ed25519 · tb1 E2EE", safe: "ALERT" },
-      local: { name: "homelab-nas", user: "nashath", host: "192.168.1.40", port: 22, env: "LOCAL", jump: "direct", key: "ed25519 · Keychain", safe: "OFF" },
+      production: { name: "prod-api-01", user: "ops", host: "10.20.4.12", port: 22, proto: "SSHv2", env: "PRODUCTION", jump: "bastion.pixelhaven.mv", key: "ed25519 · tb1 E2EE", safe: "GUARDED (Biometric)" },
+      staging: { name: "win-app-01", user: "CORP\\admin", host: "10.20.12.24", port: 3389, proto: "RDP (TLS+NLA)", env: "STAGING", jump: "direct · TOFU SHA256", key: "credssp · Keychain", safe: "ALERT" },
+      local: { name: "homelab-nas", user: "nashath", host: "192.168.1.40", port: 22, proto: "SSHv2 / SFTP", env: "LOCAL", jump: "direct", key: "ed25519 · Keychain", safe: "OFF" },
     };
 
     let currentEnv = "production";
@@ -290,7 +314,7 @@
       const h = hosts[env];
       wrap.className = "wb-stage-wrap env-" + env;
       banner.className = "wb-banner mono env-" + env;
-      bannerText.textContent = `${h.env}  |  SSHv2 · ${h.user}@${h.host}:${h.port} · ProxyJump: ${h.jump}`;
+      bannerText.textContent = `${h.env}  |  ${h.proto} · ${h.user}@${h.host}:${h.port} · ${h.jump}`;
       document.querySelectorAll("[data-env]").forEach((b) => b.classList.toggle("active", b.dataset.env === env));
       document.querySelectorAll(".wb-host-row").forEach((r) => r.classList.toggle("active", r.dataset.hostEnv === env));
       document.getElementById("insp-host").textContent = `${h.name} (${h.host})`;
@@ -311,6 +335,8 @@
         termView.style.display = mode === "ssh" ? "block" : "none";
         sftpView.style.display = mode === "sftp" ? "grid" : "none";
         tunnelView.style.display = mode === "tunnels" ? "block" : "none";
+        if (rdpView) rdpView.style.display = mode === "rdp" ? "flex" : "none";
+        if (mode === "rdp") selectEnv("staging");
       });
     });
 
@@ -472,8 +498,8 @@
     const descEl = document.getElementById("safe-sim-desc");
     if (!resEl || !titleEl || !descEl) return;
     const states = {
-      guarded: { cls: "safe-sim-result", t: "BLOCKED · Destructive command on PRODUCTION host", d: "TermBase intercepts `rm -rf /var/lib/postgresql/data` before sending bytes over SSH and requires explicit Touch ID / Windows Hello approval." },
-      alert: { cls: "safe-sim-result warn", t: "WARNING · Review required before transmission", d: "Highlights the matching rule (`rm -rf`) and shows a confirmation prompt with host environment banner." },
+      guarded: { cls: "safe-sim-result", t: "BLOCKED · Destructive command on PRODUCTION host", d: "TermBase intercepts <code>rm -rf /var/lib/postgresql/data</code> before sending bytes over SSH and requires explicit Touch ID / Windows Hello approval." },
+      alert: { cls: "safe-sim-result warn", t: "WARNING · Review required before transmission", d: "Highlights the matching rule (<code>rm -rf</code>) and shows a confirmation prompt with host environment banner." },
       off: { cls: "safe-sim-result off", t: "SENT IMMEDIATELY · Safe Mode disabled", d: "Transmits directly to the remote PTY. Recommended only for disposable local VMs and sandboxes." },
     };
     document.querySelectorAll("[data-sim-safe]").forEach((b) => {
@@ -482,7 +508,7 @@
         document.querySelectorAll("[data-sim-safe]").forEach((x) => x.classList.toggle("active", x === b));
         resEl.className = s.cls;
         titleEl.textContent = s.t;
-        descEl.textContent = s.d;
+        descEl.innerHTML = s.d;
       });
     });
   }

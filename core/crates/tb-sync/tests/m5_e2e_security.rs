@@ -101,6 +101,7 @@ fn mcp_lists_non_secret_hosts_and_blocks_destructive_production_commands() {
         pre_connect_hook: None,
         post_disconnect_hook: None,
         serial: None,
+        rdp: None,
         keepalive_seconds: None,
         tags: vec!["prod".to_owned()],
         favorite: true,

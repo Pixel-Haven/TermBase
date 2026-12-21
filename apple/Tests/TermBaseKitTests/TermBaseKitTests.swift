@@ -89,3 +89,23 @@ import Testing
     #expect(req.contains("subject.OU"))
     #expect(req.contains(teamID))
 }
+
+@Test func rdpProtocolDefaultsAndConfigRoundTrip() {
+    #expect(ConnectionProtocol.rdp.defaultPort == 3389)
+    #expect(ConnectionProtocol.fromRustWire("rdp") == .rdp)
+    let host = SavedHost(
+        id: "h-rdp-1",
+        label: "win-app-01",
+        username: "admin",
+        address: "10.0.5.10",
+        port: 3389,
+        protocolKind: .rdp,
+        environment: .staging,
+        rdpConfig: RdpHostConfig(domain: "CORP", width: 1920, height: 1080, enableTls: true, enableNla: true)
+    )
+    let roundTripped = SavedHost.fromRustDict(host.toRustDict())
+    #expect(roundTripped?.protocolKind == .rdp)
+    #expect(roundTripped?.port == 3389)
+    #expect(roundTripped?.rdpConfig?.domain == "CORP")
+    #expect(roundTripped?.rdpConfig?.width == 1920)
+}

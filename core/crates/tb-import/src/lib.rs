@@ -90,6 +90,7 @@ pub fn parse_ssh_config(input: &str, vault_id: &str) -> ImportSummary {
                 pre_connect_hook: None,
                 post_disconnect_hook: None,
                 serial: None,
+                rdp: None,
                 keepalive_seconds: None,
                 tags: vec!["imported:ssh-config".to_owned()],
                 favorite: false,
@@ -220,6 +221,13 @@ pub fn parse_termius_json(input: &str, vault_id: &str) -> Result<ImportSummary> 
             .and_then(Value::as_u64)
             .and_then(|p| u16::try_from(p).ok())
             .unwrap_or(22);
+        let protocol = match item.get("protocol").and_then(Value::as_str) {
+            Some(s) if s.eq_ignore_ascii_case("rdp") => Protocol::Rdp,
+            Some(s) if s.eq_ignore_ascii_case("telnet") => Protocol::Telnet,
+            Some(s) if s.eq_ignore_ascii_case("mosh") => Protocol::Mosh,
+            _ if port == 3389 => Protocol::Rdp,
+            _ => Protocol::Ssh,
+        };
         let username = item
             .get("username")
             .and_then(Value::as_str)
@@ -239,7 +247,7 @@ pub fn parse_termius_json(input: &str, vault_id: &str) -> Result<ImportSummary> 
             vault_id: vault_id.to_owned(),
             group_id: item.get("group").and_then(Value::as_str).map(str::to_owned),
             label: label.to_owned(),
-            protocol: Protocol::Ssh,
+            protocol,
             address: addr.to_owned(),
             port: Some(port),
             username,
@@ -253,6 +261,7 @@ pub fn parse_termius_json(input: &str, vault_id: &str) -> Result<ImportSummary> 
             pre_connect_hook: None,
             post_disconnect_hook: None,
             serial: None,
+            rdp: (protocol == Protocol::Rdp).then(tb_core::RdpConfig::default),
             keepalive_seconds: None,
             tags,
             favorite: false,
@@ -306,12 +315,17 @@ pub fn parse_termius_csv(input: &str, vault_id: &str) -> ImportSummary {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
+        let protocol = if port == 3389 {
+            Protocol::Rdp
+        } else {
+            Protocol::Ssh
+        };
         summary.hosts.push(Host {
             id: format!("imp-csv-{}", idx + 1),
             vault_id: vault_id.to_owned(),
             group_id: None,
             label: label.to_owned(),
-            protocol: Protocol::Ssh,
+            protocol,
             address: addr.to_owned(),
             port: Some(port),
             username,
@@ -325,6 +339,7 @@ pub fn parse_termius_csv(input: &str, vault_id: &str) -> ImportSummary {
             pre_connect_hook: None,
             post_disconnect_hook: None,
             serial: None,
+            rdp: (protocol == Protocol::Rdp).then(tb_core::RdpConfig::default),
             keepalive_seconds: None,
             tags: vec!["imported:csv".to_owned()],
             favorite: false,
@@ -332,6 +347,91 @@ pub fn parse_termius_csv(input: &str, vault_id: &str) -> ImportSummary {
         });
     }
     summary
+}
+
+/// Parses a standard Microsoft `.rdp` connection file into a TermBase `Protocol::Rdp` host.
+pub fn parse_rdp_file(input: &str, label: &str, vault_id: &str) -> Result<ImportSummary> {
+    let mut address = String::new();
+    let mut port: u16 = 3389;
+    let mut username: Option<String> = None;
+    let mut rdp_cfg = tb_core::RdpConfig::default();
+
+    for line in input.lines() {
+        let mut parts = line.trim().splitn(3, ':');
+        let Some(key) = parts.next() else { continue };
+        let Some(_kind) = parts.next() else { continue };
+        let Some(val) = parts.next() else { continue };
+        let v = val.trim();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "full address" => {
+                if let Some((h, p_str)) = v.rsplit_once(':')
+                    && let Ok(p) = p_str.parse::<u16>()
+                {
+                    h.trim_matches(['[', ']']).clone_into(&mut address);
+                    port = p;
+                } else {
+                    v.clone_into(&mut address);
+                }
+            }
+            "username" if !v.is_empty() => username = Some(v.to_owned()),
+            "domain" if !v.is_empty() => rdp_cfg.domain = Some(v.to_owned()),
+            "desktopwidth" => {
+                if let Ok(w) = v.parse::<u16>() {
+                    rdp_cfg.width = w;
+                }
+            }
+            "desktopheight" => {
+                if let Ok(h) = v.parse::<u16>() {
+                    rdp_cfg.height = h;
+                }
+            }
+            "enablecredsspsupport" => rdp_cfg.enable_nla = v != "0",
+            "redirectclipboard" => rdp_cfg.clipboard_enabled = v != "0",
+            _ => {}
+        }
+    }
+
+    if address.is_empty() {
+        return Err(TermBaseError::invalid_input(
+            "RDP file is missing `full address:s:...`",
+        ));
+    }
+
+    let mut summary = ImportSummary::default();
+    let host_label = if label.trim().is_empty() {
+        address.clone()
+    } else {
+        label.trim().to_owned()
+    };
+    summary.hosts.push(Host {
+        id: format!(
+            "imp-rdp-{}",
+            host_label.to_ascii_lowercase().replace(' ', "-")
+        ),
+        vault_id: vault_id.to_owned(),
+        group_id: None,
+        environment: infer_env_from_label(&host_label),
+        label: host_label,
+        protocol: Protocol::Rdp,
+        address,
+        port: Some(port),
+        username,
+        keychain_item_id: None,
+        safe_mode: None,
+        ai_policy: None,
+        jump_chain: Vec::new(),
+        agent_forwarding: false,
+        startup_snippet_id: None,
+        pre_connect_hook: None,
+        post_disconnect_hook: None,
+        serial: None,
+        rdp: Some(rdp_cfg),
+        keepalive_seconds: None,
+        tags: vec!["imported:rdp".to_owned()],
+        favorite: false,
+        notes: None,
+    });
+    Ok(summary)
 }
 
 fn split_host_port(raw: &str, default_host: &str) -> (String, u16) {
@@ -401,5 +501,23 @@ Host prod-api-01
         let c = parse_termius_csv(csv, "org-1");
         assert_eq!(c.hosts.len(), 1);
         assert_eq!(c.hosts[0].environment, EnvironmentTier::Production);
+    }
+
+    #[test]
+    fn parses_windows_rdp_file_and_detects_port_3389() {
+        let rdp = "full address:s:win-app.internal:3390\nusername:s:Administrator\ndomain:s:CORP\ndesktopwidth:i:1920\ndesktopheight:i:1080\nenablecredsspsupport:i:1\n";
+        let parsed = parse_rdp_file(rdp, "Win App", "personal").unwrap();
+        assert_eq!(parsed.hosts.len(), 1);
+        assert_eq!(parsed.hosts[0].protocol, Protocol::Rdp);
+        assert_eq!(parsed.hosts[0].port, Some(3390));
+        assert_eq!(parsed.hosts[0].rdp.as_ref().unwrap().width, 1920);
+        assert_eq!(
+            parsed.hosts[0].rdp.as_ref().unwrap().domain.as_deref(),
+            Some("CORP")
+        );
+
+        let csv = "label,address,port,username\nwin-dc,10.0.4.30,3389,admin\n";
+        let c = parse_termius_csv(csv, "org-1");
+        assert_eq!(c.hosts[0].protocol, Protocol::Rdp);
     }
 }

@@ -233,6 +233,97 @@ public final class NativeTunnelHandle: @unchecked Sendable {
     }
 }
 
+/// Live interactive pure-Rust RDP session handle pumped asynchronously by Rust `tb-rdp`.
+public final class NativeRDPSession: @unchecked Sendable {
+    private let handle: OpaquePointer
+
+    public init?(
+        host: String,
+        port: UInt16 = 3389,
+        domain: String? = nil,
+        username: String,
+        password: String? = nil,
+        width: UInt16 = 1280,
+        height: UInt16 = 800,
+        enableTls: Bool = true,
+        enableNla: Bool = true
+    ) {
+        let ptr: OpaquePointer? = host.withCString { cHost in
+            withOptionalCString(domain) { cDomain in
+                username.withCString { cUser in
+                    withOptionalCString(password) { cPass in
+                        tb_rdp_session_open(
+                            cHost,
+                            port,
+                            cDomain,
+                            cUser,
+                            cPass,
+                            width,
+                            height,
+                            enableTls ? 1 : 0,
+                            enableNla ? 1 : 0
+                        )
+                    }
+                }
+            }
+        }
+        guard let ptr else { return nil }
+        self.handle = ptr
+    }
+
+    deinit {
+        tb_rdp_session_free(handle)
+    }
+
+    public func withZeroCopyFrame<R>(_ body: (UnsafeBufferPointer<UInt8>, UInt32, UInt32, UInt32, UInt64) -> R) -> R {
+        let lease = tb_rdp_session_lock_frame(handle)
+        defer { tb_rdp_session_unlock_frame(lease) }
+        let byteCount = Int(lease.height) * Int(lease.stride)
+        let buffer = UnsafeBufferPointer(start: lease.pixels, count: max(0, byteCount))
+        return body(buffer, lease.width, lease.height, lease.stride, lease.dirty_gen)
+    }
+
+    public func sendMouse(kind: UInt8, x: UInt16, y: UInt16, button: UInt8 = 0, wheelDelta: Int16 = 0) {
+        _ = tb_rdp_session_send_mouse(handle, kind, x, y, button, wheelDelta)
+    }
+
+    public func sendKey(scancode: UInt8, extended: Bool, pressed: Bool) {
+        _ = tb_rdp_session_send_key(handle, scancode, extended ? 1 : 0, pressed ? 1 : 0)
+    }
+
+    public func sendUnicode(codeUnit: UInt16, pressed: Bool) {
+        _ = tb_rdp_session_send_unicode(handle, codeUnit, pressed ? 1 : 0)
+    }
+
+    public func resize(width: UInt16, height: UInt16) {
+        _ = tb_rdp_session_resize(handle, width, height)
+    }
+
+    public func setClipboard(text: String) {
+        _ = text.withCString { tb_rdp_session_set_clipboard(handle, $0) }
+    }
+
+    public func takeRemoteClipboard() -> String? {
+        consumeCString(tb_rdp_session_take_clipboard(handle))
+    }
+
+    public var isClosed: Bool {
+        tb_rdp_session_is_closed(handle) != 0
+    }
+
+    public func status() -> (connected: Bool, closed: Bool, width: UInt32, height: UInt32, fingerprint: String?, error: String?) {
+        let dict = parseJSONDict(consumeCString(tb_rdp_session_status_json(handle)))
+        return (
+            connected: (dict?["connected"] as? Bool) ?? false,
+            closed: (dict?["closed"] as? Bool) ?? isClosed,
+            width: (dict?["width"] as? NSNumber)?.uint32Value ?? 0,
+            height: (dict?["height"] as? NSNumber)?.uint32Value ?? 0,
+            fingerprint: dict?["cert_fingerprint"] as? String,
+            error: dict?["error"] as? String
+        )
+    }
+}
+
 private func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
     if let value, !value.isEmpty {
         return value.withCString { body($0) }

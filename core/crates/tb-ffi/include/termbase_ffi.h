@@ -12,6 +12,16 @@ typedef struct TbTermHandle TbTermHandle;
 typedef struct TbPtyHandle TbPtyHandle;
 typedef struct TbSshSessionHandle TbSshSessionHandle;
 typedef struct TbTunnelHandle TbTunnelHandle;
+typedef struct TbRdpSessionHandle TbRdpSessionHandle;
+
+typedef struct TbRdpFrameLease {
+    const uint8_t *pixels;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint64_t dirty_gen;
+    void *guard_ptr;
+} TbRdpFrameLease;
 
 typedef struct TbTermCell {
     uint32_t codepoint;
@@ -73,6 +83,18 @@ void tb_ssh_session_free(TbSshSessionHandle *handle);
 TbTunnelHandle *tb_tunnel_start(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *bind_addr_utf8, const char *target_host_utf8, uint16_t target_port);
 char *tb_tunnel_stats_json(TbTunnelHandle *handle);
 void tb_tunnel_free(TbTunnelHandle *handle);
+TbRdpSessionHandle *tb_rdp_session_open(const char *host_utf8, uint16_t port, const char *domain_utf8, const char *user_utf8, const char *password_utf8, uint16_t width, uint16_t height, uint8_t enable_tls, uint8_t enable_nla);
+TbRdpFrameLease tb_rdp_session_lock_frame(TbRdpSessionHandle *handle);
+void tb_rdp_session_unlock_frame(TbRdpFrameLease lease);
+int32_t tb_rdp_session_send_mouse(TbRdpSessionHandle *handle, uint8_t kind, uint16_t x, uint16_t y, uint8_t button, int16_t wheel_delta);
+int32_t tb_rdp_session_send_key(TbRdpSessionHandle *handle, uint8_t scancode, uint8_t extended, uint8_t pressed);
+int32_t tb_rdp_session_send_unicode(TbRdpSessionHandle *handle, uint16_t code_unit, uint8_t pressed);
+int32_t tb_rdp_session_resize(TbRdpSessionHandle *handle, uint16_t width, uint16_t height);
+int32_t tb_rdp_session_set_clipboard(TbRdpSessionHandle *handle, const char *text_utf8);
+char *tb_rdp_session_take_clipboard(TbRdpSessionHandle *handle);
+uint8_t tb_rdp_session_is_closed(TbRdpSessionHandle *handle);
+char *tb_rdp_session_status_json(TbRdpSessionHandle *handle);
+void tb_rdp_session_free(TbRdpSessionHandle *handle);
 void tb_string_free(char *ptr);
 
 #if !defined(_WIN32)

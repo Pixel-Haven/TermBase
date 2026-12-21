@@ -31,8 +31,9 @@ fn main() -> ExitCode {
         }
         let ports = tb_serial::list_ports().map_or(0, |p| p.len());
         println!(
-            "TermBase Linux {CORE_VERSION} · {} saved host(s) · {ports} serial port(s) · CSS {} bytes (build with --features gtk4-ui on Linux with libgtk-4-dev & libadwaita-1-dev)",
+            "TermBase Linux {CORE_VERSION} · {} saved host(s) · {ports} serial port(s) · RDP port {} · CSS {} bytes (build with --features gtk4-ui on Linux with libgtk-4-dev & libadwaita-1-dev)",
             wb.doc.hosts.len(),
+            tb_rdp::DEFAULT_RDP_PORT,
             css.len()
         );
         ExitCode::SUCCESS
@@ -77,6 +78,46 @@ fn launch_gtk_app() -> ExitCode {
         vaults_tab_btn.add_css_class("tb-tab-active");
         tab_bar.append(&vaults_tab_btn);
 
+        // Official Pixel Haven attribution pill (https://pixelhaven.mv/)
+        let ph_logo = gtk4::DrawingArea::new();
+        ph_logo.set_content_width(14);
+        ph_logo.set_content_height(14);
+        ph_logo.set_draw_func(|_, cr, w, h| {
+            let s = f64::from(w.min(h)) / 148.0;
+            let ox = (f64::from(w) - 148.0 * s) / 2.0 - 26.0 * s;
+            let oy = (f64::from(h) - 148.0 * s) / 2.0 - 26.0 * s;
+            let draw_rect = |x: f64, y: f64, rw: f64, rh: f64, r: f64, g: f64, b: f64| {
+                cr.set_source_rgb(r, g, b);
+                cr.rectangle(ox + x * s, oy + y * s, rw * s, rh * s);
+                let _ = cr.fill();
+            };
+            let draw_tri = |p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), r: f64, g: f64, b: f64| {
+                cr.set_source_rgb(r, g, b);
+                cr.move_to(ox + p1.0 * s, oy + p1.1 * s);
+                cr.line_to(ox + p2.0 * s, oy + p2.1 * s);
+                cr.line_to(ox + p3.0 * s, oy + p3.1 * s);
+                cr.close_path();
+                let _ = cr.fill();
+            };
+            draw_rect(86.7, 46.8, 26.65, 26.65, 1.0, 0.2, 0.4);
+            draw_tri((86.7, 46.8), (86.7, 73.45), (60.05, 73.45), 1.0, 0.4, 0.388);
+            draw_rect(60.05, 73.45, 26.65, 26.65, 1.0, 0.6, 0.408);
+            draw_rect(33.4, 100.1, 26.65, 26.65, 1.0, 0.796, 0.188);
+            draw_rect(140.0, 73.45, 26.65, 26.65, 0.196, 0.8, 0.996);
+            draw_rect(113.35, 100.1, 26.65, 26.65, 0.176, 0.843, 0.808);
+            draw_rect(86.7, 126.75, 26.65, 26.65, 0.129, 0.667, 0.322);
+            draw_tri((113.35, 126.75), (140.0, 126.75), (113.35, 153.4), 0.122, 0.718, 0.624);
+        });
+        let ph_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
+        ph_box.append(&ph_logo);
+        ph_box.append(&gtk4::Label::new(Some("by Pixel Haven")));
+        let ph_btn = gtk4::LinkButton::builder()
+            .uri("https://pixelhaven.mv/")
+            .child(&ph_box)
+            .build();
+        ph_btn.add_css_class("tb-tab");
+        tab_bar.append(&ph_btn);
+
         let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         tab_bar.append(&spacer);
@@ -107,8 +148,10 @@ fn launch_gtk_app() -> ExitCode {
         filter_entry.set_hexpand(true);
         filter_entry.set_placeholder_text(Some("Filter hosts, groups, tags…"));
         let new_host_btn = gtk4::Button::with_label("+ New Host");
+        let new_rdp_btn = gtk4::Button::with_label("+ RDP Host");
         hosts_toolbar.append(&filter_entry);
         hosts_toolbar.append(&new_host_btn);
+        hosts_toolbar.append(&new_rdp_btn);
         hosts_box.append(&hosts_toolbar);
 
         let host_list = gtk4::ListBox::new();
@@ -149,6 +192,137 @@ fn launch_gtk_app() -> ExitCode {
         term_box.append(&cmd_bar);
         stack.add_named(&term_box, Some("Terminal"));
 
+        // Native RDP RGBA32 Framebuffer page (pure-Rust tb-rdp via gdk::MemoryTexture)
+        let rdp_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let rdp_banner = gtk4::Label::new(Some("RDP · TLS + NLA · TOFU SHA-256"));
+        rdp_banner.set_xalign(0.0);
+        rdp_banner.add_css_class("tb-env-stg");
+        let rdp_picture = gtk4::Picture::new();
+        rdp_picture.set_hexpand(true);
+        rdp_picture.set_vexpand(true);
+        rdp_picture.set_can_shrink(true);
+        let init_fb = tb_rdp::RdpFramebuffer::new(1280, 800);
+        if let (Ok(iw), Ok(ih)) = (i32::try_from(init_fb.width), i32::try_from(init_fb.height)) {
+            let bytes = gtk4::glib::Bytes::from_owned(init_fb.pixels);
+            let tex = gtk4::gdk::MemoryTexture::new(
+                iw,
+                ih,
+                gtk4::gdk::MemoryFormat::R8g8b8a8,
+                &bytes,
+                init_fb.stride as usize,
+            );
+            rdp_picture.set_paintable(Some(&tex));
+        }
+        let active_rdp: Rc<RefCell<Option<tb_rdp::RdpSession>>> = Rc::new(RefCell::new(None));
+        let last_rdp_gen: Rc<RefCell<u64>> = Rc::new(RefCell::new(u64::MAX));
+        {
+            let rdp_ref = Rc::clone(&active_rdp);
+            let gen_ref = Rc::clone(&last_rdp_gen);
+            let pic_ref = rdp_picture.clone();
+            let banner_ref = rdp_banner.clone();
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+                if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    let st = sess.status();
+                    if let Some(err) = st.error {
+                        banner_ref.set_text(&format!("RDP Error: {err}"));
+                    } else if let Some(fp) = st.cert_fingerprint {
+                        banner_ref.set_text(&format!("RDP · {}×{} · {fp}", st.width, st.height));
+                    }
+                    let fb_arc = sess.framebuffer_arc();
+                    if let Ok(fb) = fb_arc.try_lock()
+                        && fb.dirty_gen != *gen_ref.borrow()
+                        && let (Ok(iw), Ok(ih)) = (i32::try_from(fb.width), i32::try_from(fb.height))
+                    {
+                        *gen_ref.borrow_mut() = fb.dirty_gen;
+                        let bytes = gtk4::glib::Bytes::from_owned(fb.pixels.clone());
+                        let tex = gtk4::gdk::MemoryTexture::new(
+                            iw,
+                            ih,
+                            gtk4::gdk::MemoryFormat::R8g8b8a8,
+                            &bytes,
+                            fb.stride as usize,
+                        );
+                        pic_ref.set_paintable(Some(&tex));
+                    }
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let to_u16 = |v: f64| v.clamp(0.0, f64::from(u16::MAX)) as u16;
+        let motion = gtk4::EventControllerMotion::new();
+        {
+            let rdp_ref = Rc::clone(&active_rdp);
+            motion.connect_motion(move |_, x, y| {
+                if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    let _ = sess.send(tb_rdp::RdpInputEvent::MouseMove {
+                        x: to_u16(x),
+                        y: to_u16(y),
+                    });
+                }
+            });
+        }
+        rdp_picture.add_controller(motion);
+        let click = gtk4::GestureClick::new();
+        {
+            let rdp_ref = Rc::clone(&active_rdp);
+            click.connect_pressed(move |g, _, x, y| {
+                if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    let btn = match g.current_button() {
+                        2 => tb_rdp::RdpMouseButton::Middle,
+                        3 => tb_rdp::RdpMouseButton::Right,
+                        _ => tb_rdp::RdpMouseButton::Left,
+                    };
+                    let _ = sess.send(tb_rdp::RdpInputEvent::MouseButton {
+                        button: btn,
+                        x: to_u16(x),
+                        y: to_u16(y),
+                        pressed: true,
+                    });
+                }
+            });
+        }
+        {
+            let rdp_ref = Rc::clone(&active_rdp);
+            click.connect_released(move |g, _, x, y| {
+                if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    let btn = match g.current_button() {
+                        2 => tb_rdp::RdpMouseButton::Middle,
+                        3 => tb_rdp::RdpMouseButton::Right,
+                        _ => tb_rdp::RdpMouseButton::Left,
+                    };
+                    let _ = sess.send(tb_rdp::RdpInputEvent::MouseButton {
+                        button: btn,
+                        x: to_u16(x),
+                        y: to_u16(y),
+                        pressed: false,
+                    });
+                }
+            });
+        }
+        rdp_picture.add_controller(click);
+        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+        {
+            let rdp_ref = Rc::clone(&active_rdp);
+            scroll.connect_scroll(move |_, _, dy| {
+                if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let delta = (dy * -120.0).clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+                    let _ = sess.send(tb_rdp::RdpInputEvent::Wheel {
+                        vertical: true,
+                        delta,
+                        x: 0,
+                        y: 0,
+                    });
+                }
+                gtk4::glib::Propagation::Proceed
+            });
+        }
+        rdp_picture.add_controller(scroll);
+        rdp_box.append(&rdp_banner);
+        rdp_box.append(&rdp_picture);
+        stack.add_named(&rdp_box, Some("RDP"));
+
         // Remaining sections with real persisted state
         for section in [
             SidebarSection::Sftp,
@@ -183,11 +357,17 @@ fn launch_gtk_app() -> ExitCode {
             stack.add_named(&page, Some(section.label()));
         }
 
+        // Wire shared tokio runtime for live Linux RDP sessions
+        let rdp_rt = Rc::new(tokio::runtime::Runtime::new().ok());
+
         // Populate hosts list helper
         let render_hosts = {
             let state = Rc::clone(&state);
             let host_list = host_list.clone();
             let stack = stack.clone();
+            let active_rdp = Rc::clone(&active_rdp);
+            let rdp_banner = rdp_banner.clone();
+            let rdp_rt = Rc::clone(&rdp_rt);
             move |filter: &str| {
                 while let Some(child) = host_list.first_child() {
                     host_list.remove(&child);
@@ -226,8 +406,46 @@ fn launch_gtk_app() -> ExitCode {
 
                     let connect_btn = gtk4::Button::with_label("Connect");
                     let st_stack = stack.clone();
+                    let target_page = if host.protocol == Protocol::Rdp { "RDP" } else { "Terminal" };
+                    let rdp_lbl = rdp_banner.clone();
+                    let rdp_slot = Rc::clone(&active_rdp);
+                    let rdp_rt_c = Rc::clone(&rdp_rt);
+                    let host_clone = host.clone();
+                    let host_summary = format!(
+                        "{:?} · RDP · {}@{}:{}",
+                        host.environment,
+                        host.username.as_deref().unwrap_or("Administrator"),
+                        host.address,
+                        host.port.unwrap_or(3389)
+                    );
                     connect_btn.connect_clicked(move |_| {
-                        st_stack.set_visible_child_name("Terminal");
+                        if target_page == "RDP" {
+                            rdp_lbl.set_text(&host_summary);
+                            if let Some(rt) = rdp_rt_c.as_ref() {
+                                let _guard = rt.enter();
+                                let kh = LinuxWorkbenchState::default_vault_path()
+                                    .with_file_name("rdp_known_hosts.json");
+                                let cfg = host_clone.rdp.clone().unwrap_or_default();
+                                let sess = tb_rdp::RdpSession::spawn(
+                                    tb_rdp::RdpConnectParams {
+                                        host: host_clone.address.clone(),
+                                        port: host_clone.port.unwrap_or(3389),
+                                        domain: cfg.domain.clone(),
+                                        username: host_clone
+                                            .username
+                                            .clone()
+                                            .unwrap_or_else(|| "Administrator".to_owned()),
+                                        password: zeroize::Zeroizing::new(String::new()),
+                                        config: cfg,
+                                        accept_new_cert: true,
+                                        timeout: std::time::Duration::from_secs(20),
+                                    },
+                                    kh,
+                                );
+                                *rdp_slot.borrow_mut() = Some(sess);
+                            }
+                        }
+                        st_stack.set_visible_child_name(target_page);
                     });
 
                     row.append(&meta);
@@ -380,6 +598,7 @@ fn launch_gtk_app() -> ExitCode {
                         pre_connect_hook: None,
                         post_disconnect_hook: None,
                         serial: None,
+                        rdp: None,
                         keepalive_seconds: Some(30),
                         tags: Vec::new(),
                         favorite: false,
@@ -387,6 +606,44 @@ fn launch_gtk_app() -> ExitCode {
                     });
                 }
                 let _ = TunnelDirection::Local;
+                render("");
+            });
+        }
+
+        // Wire quick New RDP Host button (persisted Protocol::Rdp on port 3389)
+        {
+            let state_r = Rc::clone(&state);
+            let render = render_hosts.clone();
+            new_rdp_btn.connect_clicked(move |_| {
+                {
+                    let mut st = state_r.borrow_mut();
+                    let next_idx = st.doc.hosts.len() + 1;
+                    let _ = st.add_host(Host {
+                        id: format!("rdp-host-{next_idx}"),
+                        vault_id: "personal".to_owned(),
+                        group_id: Some("Windows".to_owned()),
+                        label: format!("win-rdp-{next_idx}"),
+                        protocol: Protocol::Rdp,
+                        address: "10.0.0.20".to_owned(),
+                        port: Some(3389),
+                        username: Some("Administrator".to_owned()),
+                        keychain_item_id: None,
+                        environment: EnvironmentTier::Staging,
+                        safe_mode: Some(SafeModeLevel::Alert),
+                        ai_policy: None,
+                        jump_chain: Vec::new(),
+                        agent_forwarding: false,
+                        startup_snippet_id: None,
+                        pre_connect_hook: None,
+                        post_disconnect_hook: None,
+                        serial: None,
+                        rdp: Some(tb_core::RdpConfig::default()),
+                        keepalive_seconds: Some(30),
+                        tags: vec!["rdp".to_owned()],
+                        favorite: false,
+                        notes: None,
+                    });
+                }
                 render("");
             });
         }
@@ -434,6 +691,7 @@ mod tests {
             SafeModeLevel::Guarded
         ));
         assert_eq!(tb_pty::PROTOCOL, tb_core::Protocol::LocalPty);
+        assert_eq!(tb_rdp::PROTOCOL, tb_core::Protocol::Rdp);
         let tmp = std::env::temp_dir().join("termbase-linux-state-test.json");
         let _ = std::fs::remove_file(&tmp);
         let mut wb = LinuxWorkbenchState::load(tmp.clone());

@@ -20,6 +20,7 @@ tb-core.workspace = true
 tb-import.workspace = true
 tb-keys.workspace = true
 tb-mcp.workspace = true
+tb-rdp.workspace = true
 tb-safemode.workspace = true
 tb-serial.workspace = true
 tb-sftp.workspace = true

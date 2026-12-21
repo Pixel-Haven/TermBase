@@ -116,6 +116,7 @@ impl LinuxWorkbenchState {
                 pre_connect_hook: None,
                 post_disconnect_hook: None,
                 serial: None,
+                rdp: None,
                 keepalive_seconds: None,
                 tags: vec!["local".to_owned()],
                 favorite: true,

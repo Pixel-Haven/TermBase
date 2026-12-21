@@ -31,6 +31,7 @@ let package = Package(
             path: "Sources/TermBaseKit",
             linkerSettings: [
                 .unsafeFlags(["-L\(rustLibDir)", "-ltb_ffi"]),
+                .linkedLibrary("z"),
             ]
         ),
         .target(

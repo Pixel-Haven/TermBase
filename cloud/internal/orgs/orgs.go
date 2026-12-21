@@ -23,10 +23,15 @@ import (
 // Role defines the canonical 4-tier RBAC hierarchy shared by Organizations and Team Vaults.
 type Role string
 
+// Canonical 4-tier RBAC role constants shared by Organizations and Team Vaults.
 const (
-	RoleOwner    Role = "owner"
-	RoleAdmin    Role = "admin"
-	RoleMember   Role = "member"
+	// RoleOwner grants full ownership, deletion, billing, and membership control.
+	RoleOwner Role = "owner"
+	// RoleAdmin grants member, team, invitation, and Vault Key rotation management.
+	RoleAdmin Role = "admin"
+	// RoleMember grants read/write access to assigned E2EE sync vaults.
+	RoleMember Role = "member"
+	// RoleReadonly grants read-only access to assigned E2EE sync vaults.
 	RoleReadonly Role = "readonly"
 )
 

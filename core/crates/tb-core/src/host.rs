@@ -20,6 +20,8 @@ pub enum Protocol {
     AwsSsm,
     /// Kubernetes `kubectl exec` interactive container transport.
     KubectlExec,
+    /// Native Remote Desktop Protocol (MS-RDPBCGR / TLS / CredSSP-NLA).
+    Rdp,
 }
 
 impl Protocol {
@@ -28,6 +30,7 @@ impl Protocol {
         match self {
             Self::Ssh | Self::Mosh => Some(22),
             Self::Telnet => Some(23),
+            Self::Rdp => Some(3389),
             Self::Serial | Self::LocalPty | Self::AwsSsm | Self::KubectlExec => None,
         }
     }
@@ -183,6 +186,50 @@ impl Default for SerialConfig {
     }
 }
 
+/// Remote Desktop Protocol (RDP) session parameters.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RdpConfig {
+    /// Optional Active Directory / Windows logon domain.
+    pub domain: Option<String>,
+    /// Requested initial desktop width in pixels (`320..=7680`).
+    pub width: u16,
+    /// Requested initial desktop height in pixels (`200..=4320`).
+    pub height: u16,
+    /// Enables TLS enhanced security (default `true`).
+    pub enable_tls: bool,
+    /// Enables CredSSP / NLA pre-authentication (default `true`).
+    pub enable_nla: bool,
+    /// Allows legacy Standard RDP Security fallback only when explicitly opted in.
+    #[serde(default)]
+    pub allow_standard_security: bool,
+    /// Enables bidirectional text clipboard synchronization (`CLIPRDR`).
+    #[serde(default = "default_true")]
+    pub clipboard_enabled: bool,
+    /// Enables dynamic desktop resize requests (`DISP` channel).
+    #[serde(default = "default_true")]
+    pub dynamic_resize: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for RdpConfig {
+    fn default() -> Self {
+        Self {
+            domain: None,
+            width: 1280,
+            height: 800,
+            enable_tls: true,
+            enable_nla: true,
+            allow_standard_security: false,
+            clipboard_enabled: true,
+            dynamic_resize: true,
+        }
+    }
+}
+
 /// Local pre-connect or post-disconnect hook command specification (`ApprovalRequired` when synced).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookSpec {
@@ -233,6 +280,9 @@ pub struct Host {
     pub post_disconnect_hook: Option<HookSpec>,
     /// Optional serial port parameters when `protocol == Protocol::Serial`.
     pub serial: Option<SerialConfig>,
+    /// Optional RDP parameters when `protocol == Protocol::Rdp`.
+    #[serde(default)]
+    pub rdp: Option<RdpConfig>,
     /// Optional keepalive interval in seconds.
     pub keepalive_seconds: Option<u16>,
     /// User-defined tags for fuzzy search.
@@ -289,8 +339,13 @@ mod tests {
     fn protocol_defaults_and_plaintext_flags() {
         assert_eq!(Protocol::Ssh.default_port(), Some(22));
         assert_eq!(Protocol::Telnet.default_port(), Some(23));
+        assert_eq!(Protocol::Rdp.default_port(), Some(3389));
         assert!(Protocol::Telnet.is_plaintext());
         assert!(!Protocol::Ssh.is_plaintext());
+        assert!(!Protocol::Rdp.is_plaintext());
         assert_eq!(Protocol::Serial.default_port(), None);
+        assert_eq!(RdpConfig::default().width, 1280);
+        assert!(RdpConfig::default().enable_tls);
+        assert!(RdpConfig::default().enable_nla);
     }
 }

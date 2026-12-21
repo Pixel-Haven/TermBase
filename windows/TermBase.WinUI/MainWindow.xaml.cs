@@ -1,7 +1,10 @@
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using TermBase.WinUI.Interop;
 using Windows.UI;
 
@@ -13,13 +16,20 @@ public sealed partial class MainWindow : Window
     private string _serverOrigin = "https://api.termbase.app";
     private string _currentSection = "Hosts";
     private string? _accessToken;
+    private nint _rdpHandle = nint.Zero;
+    private ulong _lastRdpGen = ulong.MaxValue;
+    private WriteableBitmap? _rdpBitmap;
+    private readonly DispatcherTimer _rdpTimer;
     private readonly List<JsonElement> _hosts = new();
 
     public MainWindow()
     {
         InitializeComponent();
+        _rdpTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        _rdpTimer.Tick += OnRdpFrameTick;
+        Closed += (_, _) => CloseActiveRdp();
         var abi = NativeBridge.AbiVersion();
-        TerminalStatusText.Text = $"TermBase WinUI 3 · Zero-Copy Terminal ABI v{abi} · Pure-Neutral Charcoal";
+        TerminalStatusText.Text = $"TermBase WinUI 3 · Zero-Copy Terminal ABI v{abi} · Pure-Neutral Charcoal · SSH + RDP";
         LoadVaultHosts();
         RenderSection();
     }
@@ -48,6 +58,9 @@ public sealed partial class MainWindow : Window
 
     private void RenderSection()
     {
+        CloseActiveRdp();
+        RdpHostPanel.Visibility = Visibility.Collapsed;
+        MainScrollViewer.Visibility = Visibility.Visible;
         MainContentPanel.Children.Clear();
         ActiveTabTitle.Text = _currentSection;
 
@@ -56,7 +69,7 @@ public sealed partial class MainWindow : Window
             var query = SearchBox.Text?.Trim().ToLowerInvariant() ?? string.Empty;
             if (_hosts.Count == 0)
             {
-                MainContentPanel.Children.Add(MakeMutedText("No saved hosts yet. Click + New Host to persist an SSH, Mosh, Serial, or Local PTY connection via tb-storage."));
+                MainContentPanel.Children.Add(MakeMutedText("No saved hosts yet. Click + New Host to persist an SSH, RDP, Mosh, Serial, or Local PTY connection via tb-storage."));
                 return;
             }
             foreach (var h in _hosts)
@@ -65,6 +78,8 @@ public sealed partial class MainWindow : Window
                 var addr = h.TryGetProperty("address", out var a) ? a.GetString() ?? "" : "";
                 var proto = h.TryGetProperty("protocol", out var p) ? p.GetString() ?? "ssh" : "ssh";
                 var env = h.TryGetProperty("environment", out var e) ? e.GetString() ?? "default" : "default";
+                var user = h.TryGetProperty("username", out var u) ? u.GetString() ?? "Administrator" : "Administrator";
+                var port = h.TryGetProperty("port", out var pt) && pt.TryGetInt32(out var pv) ? (ushort)pv : (proto == "rdp" ? (ushort)3389 : (ushort)22);
                 if (!string.IsNullOrEmpty(query) && !label.ToLowerInvariant().Contains(query) && !addr.ToLowerInvariant().Contains(query))
                     continue;
 
@@ -82,12 +97,12 @@ public sealed partial class MainWindow : Window
 
                 var meta = new StackPanel { Spacing = 2 };
                 meta.Children.Add(new TextBlock { Text = label, Foreground = Solid("#E5E5E5"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-                meta.Children.Add(new TextBlock { Text = $"{proto.ToUpperInvariant()} · {addr} · {env.ToUpperInvariant()}", Foreground = Solid("#8E8E8E"), FontFamily = new FontFamily("Consolas"), FontSize = 11 });
+                meta.Children.Add(new TextBlock { Text = $"{proto.ToUpperInvariant()} · {addr}:{port} · {env.ToUpperInvariant()}", Foreground = Solid("#8E8E8E"), FontFamily = new FontFamily("Consolas"), FontSize = 11 });
                 grid.Children.Add(meta);
 
                 var btn = new Button { Content = "Connect", Background = Solid(env == "production" ? "#E5484D" : "#22C55E"), Foreground = Solid("#FFFFFF") };
                 Grid.SetColumn(btn, 1);
-                btn.Click += (_, _) => LaunchHostStatus(label, proto, addr);
+                btn.Click += (_, _) => LaunchHostStatus(label, proto, addr, port, user);
                 grid.Children.Add(btn);
                 card.Child = grid;
                 MainContentPanel.Children.Add(card);
@@ -110,12 +125,106 @@ public sealed partial class MainWindow : Window
         MainContentPanel.Children.Add(MakeMutedText(message));
     }
 
-    private void LaunchHostStatus(string label, string proto, string addr)
+    private void LaunchHostStatus(string label, string proto, string addr, ushort port, string user)
     {
-        MainContentPanel.Children.Clear();
         ActiveTabTitle.Text = label;
+        if (string.Equals(proto, "rdp", StringComparison.OrdinalIgnoreCase))
+        {
+            CloseActiveRdp();
+            MainScrollViewer.Visibility = Visibility.Collapsed;
+            RdpHostPanel.Visibility = Visibility.Visible;
+            RdpBannerText.Text = $"RDP · {user}@{addr}:{port} · TLS + NLA · Connecting…";
+            _rdpHandle = NativeBridge.RdpSessionOpen(addr, port, null, user, null, 1280, 800, 1, 1);
+            if (_rdpHandle != nint.Zero)
+            {
+                _rdpTimer.Start();
+            }
+            return;
+        }
+        RdpHostPanel.Visibility = Visibility.Collapsed;
+        MainScrollViewer.Visibility = Visibility.Visible;
+        MainContentPanel.Children.Clear();
         MainContentPanel.Children.Add(new TextBlock { Text = $"Connected channel target: {proto.ToUpperInvariant()} · {label} ({addr})", Foreground = Solid("#22C55E"), FontFamily = new FontFamily("Consolas") });
         MainContentPanel.Children.Add(MakeMutedText("Native interactive SSH sessions run via tb_ssh_session_open / read / write / resize / free with Safe Mode command evaluation before every transmission."));
+    }
+
+    private void CloseActiveRdp()
+    {
+        _rdpTimer.Stop();
+        if (_rdpHandle != nint.Zero)
+        {
+            NativeBridge.RdpSessionFree(_rdpHandle);
+            _rdpHandle = nint.Zero;
+        }
+        _lastRdpGen = ulong.MaxValue;
+    }
+
+    private unsafe void OnRdpFrameTick(object? sender, object e)
+    {
+        if (_rdpHandle == nint.Zero) return;
+        var status = NativeBridge.ConsumeString(NativeBridge.RdpSessionStatusJson(_rdpHandle));
+        if (!string.IsNullOrEmpty(status))
+        {
+            RdpBannerText.Text = $"RDP · {status}";
+        }
+        var lease = NativeBridge.RdpSessionLockFrame(_rdpHandle);
+        try
+        {
+            if (lease.Pixels == nint.Zero || lease.Width == 0 || lease.Height == 0 || lease.DirtyGen == _lastRdpGen)
+                return;
+            _lastRdpGen = lease.DirtyGen;
+            if (_rdpBitmap is null || _rdpBitmap.PixelWidth != (int)lease.Width || _rdpBitmap.PixelHeight != (int)lease.Height)
+            {
+                _rdpBitmap = new WriteableBitmap((int)lease.Width, (int)lease.Height);
+                RdpImage.Source = _rdpBitmap;
+            }
+            var byteCount = checked((int)(lease.Height * lease.Stride));
+            var src = new ReadOnlySpan<byte>((void*)lease.Pixels, byteCount);
+            using var dst = _rdpBitmap.PixelBuffer.AsStream();
+            var bgra = new byte[byteCount];
+            for (var i = 0; i + 3 < byteCount; i += 4)
+            {
+                bgra[i] = src[i + 2];
+                bgra[i + 1] = src[i + 1];
+                bgra[i + 2] = src[i];
+                bgra[i + 3] = 255;
+            }
+            dst.Write(bgra, 0, byteCount);
+            _rdpBitmap.Invalidate();
+        }
+        finally
+        {
+            NativeBridge.RdpSessionUnlockFrame(lease);
+        }
+    }
+
+    private void OnRdpPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_rdpHandle == nint.Zero) return;
+        var pt = e.GetCurrentPoint(RdpImage).Position;
+        NativeBridge.RdpSessionSendMouse(_rdpHandle, 0, (ushort)Math.Clamp(pt.X, 0, 65535), (ushort)Math.Clamp(pt.Y, 0, 65535), 0, 0);
+    }
+
+    private void OnRdpPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_rdpHandle == nint.Zero) return;
+        var cp = e.GetCurrentPoint(RdpImage);
+        byte btn = cp.Properties.IsRightButtonPressed ? (byte)2 : (cp.Properties.IsMiddleButtonPressed ? (byte)1 : (byte)0);
+        NativeBridge.RdpSessionSendMouse(_rdpHandle, 1, (ushort)Math.Clamp(cp.Position.X, 0, 65535), (ushort)Math.Clamp(cp.Position.Y, 0, 65535), btn, 0);
+    }
+
+    private void OnRdpPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_rdpHandle == nint.Zero) return;
+        var pt = e.GetCurrentPoint(RdpImage).Position;
+        NativeBridge.RdpSessionSendMouse(_rdpHandle, 2, (ushort)Math.Clamp(pt.X, 0, 65535), (ushort)Math.Clamp(pt.Y, 0, 65535), 0, 0);
+    }
+
+    private void OnRdpPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (_rdpHandle == nint.Zero) return;
+        var cp = e.GetCurrentPoint(RdpImage);
+        NativeBridge.RdpSessionSendMouse(_rdpHandle, 3, (ushort)Math.Clamp(cp.Position.X, 0, 65535), (ushort)Math.Clamp(cp.Position.Y, 0, 65535), 0, (short)Math.Clamp(cp.Properties.MouseWheelDelta, short.MinValue, short.MaxValue));
     }
 
     private void OnNavClick(object sender, RoutedEventArgs e)

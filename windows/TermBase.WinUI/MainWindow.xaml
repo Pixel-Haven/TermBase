@@ -19,7 +19,24 @@
         </Grid.ColumnDefinitions>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
           <Button Content="Vaults" Click="OnVaultsTabClick" Background="#2D2D2D" Foreground="#E5E5E5" FontSize="12" Padding="10,4" />
-          <TextBlock x:Name="ActiveTabTitle" Text="Personal Vault" Foreground="#8E8E8E" VerticalAlignment="Center" FontSize="12" Margin="8,0,0,0" />
+          <HyperlinkButton NavigateUri="https://pixelhaven.mv/" Padding="8,2" VerticalAlignment="Center" Background="#1E1E1E" BorderBrush="#333333" BorderThickness="1" CornerRadius="999">
+            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+              <Viewbox Width="13" Height="13">
+                <Canvas Width="148" Height="148">
+                  <Rectangle Canvas.Left="60.7" Canvas.Top="20.8" Width="26.65" Height="26.65" Fill="#FF3366" />
+                  <Polygon Points="60.7,20.8 60.7,47.45 34.05,47.45" Fill="#FF6663" />
+                  <Rectangle Canvas.Left="34.05" Canvas.Top="47.45" Width="26.65" Height="26.65" Fill="#FF9968" />
+                  <Rectangle Canvas.Left="7.4" Canvas.Top="74.1" Width="26.65" Height="26.65" Fill="#FFCB30" />
+                  <Rectangle Canvas.Left="114.0" Canvas.Top="47.45" Width="26.65" Height="26.65" Fill="#32CCFE" />
+                  <Rectangle Canvas.Left="87.35" Canvas.Top="74.1" Width="26.65" Height="26.65" Fill="#2DD7CE" />
+                  <Rectangle Canvas.Left="60.7" Canvas.Top="100.75" Width="26.65" Height="26.65" Fill="#21AA52" />
+                  <Polygon Points="87.35,100.75 114.0,100.75 87.35,127.4" Fill="#1FB79F" />
+                </Canvas>
+              </Viewbox>
+              <TextBlock Text="by Pixel Haven" Foreground="#E5E5E5" FontSize="11" />
+            </StackPanel>
+          </HyperlinkButton>
+          <TextBlock x:Name="ActiveTabTitle" Text="Personal Vault" Foreground="#8E8E8E" VerticalAlignment="Center" FontSize="12" Margin="6,0,0,0" />
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
           <Button Content="Ctrl+K" Click="OnOpenPaletteClick" Background="#1D1D1D" Foreground="#E5E5E5" FontSize="11" Padding="8,3" />
@@ -74,11 +91,27 @@
           </Grid>
         </Border>
 
-        <ScrollViewer Grid.Row="1" Padding="14">
-          <StackPanel x:Name="MainContentPanel" Spacing="8">
-            <TextBlock x:Name="TerminalStatusText" Text="TermBase WinUI 3 · ABI v2" Foreground="#8E8E8E" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
-          </StackPanel>
-        </ScrollViewer>
+        <Grid Grid.Row="1">
+          <ScrollViewer x:Name="MainScrollViewer" Padding="14">
+            <StackPanel x:Name="MainContentPanel" Spacing="8">
+              <TextBlock x:Name="TerminalStatusText" Text="TermBase WinUI 3 · ABI v2" Foreground="#8E8E8E" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
+            </StackPanel>
+          </ScrollViewer>
+          <Grid x:Name="RdpHostPanel" Visibility="Collapsed" Background="#141414">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Border Grid.Row="0" Background="#78350F" Padding="10,4">
+              <TextBlock x:Name="RdpBannerText" Text="RDP · TLS + NLA" Foreground="#FFFFFF" FontFamily="Cascadia Mono, Consolas" FontSize="11" />
+            </Border>
+            <Image x:Name="RdpImage" Grid.Row="1" Stretch="Uniform"
+                   PointerMoved="OnRdpPointerMoved"
+                   PointerPressed="OnRdpPointerPressed"
+                   PointerReleased="OnRdpPointerReleased"
+                   PointerWheelChanged="OnRdpPointerWheelChanged" />
+          </Grid>
+        </Grid>
 
         <Border Grid.Row="2" Background="#1D1D1D" BorderBrush="#333333" BorderThickness="0,1,0,0" Padding="12,8">
           <Grid>

@@ -16,9 +16,10 @@ use std::time::Duration;
 
 use tb_cloud_api::CloudApiClient;
 use tb_core::{CORE_VERSION, EnvironmentTier, SafeModeLevel};
-use tb_import::{parse_ssh_config, parse_termius_json};
+use tb_import::{parse_rdp_file, parse_ssh_config, parse_termius_json};
 use tb_keys::{encode_recovery_key, generate_random_key_32};
 use tb_mcp::handle_jsonrpc_request;
+use tb_rdp::{DEFAULT_RDP_PORT, probe_tcp as rdp_probe_tcp};
 use tb_safemode::{SafeModeGuard, SafeModeVerdict};
 use tb_serial::list_ports;
 use tb_sftp::SftpClient;
@@ -60,8 +61,9 @@ fn main() -> ExitCode {
             println!("Usage:");
             println!("  termbase version");
             println!("  termbase hosts list");
-            println!("  termbase import <ssh-config|termius-json> <path> [--save]");
+            println!("  termbase import <ssh-config|termius-json|rdp> <path> [--save]");
             println!("  termbase ssh <user@host> [--port N] [--cmd CMD]");
+            println!("  termbase rdp probe <host> [--port 3389]");
             println!("  termbase sftp ls <user@host> <remote_path> [--port N]");
             println!("  termbase tunnel -L <bind_addr> <target_host> <target_port>");
             println!("  termbase serial list");
@@ -74,6 +76,7 @@ fn main() -> ExitCode {
         Some("hosts") => run_hosts(&args[1..]),
         Some("import") => run_import(&args[1..]),
         Some("ssh") => run_ssh(&args[1..]),
+        Some("rdp") => run_rdp(&args[1..]),
         Some("sftp") => run_sftp(&args[1..]),
         Some("tunnel") => run_tunnel(&args[1..]),
         Some("serial") => run_serial(&args[1..]),
@@ -115,7 +118,7 @@ fn run_hosts(args: &[String]) -> ExitCode {
             format!("{:?}", h.protocol),
             h.username.as_deref().unwrap_or("root"),
             h.address,
-            h.port.unwrap_or(22),
+            h.port.or_else(|| h.protocol.default_port()).unwrap_or(0),
             h.environment
         );
     }
@@ -165,6 +168,13 @@ fn run_import(args: &[String]) -> ExitCode {
             (res.hosts, res.tunnels)
         }
         "termius-json" => match parse_termius_json(&raw, "personal") {
+            Ok(res) => (res.hosts, res.tunnels),
+            Err(e) => {
+                eprintln!("import failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        "rdp" => match parse_rdp_file(&raw, "", "personal") {
             Ok(res) => (res.hosts, res.tunnels),
             Err(e) => {
                 eprintln!("import failed: {e}");
@@ -276,6 +286,31 @@ fn run_ssh(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("ssh error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_rdp(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("probe") || args.len() < 2 {
+        eprintln!("usage: termbase rdp probe <host> [--port 3389]");
+        return ExitCode::FAILURE;
+    }
+    let host = &args[1];
+    let port = flag_value(args, "--port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(DEFAULT_RDP_PORT);
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        eprintln!("failed to start async runtime");
+        return ExitCode::FAILURE;
+    };
+    match rt.block_on(rdp_probe_tcp(host, port, Duration::from_secs(10))) {
+        Ok(addr) => {
+            println!("RDP endpoint reachable: {addr}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rdp error: {e}");
             ExitCode::FAILURE
         }
     }

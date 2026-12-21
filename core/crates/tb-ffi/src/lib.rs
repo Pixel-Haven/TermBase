@@ -18,7 +18,8 @@ use serde_json::json;
 use tb_account::{PkceRequest, exchange_code};
 use tb_ai::{AiProvider, AiRequestConfig, ShellComposeRequest, compose_shell_command};
 use tb_cloud_api::CloudApiClient;
-use tb_core::{AiPolicy, CORE_VERSION, EnvironmentTier, SafeModeLevel};
+use tb_core::{AiPolicy, CORE_VERSION, EnvironmentTier, RdpConfig, SafeModeLevel};
+use tb_rdp::{RdpConnectParams, RdpFramebuffer, RdpInputEvent, RdpMouseButton, RdpSession};
 use tb_safemode::SafeModeGuard;
 use tb_serial::list_ports;
 use tb_sftp::SftpClient;
@@ -1339,6 +1340,333 @@ where
 pub unsafe extern "C" fn tb_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe { drop(CString::from_raw(ptr)) };
+    }
+}
+
+/// Opaque handle to a live pure-Rust RDP session (`tb-rdp`).
+pub struct TbRdpSessionHandle {
+    session: RdpSession,
+    framebuffer: Arc<Mutex<RdpFramebuffer>>,
+}
+
+/// Zero-copy RGBA32 framebuffer lease descriptor returned by [`tb_rdp_session_lock_frame`].
+#[repr(C)]
+pub struct TbRdpFrameLease {
+    /// Contiguous pointer to packed `RGBA8888` pixel bytes (`height * stride`).
+    pub pixels: *const u8,
+    /// Desktop width in pixels.
+    pub width: u32,
+    /// Desktop height in pixels.
+    pub height: u32,
+    /// Row stride in bytes (`width * 4`).
+    pub stride: u32,
+    /// Monotonically increasing update generation counter.
+    pub dirty_gen: u64,
+    guard_ptr: *mut MutexGuard<'static, RdpFramebuffer>,
+}
+
+fn empty_rdp_lease() -> TbRdpFrameLease {
+    TbRdpFrameLease {
+        pixels: ptr::null(),
+        width: 0,
+        height: 0,
+        stride: 0,
+        dirty_gen: 0,
+        guard_ptr: ptr::null_mut(),
+    }
+}
+
+/// Opens a live pure-Rust RDP session on the shared `tokio` runtime.
+///
+/// # Safety
+/// All non-null string pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_open(
+    host_utf8: *const c_char,
+    port: u16,
+    domain_utf8: *const c_char,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    width: u16,
+    height: u16,
+    enable_tls: u8,
+    enable_nla: u8,
+) -> *mut TbRdpSessionHandle {
+    let (Some(host), Some(user)) = (c_str_to_rust(host_utf8), c_str_to_rust(user_utf8)) else {
+        return ptr::null_mut();
+    };
+    let domain = c_str_to_rust(domain_utf8).filter(|s| !s.trim().is_empty());
+    let password = Zeroizing::new(c_str_to_rust(password_utf8).unwrap_or_default());
+    let kh_path = default_vault_path().with_file_name("rdp_known_hosts.json");
+    let cfg = RdpConfig {
+        domain: domain.clone(),
+        width: if width == 0 { 1280 } else { width },
+        height: if height == 0 { 800 } else { height },
+        enable_tls: enable_tls != 0,
+        enable_nla: enable_nla != 0,
+        allow_standard_security: enable_tls == 0 && enable_nla == 0,
+        clipboard_enabled: true,
+        dynamic_resize: true,
+    };
+    let session = RdpSession::spawn(
+        RdpConnectParams {
+            host,
+            port: if port == 0 { 3389 } else { port },
+            domain,
+            username: user,
+            password,
+            config: cfg,
+            accept_new_cert: true,
+            timeout: Duration::from_secs(20),
+        },
+        kh_path,
+    );
+    let framebuffer = session.framebuffer_arc();
+    Box::into_raw(Box::new(TbRdpSessionHandle {
+        session,
+        framebuffer,
+    }))
+}
+
+/// Acquires a zero-copy read lease over the active RDP RGBA32 framebuffer.
+///
+/// # Safety
+/// `handle` must remain alive until [`tb_rdp_session_unlock_frame`] is called.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_lock_frame(
+    handle: *mut TbRdpSessionHandle,
+) -> TbRdpFrameLease {
+    if handle.is_null() {
+        return empty_rdp_lease();
+    }
+    let h: &'static TbRdpSessionHandle = unsafe { &*handle };
+    let Ok(guard) = h.framebuffer.lock() else {
+        return empty_rdp_lease();
+    };
+    TbRdpFrameLease {
+        pixels: guard.pixels.as_ptr(),
+        width: guard.width,
+        height: guard.height,
+        stride: guard.stride,
+        dirty_gen: guard.dirty_gen,
+        guard_ptr: Box::into_raw(Box::new(guard)),
+    }
+}
+
+/// Releases an RDP framebuffer lease acquired via [`tb_rdp_session_lock_frame`].
+///
+/// # Safety
+/// `lease` must only be unlocked once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_unlock_frame(lease: TbRdpFrameLease) {
+    if !lease.guard_ptr.is_null() {
+        unsafe { drop(Box::from_raw(lease.guard_ptr)) };
+    }
+}
+
+/// Sends mouse events (`kind`: 0=move, 1=down, 2=up, 3=vertical wheel, 4=horizontal wheel).
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_send_mouse(
+    handle: *mut TbRdpSessionHandle,
+    kind: u8,
+    x: u16,
+    y: u16,
+    button: u8,
+    wheel_delta: i16,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    let mb = match button {
+        1 => RdpMouseButton::Middle,
+        2 => RdpMouseButton::Right,
+        3 => RdpMouseButton::X1,
+        4 => RdpMouseButton::X2,
+        _ => RdpMouseButton::Left,
+    };
+    let ev = match kind {
+        0 => RdpInputEvent::MouseMove { x, y },
+        1 => RdpInputEvent::MouseButton {
+            button: mb,
+            x,
+            y,
+            pressed: true,
+        },
+        2 => RdpInputEvent::MouseButton {
+            button: mb,
+            x,
+            y,
+            pressed: false,
+        },
+        3 => RdpInputEvent::Wheel {
+            vertical: true,
+            delta: wheel_delta,
+            x,
+            y,
+        },
+        4 => RdpInputEvent::Wheel {
+            vertical: false,
+            delta: wheel_delta,
+            x,
+            y,
+        },
+        _ => return -1,
+    };
+    if h.session.send(ev) { 0 } else { -1 }
+}
+
+/// Sends an XT Set 1 keyboard scancode event to the RDP session.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_send_key(
+    handle: *mut TbRdpSessionHandle,
+    scancode: u8,
+    extended: u8,
+    pressed: u8,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    if h.session.send(RdpInputEvent::KeyScancode {
+        scancode,
+        extended: extended != 0,
+        pressed: pressed != 0,
+    }) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Sends a UTF-16 Unicode keyboard event to the RDP session.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_send_unicode(
+    handle: *mut TbRdpSessionHandle,
+    code_unit: u16,
+    pressed: u8,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    if h.session.send(RdpInputEvent::KeyUnicode {
+        code_unit,
+        pressed: pressed != 0,
+    }) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Requests a dynamic desktop resize over the RDP `DISP` virtual channel.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_resize(
+    handle: *mut TbRdpSessionHandle,
+    width: u16,
+    height: u16,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    if h.session.send(RdpInputEvent::Resize { width, height }) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Advertises local UTF-8 text on the remote RDP clipboard (`CLIPRDR`).
+///
+/// # Safety
+/// `handle` and `text_utf8` must be valid pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_set_clipboard(
+    handle: *mut TbRdpSessionHandle,
+    text_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(text) = c_str_to_rust(text_utf8) else {
+        return -1;
+    };
+    let h = unsafe { &*handle };
+    if h.session.send(RdpInputEvent::SetClipboardText(text)) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Pops the latest text received from the remote RDP clipboard, or returns NULL if none pending.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_take_clipboard(
+    handle: *mut TbRdpSessionHandle,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    h.session
+        .take_remote_clipboard()
+        .map_or(ptr::null_mut(), rust_to_c_string)
+}
+
+/// Returns non-zero when the RDP session task has terminated.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_is_closed(handle: *mut TbRdpSessionHandle) -> u8 {
+    if handle.is_null() {
+        return 1;
+    }
+    let h = unsafe { &*handle };
+    u8::from(h.session.is_closed())
+}
+
+/// Returns JSON status `{connected, closed, width, height, cert_fingerprint, error}` for an RDP session.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_status_json(
+    handle: *mut TbRdpSessionHandle,
+) -> *mut c_char {
+    if handle.is_null() {
+        return err_json("null handle");
+    }
+    let h = unsafe { &*handle };
+    serde_json::to_string(&h.session.status()).map_or_else(err_json, rust_to_c_string)
+}
+
+/// Gracefully closes and frees an RDP session handle.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_rdp_session_free(handle: *mut TbRdpSessionHandle) {
+    if !handle.is_null() {
+        let h = unsafe { Box::from_raw(handle) };
+        h.session.close();
     }
 }
 

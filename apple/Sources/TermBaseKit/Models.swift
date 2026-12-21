@@ -11,6 +11,7 @@ public enum VaultRole: String, CaseIterable, Codable, Sendable {
 
 public enum ConnectionProtocol: String, CaseIterable, Codable, Sendable {
     case ssh = "SSH"
+    case rdp = "RDP"
     case mosh = "MOSH"
     case telnet = "TELNET"
     case serial = "SERIAL"
@@ -21,6 +22,7 @@ public enum ConnectionProtocol: String, CaseIterable, Codable, Sendable {
     public var rustWire: String {
         switch self {
         case .ssh: return "ssh"
+        case .rdp: return "rdp"
         case .mosh: return "mosh"
         case .telnet: return "telnet"
         case .serial: return "serial"
@@ -32,6 +34,7 @@ public enum ConnectionProtocol: String, CaseIterable, Codable, Sendable {
 
     public static func fromRustWire(_ raw: String) -> ConnectionProtocol {
         switch raw {
+        case "rdp": return .rdp
         case "mosh": return .mosh
         case "telnet": return .telnet
         case "serial": return .serial
@@ -45,9 +48,64 @@ public enum ConnectionProtocol: String, CaseIterable, Codable, Sendable {
     public var defaultPort: UInt16 {
         switch self {
         case .ssh, .mosh: return 22
+        case .rdp: return 3389
         case .telnet: return 23
         default: return 0
         }
+    }
+}
+
+public struct RdpHostConfig: Hashable, Codable, Sendable {
+    public var domain: String
+    public var width: UInt16
+    public var height: UInt16
+    public var enableTls: Bool
+    public var enableNla: Bool
+    public var clipboardEnabled: Bool
+    public var dynamicResize: Bool
+
+    public init(
+        domain: String = "",
+        width: UInt16 = 1280,
+        height: UInt16 = 800,
+        enableTls: Bool = true,
+        enableNla: Bool = true,
+        clipboardEnabled: Bool = true,
+        dynamicResize: Bool = true
+    ) {
+        self.domain = domain
+        self.width = width
+        self.height = height
+        self.enableTls = enableTls
+        self.enableNla = enableNla
+        self.clipboardEnabled = clipboardEnabled
+        self.dynamicResize = dynamicResize
+    }
+
+    public func toRustDict() -> [String: Any] {
+        var d: [String: Any] = [
+            "width": Int(width),
+            "height": Int(height),
+            "enable_tls": enableTls,
+            "enable_nla": enableNla,
+            "allow_standard_security": !enableTls && !enableNla,
+            "clipboard_enabled": clipboardEnabled,
+            "dynamic_resize": dynamicResize,
+        ]
+        if !domain.isEmpty { d["domain"] = domain }
+        return d
+    }
+
+    public static func fromRustDict(_ d: [String: Any]) -> RdpHostConfig {
+        RdpHostConfig(
+            domain: d["domain"] as? String ?? "",
+            width: UInt16(clamping: d["width"] as? Int ?? 1280),
+            height: UInt16(clamping: d["height"] as? Int ?? 800),
+            enableTls: d["enable_tls"] as? Bool ?? true,
+            enableNla: d["enable_nla"] as? Bool ?? true,
+            clipboardEnabled: d["clipboard_enabled"] as? Bool ?? true,
+            dynamicResize: d["dynamic_resize"] as? Bool ?? true
+        )
     }
 }
 
@@ -94,6 +152,7 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
     public var tags: [String]
     public var favorite: Bool
     public var notes: String
+    public var rdpConfig: RdpHostConfig?
 
     public init(
         id: String = UUID().uuidString.lowercased(),
@@ -111,7 +170,8 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
         keychainItemId: String? = nil,
         tags: [String] = [],
         favorite: Bool = false,
-        notes: String = ""
+        notes: String = "",
+        rdpConfig: RdpHostConfig? = nil
     ) {
         self.id = id
         self.vaultId = vaultId
@@ -129,6 +189,7 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
         self.tags = tags
         self.favorite = favorite
         self.notes = notes
+        self.rdpConfig = rdpConfig
     }
 
     public func toRustDict() -> [String: Any] {
@@ -157,6 +218,7 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
         if !username.isEmpty { d["username"] = username }
         if let keychainItemId, !keychainItemId.isEmpty { d["keychain_item_id"] = keychainItemId }
         if !notes.isEmpty { d["notes"] = notes }
+        if let rdpConfig { d["rdp"] = rdpConfig.toRustDict() }
         return d
     }
 
@@ -197,7 +259,8 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
             keychainItemId: d["keychain_item_id"] as? String,
             tags: (d["tags"] as? [String]) ?? [],
             favorite: (d["favorite"] as? Bool) ?? false,
-            notes: (d["notes"] as? String) ?? ""
+            notes: (d["notes"] as? String) ?? "",
+            rdpConfig: (d["rdp"] as? [String: Any]).map(RdpHostConfig.fromRustDict)
         )
     }
 }

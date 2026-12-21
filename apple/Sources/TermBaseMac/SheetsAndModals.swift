@@ -20,6 +20,11 @@ struct HostEditorSheet: View {
     @State private var notes = ""
     @State private var password = ""
     @State private var keyPem = ""
+    @State private var rdpDomain = ""
+    @State private var rdpWidth = "1280"
+    @State private var rdpHeight = "800"
+    @State private var rdpEnableTls = true
+    @State private var rdpEnableNla = true
 
     var body: some View {
         let p = state.palette
@@ -35,13 +40,31 @@ struct HostEditorSheet: View {
                         Text(kind.rawValue).tag(kind)
                     }
                 }
+                .onChange(of: protocolKind) { _, next in
+                    if existing == nil || portText.isEmpty || portText == "22" || portText == "3389" || portText == "23" {
+                        portText = next.defaultPort > 0 ? String(next.defaultPort) : ""
+                    }
+                }
                 if protocolKind != .localPty {
                     TextField("Host / IP / Device", text: $address)
                     TextField("Port", text: $portText)
+                    if protocolKind == .rdp {
+                        TextField("Domain (optional)", text: $rdpDomain)
+                    }
                     TextField("Username", text: $username)
                     SecureField("Password (saved to OS Keychain)", text: $password)
-                    TextField("Private Key PEM (optional, Keychain)", text: $keyPem, axis: .vertical)
-                        .lineLimit(2 ... 4)
+                    if protocolKind == .rdp {
+                        HStack {
+                            TextField("Width", text: $rdpWidth)
+                            Text("×")
+                            TextField("Height", text: $rdpHeight)
+                        }
+                        Toggle("Enable TLS Security", isOn: $rdpEnableTls)
+                        Toggle("Enable CredSSP / NLA", isOn: $rdpEnableNla)
+                    } else {
+                        TextField("Private Key PEM (optional, Keychain)", text: $keyPem, axis: .vertical)
+                            .lineLimit(2 ... 4)
+                    }
                 }
                 TextField("Group", text: $groupName)
                 Picker("Environment", selection: $environment) {
@@ -88,7 +111,16 @@ struct HostEditorSheet: View {
                         jumpSummary: protocolKind == .localPty ? "Unix openpty" : "Direct",
                         tags: tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
                         favorite: existing?.favorite ?? false,
-                        notes: notes
+                        notes: notes,
+                        rdpConfig: protocolKind == .rdp
+                            ? RdpHostConfig(
+                                domain: rdpDomain.trimmingCharacters(in: .whitespacesAndNewlines),
+                                width: UInt16(rdpWidth) ?? 1280,
+                                height: UInt16(rdpHeight) ?? 800,
+                                enableTls: rdpEnableTls,
+                                enableNla: rdpEnableNla
+                            )
+                            : nil
                     )
                     state.upsertHost(host, password: password.isEmpty ? nil : password, keyPem: keyPem.isEmpty ? nil : keyPem)
                     dismiss()
@@ -112,6 +144,13 @@ struct HostEditorSheet: View {
                 safeMode = h.safeMode
                 tagsText = h.tags.joined(separator: ", ")
                 notes = h.notes
+                if let r = h.rdpConfig {
+                    rdpDomain = r.domain
+                    rdpWidth = String(r.width)
+                    rdpHeight = String(r.height)
+                    rdpEnableTls = r.enableTls
+                    rdpEnableNla = r.enableNla
+                }
             }
         }
     }
@@ -395,6 +434,28 @@ struct AccountModalSheet: View {
                 .background(p.canvas.swiftUIColor)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
+
+            HStack {
+                Spacer()
+                Button {
+                    if let url = URL(string: "https://pixelhaven.mv/") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        PixelHavenLogoMark().frame(width: 14, height: 14)
+                        Text("Built by")
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        Text("Pixel Haven")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(p.text.swiftUIColor)
+                    }
+                    .font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+            .padding(.top, 2)
         }
         .padding(18)
         .frame(width: 520)

@@ -83,6 +83,7 @@ struct TermBaseMacApp: App {
 @MainActor
 private final class TerminalBackendStore {
     var backends: [String: LiveTerminalBackend] = [:]
+    var rdpSessions: [String: NativeRDPSession] = [:]
 
     func backend(for key: String, host: SavedHost, password: String?, keyPem: String?) -> LiveTerminalBackend {
         if let existing = backends[key] { return existing }
@@ -91,8 +92,33 @@ private final class TerminalBackendStore {
         return created
     }
 
-    func remove(key: String) { backends.removeValue(forKey: key) }
-    func removeAll() { backends.removeAll() }
+    func rdpSession(for key: String, host: SavedHost, password: String?) -> NativeRDPSession? {
+        if let existing = rdpSessions[key] { return existing }
+        let cfg = host.rdpConfig ?? RdpHostConfig()
+        guard let created = NativeRDPSession(
+            host: host.address,
+            port: host.port == 0 ? 3389 : host.port,
+            domain: cfg.domain.isEmpty ? nil : cfg.domain,
+            username: host.username,
+            password: password,
+            width: cfg.width,
+            height: cfg.height,
+            enableTls: cfg.enableTls,
+            enableNla: cfg.enableNla
+        ) else { return nil }
+        rdpSessions[key] = created
+        return created
+    }
+
+    func remove(key: String) {
+        backends.removeValue(forKey: key)
+        rdpSessions.removeValue(forKey: key)
+    }
+
+    func removeAll() {
+        backends.removeAll()
+        rdpSessions.removeAll()
+    }
 }
 
 struct MacWorkspaceRootView: View {
@@ -107,6 +133,28 @@ struct MacWorkspaceRootView: View {
             // Top Horizontal Tab Strip (36px pure neutral)
             HStack(spacing: 6) {
                 tabButton(id: "vaults", title: "Vaults", accent: p.brandEmerald, closeable: false)
+                Button {
+                    if let url = URL(string: "https://pixelhaven.mv/") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        PixelHavenLogoMark().frame(width: 13, height: 13)
+                        Text("by")
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        Text("Pixel Haven")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(p.text.swiftUIColor)
+                    }
+                    .font(.system(size: 10.5))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(p.toolbar.swiftUIColor)
+                    .overlay(Capsule().stroke(p.border.swiftUIColor, lineWidth: 1))
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Visit pixelhaven.mv")
                 Divider().frame(height: 16).overlay(p.border.swiftUIColor)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
@@ -441,10 +489,13 @@ struct MacWorkspaceRootView: View {
         let p = state.palette
         let primaryHost = state.hosts.first(where: { $0.id == primaryHostID }) ?? state.hosts.first!
         let primaryKey = "\(tab.id)-primary"
+        if primaryHost.protocolKind == .rdp {
+            return AnyView(rdpWorkspaceView(primaryKey: primaryKey, host: primaryHost))
+        }
         let primaryBackend = getOrCreateBackend(key: primaryKey, host: primaryHost)
         let splitHost = tab.splitHostID.flatMap { sid in state.hosts.first(where: { $0.id == sid }) }
 
-        return VStack(spacing: 0) {
+        return AnyView(VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Text("\(primaryHost.environment.badgeTitle) · \(primaryHost.protocolKind.rawValue) · \(primaryHost.username.isEmpty ? NSUserName() : primaryHost.username)@\(primaryHost.address) · Safe Mode: \(primaryHost.safeMode.label)")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -505,6 +556,40 @@ struct MacWorkspaceRootView: View {
             .padding(8)
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .top)
+        })
+    }
+
+    @ViewBuilder
+    private func rdpWorkspaceView(primaryKey: String, host: SavedHost) -> some View {
+        let p = state.palette
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("\(host.environment.badgeTitle) · RDP · \(host.username)@\(host.address):\(host.port == 0 ? 3389 : host.port)")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                if let fp = fingerprints[primaryKey] {
+                    Text(fp).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.8))
+                }
+                Spacer()
+                Text("\((host.rdpConfig?.enableTls ?? true) ? "TLS" : "RAW") · \((host.rdpConfig?.enableNla ?? true) ? "NLA" : "No-NLA")")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.9))
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 26)
+            .background(host.environment.bannerHex.swiftUIColor)
+
+            if let session = backendStore.rdpSession(for: primaryKey, host: host, password: state.hostPassword(for: host.id)) {
+                NativeRdpCanvas(session: session) { _, fp, _ in
+                    if let fp { fingerprints[primaryKey] = fp }
+                }
+            } else {
+                Text("Could not initialize pure-Rust RDP runtime.")
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(p.canvas.swiftUIColor)
+            }
         }
     }
 
@@ -544,5 +629,45 @@ struct MacWorkspaceRootView: View {
 private struct SafeModeSheetItem: Identifiable {
     let id = UUID()
     let info: SafeModeChallengeInfo
+}
+
+/// Official Pixel Haven geometric pixel emblem (`https://pixelhaven.mv/brand/pixel-haven-logo.svg`).
+struct PixelHavenLogoMark: View {
+    var body: some View {
+        Canvas { ctx, size in
+            let s = min(size.width, size.height) / 148.0
+            let ox = (size.width - 148.0 * s) / 2.0 - 26.0 * s
+            let oy = (size.height - 148.0 * s) / 2.0 - 26.0 * s
+
+            func colorFromHex(_ hex: UInt32) -> Color {
+                Color(
+                    red: Double((hex >> 16) & 0xFF) / 255.0,
+                    green: Double((hex >> 8) & 0xFF) / 255.0,
+                    blue: Double(hex & 0xFF) / 255.0
+                )
+            }
+            func rect(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ hex: UInt32) {
+                let r = CGRect(x: ox + x * s, y: oy + y * s, width: w * s, height: h * s)
+                ctx.fill(Path(r), with: .color(colorFromHex(hex)))
+            }
+            func tri(_ p1: (Double, Double), _ p2: (Double, Double), _ p3: (Double, Double), _ hex: UInt32) {
+                var p = Path()
+                p.move(to: CGPoint(x: ox + p1.0 * s, y: oy + p1.1 * s))
+                p.addLine(to: CGPoint(x: ox + p2.0 * s, y: oy + p2.1 * s))
+                p.addLine(to: CGPoint(x: ox + p3.0 * s, y: oy + p3.1 * s))
+                p.closeSubpath()
+                ctx.fill(p, with: .color(colorFromHex(hex)))
+            }
+
+            rect(86.7, 46.8, 26.65, 26.65, 0xFF3366)
+            tri((86.7, 46.8), (86.7, 73.45), (60.05, 73.45), 0xFF6663)
+            rect(60.05, 73.45, 26.65, 26.65, 0xFF9968)
+            rect(33.4, 100.1, 26.65, 26.65, 0xFFCB30)
+            rect(140.0, 73.45, 26.65, 26.65, 0x32CCFE)
+            rect(113.35, 100.1, 26.65, 26.65, 0x2DD7CE)
+            rect(86.7, 126.75, 26.65, 26.65, 0x21AA52)
+            tri((113.35, 126.75), (140.0, 126.75), (113.35, 153.4), 0x1FB79F)
+        }
+    }
 }
 #endif

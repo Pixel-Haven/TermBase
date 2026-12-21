@@ -279,8 +279,7 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 	// 5. Real Swipe OAuth2 + Standard Webhooks + real OTA manifest fetch (using temporary HTTP servers after restoring transport).
 	http.DefaultTransport = origTransport
 
-	var swipeMock *httptest.Server
-	swipeMock = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	swipeMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/oauth2/token":
 			w.Header().Set("Content-Type", "application/json")
@@ -384,7 +383,7 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 	whID := "msg_test_001"
 	whTS := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	mac := hmac.New(sha256.New, whSecretRaw)
-	mac.Write([]byte(fmt.Sprintf("%s.%s.%s", whID, whTS, string(whBody))))
+	_, _ = fmt.Fprintf(mac, "%s.%s.%s", whID, whTS, string(whBody))
 	whSig := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
 
 	whReq := httptest.NewRequest(http.MethodPost, "/v2/billing/webhooks/swipe", bytes.NewReader(whBody))

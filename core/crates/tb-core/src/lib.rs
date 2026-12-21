@@ -19,8 +19,8 @@ pub mod workspace;
 
 pub use error::{ErrorCode, Result, TermBaseError};
 pub use host::{
-    AiPolicy, EnvironmentTier, HookSpec, Host, JumpHop, Protocol, SafeModeLevel, SerialConfig,
-    SerialFlowControl, SerialParity, SerialStopBits,
+    AiPolicy, EnvironmentTier, HookSpec, Host, JumpHop, Protocol, RdpConfig, SafeModeLevel,
+    SerialConfig, SerialFlowControl, SerialParity, SerialStopBits,
 };
 pub use keychain::{KeyKind, KeychainItem};
 pub use theme::{EnvironmentChrome, ThemePalette, ThemeVariant};

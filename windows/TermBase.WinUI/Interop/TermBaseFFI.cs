@@ -31,6 +31,17 @@ public struct TbTermFrameLease
     public nint GuardPtr;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+public struct TbRdpFrameLease
+{
+    public nint Pixels;
+    public uint Width;
+    public uint Height;
+    public uint Stride;
+    public ulong DirtyGen;
+    public nint GuardPtr;
+}
+
 /// <summary>
 /// Source-generated P/Invoke bindings to Rust `tb_ffi.dll` (ABI v2).
 /// </summary>
@@ -151,6 +162,42 @@ public static partial class NativeBridge
 
     [LibraryImport(LibName, EntryPoint = "tb_string_free")]
     public static partial void StringFree(nint ptr);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_open", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint RdpSessionOpen(string host, ushort port, string? domain, string user, string? password, ushort width, ushort height, byte enableTls, byte enableNla);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_lock_frame")]
+    public static partial TbRdpFrameLease RdpSessionLockFrame(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_unlock_frame")]
+    public static partial void RdpSessionUnlockFrame(TbRdpFrameLease lease);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_send_mouse")]
+    public static partial int RdpSessionSendMouse(nint handle, byte kind, ushort x, ushort y, byte button, short wheelDelta);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_send_key")]
+    public static partial int RdpSessionSendKey(nint handle, byte scancode, byte extended, byte pressed);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_send_unicode")]
+    public static partial int RdpSessionSendUnicode(nint handle, ushort codeUnit, byte pressed);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_resize")]
+    public static partial int RdpSessionResize(nint handle, ushort width, ushort height);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_set_clipboard", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int RdpSessionSetClipboard(nint handle, string textUtf8);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_take_clipboard")]
+    public static partial nint RdpSessionTakeClipboard(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_is_closed")]
+    public static partial byte RdpSessionIsClosed(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_status_json")]
+    public static partial nint RdpSessionStatusJson(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_rdp_session_free")]
+    public static partial void RdpSessionFree(nint handle);
 
     public static string? ConsumeString(nint ptr)
     {

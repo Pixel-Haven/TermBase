@@ -49,8 +49,8 @@ jobs:
           if [ -f "linux/Cargo.toml" ]; then
             sudo apt-get update
             sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
-            cargo clippy --manifest-path linux/Cargo.toml --all-targets -- -D warnings
-            cargo test --manifest-path linux/Cargo.toml
+            cargo clippy --manifest-path linux/Cargo.toml --features gtk4-ui --all-targets -- -D warnings
+            cargo test --manifest-path linux/Cargo.toml --features gtk4-ui
           else
             echo "linux/Cargo.toml not yet initialized (scheduled for Milestone 4)."
           fi

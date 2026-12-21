@@ -1,0 +1,29 @@
+app-id: app.termbase.TermBase
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: termbase-linux
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.PolicyKit1
+modules:
+  - name: termbase
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+    build-commands:
+      - cargo build --manifest-path linux/Cargo.toml --release --features gtk4-ui
+      - install -Dm755 linux/target/release/termbase-linux /app/bin/termbase-linux
+      - install -Dm644 brand/icons/termbase-app-icon.svg /app/share/icons/hicolor/scalable/apps/app.termbase.TermBase.svg
+      - install -Dm644 linux/packaging/app.termbase.TermBase.desktop /app/share/applications/app.termbase.TermBase.desktop
+      - install -Dm644 linux/packaging/app.termbase.TermBase.metainfo.xml /app/share/metainfo/app.termbase.TermBase.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..

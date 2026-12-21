@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "termbase-linux"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Native Linux GTK 4 + libadwaita shell directly linked against termbase-core."
+
+[features]
+default = []
+gtk4-ui = ["dep:gtk4", "dep:libadwaita"]
+
+[dependencies]
+tb-core = { path = "../core/crates/tb-core" }
+tb-pty = { path = "../core/crates/tb-pty" }
+tb-safemode = { path = "../core/crates/tb-safemode" }
+tb-term = { path = "../core/crates/tb-term" }
+gtk4 = { version = "0.9", optional = true }
+libadwaita = { version = "0.7", optional = true }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+doc_markdown = "allow"

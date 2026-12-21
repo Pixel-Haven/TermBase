@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TermBase
+Comment=Clean-room native SSH, SFTP, Mosh, Serial & Zero-Knowledge E2EE Vault client
+Exec=termbase-linux
+Icon=app.termbase.TermBase
+Terminal=false
+Categories=Development;System;Network;
+Keywords=ssh;sftp;terminal;mosh;serial;vault;
+StartupWMClass=app.termbase.TermBase

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.termbase.TermBase</id>
+  <name>TermBase</name>
+  <summary>Connect at native speed. Own the vault.</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <url type="homepage">https://termbase.app</url>
+  <launchable type="desktop-id">app.termbase.TermBase.desktop</launchable>
+  <description>
+    <p>TermBase by PixelHaven is a clean-room, strictly native SSH, SFTP, Mosh, Telnet, Serial, and Zero-Knowledge E2EE Vault platform powered by a shared Rust core and GTK 4 / libadwaita UI.</p>
+  </description>
+</component>

@@ -428,6 +428,7 @@ dependencies = [
  "tb-cloud-api",
  "tb-core",
  "tb-keys",
+ "tb-mcp",
  "tb-records",
 ]
 

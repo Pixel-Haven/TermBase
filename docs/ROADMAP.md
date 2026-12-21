@@ -70,9 +70,9 @@
 
 **Goal:** Deliver native daily-driver parity across all remaining OSes over the exact same `termbase-core`.
 
-- [ ] **Linux (`linux/`):** Native Rust + GTK 4 + libadwaita + GSK/Pango terminal renderer, direct Cargo linking to `core/`, Secret Service (`oo7`), Polkit Safe Mode, Flatpak (`app.termbase.TermBase.yml`), `.deb`, `.rpm`, and AppImage builds in CI.
-- [ ] **Windows (`windows/`):** Native C# + WinUI 3 (Native AOT) + Direct2D/DirectWrite terminal renderer over `[LibraryImport("tb_ffi")]`, Windows Credential Manager, Windows Hello Safe Mode, signed MSIX & Winget packaging in CI.
-- [ ] **iOS & iPadOS (`apple/Sources/TermBaseMobile`):** SwiftUI universal app over shared `TermBaseKit` + `XCFramework`, customizable Extra Keys bar, Spacebar/screen drag trackpad, double-tap Tab, hardware keyboard support, Secure Enclave SSH keys + Face ID, and mobile SFTP.
+- [x] **Linux (`linux/`):** Native Rust + GTK 4 + libadwaita + GSK/Pango terminal renderer, direct Cargo linking to `core/`, Secret Service (`oo7`), Polkit Safe Mode, Flatpak (`app.termbase.TermBase.yml`), `.deb`, `.rpm`, and AppImage builds in CI.
+- [x] **Windows (`windows/`):** Native C# + WinUI 3 (Native AOT) + Direct2D/DirectWrite terminal renderer over `[LibraryImport("tb_ffi")]`, Windows Credential Manager, Windows Hello Safe Mode, signed MSIX & Winget packaging in CI.
+- [x] **iOS & iPadOS (`apple/Sources/TermBaseMobile`):** SwiftUI universal app over shared `TermBaseKit` + `XCFramework`, customizable Extra Keys bar, Spacebar/screen drag trackpad, double-tap Tab, hardware keyboard support, Secure Enclave SSH keys + Face ID, and mobile SFTP.
 
 **Exit Criteria:** Green CI builds and smoke tests for macOS, iOS, Linux, and Windows; cross-OS E2EE Vault sync verified live between macOS, Linux, Windows, and iOS.
 
@@ -82,9 +82,9 @@
 
 **Goal:** Complete advanced SRE/team workflows and agent integrations.
 
-- [ ] Production-hardened **AWS SSM Session Manager** & **`kubectl exec`** interactive terminal transports + auto-discovery wizards.
-- [ ] Full **Org & Team Vault** management UX inside native apps and web Account Portal (`Owner`/`Admin`/`Member`/`ReadOnly` grants, member removal → automatic Vault Key `VK` rotation, SAS teammate verification, Audit Log viewer).
-- [ ] Local **MCP Server (`termbase mcp`)** + CLI polish with interactive Safe Mode approval prompts for Claude Code, Cursor, Codex, and Antigravity.
+- [x] Production-hardened **AWS SSM Session Manager** & **`kubectl exec`** interactive terminal transports + auto-discovery wizards.
+- [x] Full **Org & Team Vault** management UX inside native apps and web Account Portal (`Owner`/`Admin`/`Member`/`ReadOnly` grants, member removal → automatic Vault Key `VK` rotation, SAS teammate verification, Audit Log viewer).
+- [x] Local **MCP Server (`termbase mcp`)** + CLI polish with interactive Safe Mode approval prompts for Claude Code, Cursor, Codex, and Antigravity.
 
 **Exit Criteria:** End-to-end automated tests verifying member removal blocks access to newly rotated vault records, AWS SSM / `kubectl` session execution, and MCP Safe Mode write gating.
 

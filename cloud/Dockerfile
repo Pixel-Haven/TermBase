@@ -1,21 +1,25 @@
 # syntax=docker/dockerfile:1.7
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+FROM golang:1.26-alpine AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-ARG TARGETOS=linux
-ARG TARGETARCH=arm64
+ARG TARGETOS
+ARG TARGETARCH
 ARG VERSION=1.0.0
 
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-$(go env GOARCH)} \
     go build -trimpath \
     -ldflags="-s -w -X github.com/Pixel-Haven/TermBase/cloud/internal/config.DefaultVersion=${VERSION}" \
     -o /out/termbase-cloud ./cmd/termbase-cloud
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates tzdata wget \
+    && addgroup -S termbase \
+    && adduser -S -G termbase termbase
 
 LABEL org.opencontainers.image.title="termbase-cloud" \
       org.opencontainers.image.description="TermBase dual-mode Zero-Knowledge E2EE Sync & Vault API (PROFILE=saas|selfhosted)" \
@@ -23,6 +27,7 @@ LABEL org.opencontainers.image.title="termbase-cloud" \
       org.opencontainers.image.source="https://github.com/Pixel-Haven/TermBase"
 
 COPY --from=builder /out/termbase-cloud /termbase-cloud
+USER termbase
 
 ENV PROFILE=selfhosted \
     LISTEN_ADDR=:8080 \

@@ -21,11 +21,11 @@ export default {
       return Response.redirect(`${GITHUB_RELEASES_BASE}/${encodeURIComponent(artifact)}`, 302);
     }
 
-    // Subdomain entry rewrites
+    // Subdomain entry rewrites (pretty URLs matching Cloudflare Pages)
     if (host === 'docs.termbase.app' && url.pathname === '/') {
-      url.pathname = '/docs.html';
+      url.pathname = '/docs';
     } else if (host === 'account.termbase.app' && url.pathname === '/') {
-      url.pathname = '/portal.html';
+      url.pathname = '/portal';
     }
 
     const assetResponse = await env.ASSETS.fetch(new Request(url.toString(), request));

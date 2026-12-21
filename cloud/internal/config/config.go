@@ -33,28 +33,45 @@ const (
 	ClientIPModeHeader ClientIPMode = "header"
 )
 
+// DefaultSaasUpdateManifestURL is the canonical signed release manifest for TermBase Cloud.
+const DefaultSaasUpdateManifestURL = "https://termbase.app/downloads/manifest.json"
+
+// DefaultSwipeMVRPerUSD is the canonical MVR-per-USD conversion rate when unset.
+const DefaultSwipeMVRPerUSD = 15.42
+
 // Config holds validated runtime configuration for termbase-cloud.
 type Config struct {
-	Profile            Profile
-	ListenAddr         string
-	PublicOrigin       string
-	DatabaseURL        string
-	ClientIPMode       ClientIPMode
-	ClientIPHeader     string
-	TrustedProxyCIDRs  []netip.Prefix
-	SigningSeedB64     string
-	OIDCIssuer         string
-	OIDCClientID       string
-	UpdateManifestFile string
-	UpdateManifestURL  string
-	SwipeAPIURL        string
-	SwipeAPIKey        string
-	SwipeWebhookSecret string
-	CFAIAccountID      string
-	CFAIApiToken       string
-	CFAIModel          string
-	CFAIDailyLimit     int
-	Version            string
+	Profile                 Profile
+	ListenAddr              string
+	PublicOrigin            string
+	PublicAccountOrigin     string
+	AllowedRedirectOrigins  []string
+	DatabaseURL             string
+	ClientIPMode            ClientIPMode
+	ClientIPHeader          string
+	TrustedProxyCIDRs       []netip.Prefix
+	SigningSeedB64          string
+	OIDCIssuer              string
+	OIDCClientID            string
+	GoogleOAuthClientID     string
+	GoogleOAuthClientSecret string
+	GoogleOAuthAuthURL      string
+	GoogleOAuthTokenURL     string
+	GoogleOAuthJWKSURL      string
+	UpdateManifestFile      string
+	UpdateManifestURL       string
+	SwipeAPIURL             string
+	SwipeTokenURL           string
+	SwipeClientID           string
+	SwipeClientSecret       string
+	SwipeWebhookSecret      string
+	SwipeMVRPerUSD          float64
+	SwipeAmountMinorUnits   bool
+	CFAIAccountID           string
+	CFAIApiToken            string
+	CFAIModel               string
+	CFAIDailyLimit          int
+	Version                 string
 }
 
 // DefaultVersion is overridden at release build time via -ldflags.
@@ -122,27 +139,82 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		dailyLimit = n
 	}
 
+	mvrPerUSD := DefaultSwipeMVRPerUSD
+	if rawRate := get("SWIPE_MVR_PER_USD", ""); rawRate != "" {
+		r, err := strconv.ParseFloat(rawRate, 64)
+		if err != nil || r <= 0 {
+			return Config{}, fmt.Errorf("invalid SWIPE_MVR_PER_USD %q: must be positive number", rawRate)
+		}
+		mvrPerUSD = r
+	}
+
+	minorUnits := strings.EqualFold(get("SWIPE_AMOUNT_MINOR_UNITS", "false"), "true") ||
+		get("SWIPE_AMOUNT_MINOR_UNITS", "0") == "1"
+
+	defaultPublicOrigin := "https://api.termbase.app"
+	defaultAccountOrigin := "https://account.termbase.app"
+	defaultManifestURL := DefaultSaasUpdateManifestURL
+	if profile == ProfileSelfhosted {
+		defaultManifestURL = ""
+		defaultAccountOrigin = get("PUBLIC_ORIGIN", defaultPublicOrigin)
+	}
+
+	publicOrigin := strings.TrimRight(get("PUBLIC_ORIGIN", defaultPublicOrigin), "/")
+	publicAccountOrigin := strings.TrimRight(get("PUBLIC_ACCOUNT_ORIGIN", defaultAccountOrigin), "/")
+	manifestFile := get("UPDATE_MANIFEST_FILE", "")
+	manifestURL := get("UPDATE_MANIFEST_URL", "")
+	if profile == ProfileSaas && manifestFile == "" && manifestURL == "" {
+		manifestURL = defaultManifestURL
+	}
+
+	var extraOrigins []string
+	if rawOrigins := get("ALLOWED_REDIRECT_ORIGINS", ""); rawOrigins != "" {
+		for part := range strings.SplitSeq(rawOrigins, ",") {
+			trimmed := strings.TrimRight(strings.TrimSpace(part), "/")
+			if trimmed != "" {
+				extraOrigins = append(extraOrigins, trimmed)
+			}
+		}
+	}
+
+	swipeAPIURL := strings.TrimRight(get("SWIPE_API_URL", "https://api.swipe.mv"), "/")
+	swipeTokenURL := get("SWIPE_TOKEN_URL", "")
+	if swipeTokenURL == "" {
+		swipeTokenURL = swipeAPIURL + "/oauth2/token"
+	}
+
 	cfg := Config{
-		Profile:            profile,
-		ListenAddr:         get("LISTEN_ADDR", ":8080"),
-		PublicOrigin:       strings.TrimRight(get("PUBLIC_ORIGIN", "https://api.termbase.app"), "/"),
-		DatabaseURL:        get("DATABASE_URL", ""),
-		ClientIPMode:       ipMode,
-		ClientIPHeader:     get("CLIENT_IP_HEADER", ""),
-		TrustedProxyCIDRs:  trusted,
-		SigningSeedB64:     get("SIGNING_ED25519_SEED_B64", ""),
-		OIDCIssuer:         strings.TrimRight(get("OIDC_ISSUER", ""), "/"),
-		OIDCClientID:       get("OIDC_CLIENT_ID", ""),
-		UpdateManifestFile: get("UPDATE_MANIFEST_FILE", ""),
-		UpdateManifestURL:  get("UPDATE_MANIFEST_URL", ""),
-		SwipeAPIURL:        strings.TrimRight(get("SWIPE_API_URL", "https://api.swipe.mv"), "/"),
-		SwipeAPIKey:        get("SWIPE_API_KEY", ""),
-		SwipeWebhookSecret: get("SWIPE_WEBHOOK_SECRET", ""),
-		CFAIAccountID:      get("CF_AI_ACCOUNT_ID", ""),
-		CFAIApiToken:       get("CF_AI_API_TOKEN", ""),
-		CFAIModel:          get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
-		CFAIDailyLimit:     dailyLimit,
-		Version:            DefaultVersion,
+		Profile:                 profile,
+		ListenAddr:              get("LISTEN_ADDR", ":8080"),
+		PublicOrigin:            publicOrigin,
+		PublicAccountOrigin:     publicAccountOrigin,
+		AllowedRedirectOrigins:  extraOrigins,
+		DatabaseURL:             get("DATABASE_URL", ""),
+		ClientIPMode:            ipMode,
+		ClientIPHeader:          get("CLIENT_IP_HEADER", ""),
+		TrustedProxyCIDRs:       trusted,
+		SigningSeedB64:          get("SIGNING_ED25519_SEED_B64", ""),
+		OIDCIssuer:              strings.TrimRight(get("OIDC_ISSUER", ""), "/"),
+		OIDCClientID:            get("OIDC_CLIENT_ID", ""),
+		GoogleOAuthClientID:     get("GOOGLE_OAUTH_CLIENT_ID", ""),
+		GoogleOAuthClientSecret: get("GOOGLE_OAUTH_CLIENT_SECRET", ""),
+		GoogleOAuthAuthURL:      get("GOOGLE_OAUTH_AUTH_URL", ""),
+		GoogleOAuthTokenURL:     get("GOOGLE_OAUTH_TOKEN_URL", ""),
+		GoogleOAuthJWKSURL:      get("GOOGLE_OAUTH_JWKS_URL", ""),
+		UpdateManifestFile:      manifestFile,
+		UpdateManifestURL:       manifestURL,
+		SwipeAPIURL:             swipeAPIURL,
+		SwipeTokenURL:           swipeTokenURL,
+		SwipeClientID:           get("SWIPE_CLIENT_ID", ""),
+		SwipeClientSecret:       get("SWIPE_CLIENT_SECRET", ""),
+		SwipeWebhookSecret:      get("SWIPE_WEBHOOK_SECRET", ""),
+		SwipeMVRPerUSD:          mvrPerUSD,
+		SwipeAmountMinorUnits:   minorUnits,
+		CFAIAccountID:           get("CF_AI_ACCOUNT_ID", ""),
+		CFAIApiToken:            get("CF_AI_API_TOKEN", ""),
+		CFAIModel:               get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
+		CFAIDailyLimit:          dailyLimit,
+		Version:                 DefaultVersion,
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -163,6 +235,12 @@ func (c Config) Validate() error {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("PUBLIC_ORIGIN %q must be a valid absolute URL", c.PublicOrigin)
 	}
+	if c.PublicAccountOrigin != "" {
+		au, err := url.Parse(c.PublicAccountOrigin)
+		if err != nil || au.Scheme == "" || au.Host == "" {
+			return fmt.Errorf("PUBLIC_ACCOUNT_ORIGIN %q must be a valid absolute URL", c.PublicAccountOrigin)
+		}
+	}
 	if (c.ClientIPMode == ClientIPModeXFF || c.ClientIPMode == ClientIPModeHeader) && len(c.TrustedProxyCIDRs) == 0 {
 		return fmt.Errorf("CLIENT_IP_MODE=%q requires non-empty TRUSTED_PROXY_CIDRS", c.ClientIPMode)
 	}
@@ -170,6 +248,59 @@ func (c Config) Validate() error {
 		return errors.New("CLIENT_IP_MODE=header requires CLIENT_IP_HEADER")
 	}
 	return nil
+}
+
+// RedirectAllowlist returns the exact HTTPS origins allowed as OAuth2 redirect_uri targets
+// and browser CORS origins.
+func (c Config) RedirectAllowlist() []string {
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(raw string) {
+		trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if trimmed == "" {
+			return
+		}
+		u, err := url.Parse(trimmed)
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			return
+		}
+		norm := strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+		if _, ok := seen[norm]; ok {
+			return
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	add(c.PublicAccountOrigin)
+	add(c.PublicOrigin)
+	if c.Profile == ProfileSaas {
+		add("https://termbase.app")
+		add("https://www.termbase.app")
+		add("https://account.termbase.app")
+	}
+	for _, o := range c.AllowedRedirectOrigins {
+		add(o)
+	}
+	return out
+}
+
+// AccountOrigin returns the primary web portal origin for links and defaults.
+func (c Config) AccountOrigin() string {
+	if strings.TrimSpace(c.PublicAccountOrigin) != "" {
+		return strings.TrimRight(c.PublicAccountOrigin, "/")
+	}
+	if c.Profile == ProfileSaas {
+		return "https://account.termbase.app"
+	}
+	return strings.TrimRight(c.PublicOrigin, "/")
+}
+
+// MarketingOrigin returns the canonical website origin for privacy/terms/logo links.
+func (c Config) MarketingOrigin() string {
+	if c.Profile == ProfileSaas {
+		return "https://termbase.app"
+	}
+	return c.AccountOrigin()
 }
 
 // BillingEnabled reports whether Swipe subscription billing routes are mounted.
@@ -182,6 +313,19 @@ func (c Config) BillingEnabled() bool {
 // Strictly false in PROFILE=selfhosted.
 func (c Config) DonationsEnabled() bool {
 	return c.Profile == ProfileSaas
+}
+
+// GoogleOAuthEnabled reports whether Google Sign-In (OIDC + PKCE) is configured.
+// Strictly false when GOOGLE_OAUTH_CLIENT_ID or GOOGLE_OAUTH_CLIENT_SECRET is unset.
+func (c Config) GoogleOAuthEnabled() bool {
+	return strings.TrimSpace(c.GoogleOAuthClientID) != "" &&
+		strings.TrimSpace(c.GoogleOAuthClientSecret) != ""
+}
+
+// SwipeConfigured reports whether live Swipe Merchants API OAuth2 credentials are set.
+func (c Config) SwipeConfigured() bool {
+	return strings.TrimSpace(c.SwipeClientID) != "" &&
+		strings.TrimSpace(c.SwipeClientSecret) != ""
 }
 
 // AIFreeRelayEnabled reports whether the Cloudflare Workers AI free relay is active.

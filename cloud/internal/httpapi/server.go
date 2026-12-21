@@ -21,6 +21,7 @@ import (
 	"github.com/Pixel-Haven/TermBase/cloud/internal/config"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/devices"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/entitlements"
+	"github.com/Pixel-Haven/TermBase/cloud/internal/googleauth"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/identity"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/oauth"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/orgs"
@@ -35,18 +36,19 @@ type ReadinessCheck func(ctx context.Context) error
 
 // Dependencies holds live stores and crypto signers backing the /v2 API.
 type Dependencies struct {
-	Config   config.Config
-	Pool     *pgxpool.Pool
-	Ready    ReadinessCheck
-	Signer   *entitlements.Signer
-	Accounts *identity.Store
-	OAuth    *oauth.Service
-	Devices  *devices.Store
-	Orgs     *orgs.Store
-	Sync     *tbsync.Engine
-	Audit    *audit.Store
-	Updates  *updates.Service
-	AI       *ai.Relay
+	Config     config.Config
+	Pool       *pgxpool.Pool
+	Ready      ReadinessCheck
+	Signer     *entitlements.Signer
+	Accounts   *identity.Store
+	OAuth      *oauth.Service
+	GoogleAuth *googleauth.Client
+	Devices    *devices.Store
+	Orgs       *orgs.Store
+	Sync       *tbsync.Engine
+	Audit      *audit.Store
+	Updates    *updates.Service
+	AI         *ai.Relay
 }
 
 // NewDependencies constructs all M1 service modules backed by PostgreSQL 18 pool.
@@ -61,18 +63,19 @@ func NewDependencies(cfg config.Config, pool *pgxpool.Pool) (*Dependencies, erro
 	}
 	accounts := identity.NewStore(pool)
 	return &Dependencies{
-		Config:   cfg,
-		Pool:     pool,
-		Ready:    ready,
-		Signer:   signer,
-		Accounts: accounts,
-		OAuth:    oauth.NewService(pool, signer, accounts),
-		Devices:  devices.NewStore(pool),
-		Orgs:     orgs.NewStore(pool),
-		Sync:     tbsync.NewEngine(pool),
-		Audit:    audit.NewStore(pool),
-		Updates:  updates.NewService(cfg, signer),
-		AI:       ai.NewRelay(cfg, nil),
+		Config:     cfg,
+		Pool:       pool,
+		Ready:      ready,
+		Signer:     signer,
+		Accounts:   accounts,
+		OAuth:      oauth.NewService(pool, signer, accounts, cfg.RedirectAllowlist()...),
+		GoogleAuth: googleauth.New(cfg),
+		Devices:    devices.NewStore(pool),
+		Orgs:       orgs.NewStore(pool),
+		Sync:       tbsync.NewEngine(pool),
+		Audit:      audit.NewStore(pool),
+		Updates:    updates.NewService(cfg, signer),
+		AI:         ai.NewRelay(cfg, nil),
 	}, nil
 }
 
@@ -142,43 +145,21 @@ func NewServerHandler(d *Dependencies) http.Handler {
 		})
 	})
 
-	// --- OAuth2 PKCE (S256) ---
+	// --- Auth Providers & OAuth2 PKCE (S256) + Google Sign-In ---
+	mux.HandleFunc("GET /v2/auth/providers", func(w http.ResponseWriter, r *http.Request) {
+		handleGetAuthProviders(d, w, r)
+	})
 	mux.HandleFunc("GET /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
-		if d.Pool == nil {
-			problem.ServiceUnavailable(w, r, "database_unavailable", "database not configured")
-			return
-		}
-		q := r.URL.Query()
-		if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" {
-			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_request", Detail: "response_type=code and code_challenge_method=S256 are required", Instance: r.URL.Path})
-			return
-		}
-		clientID := q.Get("client_id")
-		redirectURI := q.Get("redirect_uri")
-		scope := q.Get("scope")
-		state := q.Get("state")
-		challenge := q.Get("code_challenge")
-		loginHint := q.Get("login_hint")
-		if len(state) < 16 || loginHint == "" {
-			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_request", Detail: "state (>=16 chars) and login_hint are required", Instance: r.URL.Path})
-			return
-		}
-		acc, err := d.Accounts.EnsureAccount(r.Context(), loginHint, "")
-		if err != nil {
-			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_account", Detail: err.Error(), Instance: r.URL.Path})
-			return
-		}
-		code, err := d.OAuth.IssueAuthorizationCode(r.Context(), acc.ID, clientID, redirectURI, scope, challenge)
-		if err != nil {
-			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_request", Detail: err.Error(), Instance: r.URL.Path})
-			return
-		}
-		sep := "?"
-		if strings.Contains(redirectURI, "?") {
-			sep = "&"
-		}
-		loc := redirectURI + sep + "code=" + code + "&state=" + state + "&iss=" + cfg.PublicOrigin
-		http.Redirect(w, r, loc, http.StatusFound)
+		handleOAuthAuthorizeGet(d, w, r)
+	})
+	mux.HandleFunc("POST /oauth/authorize", func(w http.ResponseWriter, r *http.Request) {
+		handleOAuthAuthorizeSubmit(d, w, r)
+	})
+	mux.HandleFunc("GET /oauth/google/start", func(w http.ResponseWriter, r *http.Request) {
+		handleGoogleOAuthStart(d, w, r)
+	})
+	mux.HandleFunc("GET /oauth/google/callback", func(w http.ResponseWriter, r *http.Request) {
+		handleGoogleOAuthCallback(d, w, r)
 	})
 
 	mux.HandleFunc("POST /oauth/token", func(w http.ResponseWriter, r *http.Request) {
@@ -229,15 +210,17 @@ func NewServerHandler(d *Dependencies) http.Handler {
 	})
 
 	// --- Ed25519-Signed OTA Updates ---
-	mux.HandleFunc("GET /v2/updates/check", func(w http.ResponseWriter, r *http.Request) {
+	handleUpdateCheck := func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		res, err := d.Updates.Check(q.Get("platform"), q.Get("arch"), q.Get("current_version"))
+		res, err := d.Updates.Check(r.Context(), q.Get("platform"), q.Get("arch"), q.Get("current_version"))
 		if err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: err.Error(), Instance: r.URL.Path})
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
-	})
+	}
+	mux.HandleFunc("GET /v2/updates/check", handleUpdateCheck)
+	mux.HandleFunc("GET /v2/updates/latest", handleUpdateCheck)
 
 	// Helper: authenticate Bearer JWT
 	authenticate := func(r *http.Request) (entitlements.AccessClaims, string, error) {
@@ -307,6 +290,7 @@ func NewServerHandler(d *Dependencies) http.Handler {
 				"profile":               cfg.Profile,
 				"billing_enabled":       cfg.BillingEnabled(),
 				"donations_enabled":     cfg.DonationsEnabled(),
+				"google_oauth_enabled":  cfg.GoogleOAuthEnabled(),
 				"ai_free_relay_enabled": cfg.AIFreeRelayEnabled(),
 				"oidc_sso_enabled":      cfg.OIDCSSOEnabled(),
 				"ota_updates_enabled":   cfg.OTAUpdatesEnabled(),
@@ -493,7 +477,7 @@ func NewServerHandler(d *Dependencies) http.Handler {
 			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
 			return
 		}
-		org, err := d.Orgs.Get(r.Context(), claims.Sub, r.PathValue("org_id"))
+		org, err := d.Orgs.GetDetail(r.Context(), claims.Sub, r.PathValue("org_id"))
 		if err != nil {
 			writeOrgError(w, r, err)
 			return
@@ -694,15 +678,16 @@ func NewServerHandler(d *Dependencies) http.Handler {
 			return
 		}
 		var req struct {
-			Name string `json:"name"`
-			Slug string `json:"slug"`
+			Name         string  `json:"name"`
+			Slug         string  `json:"slug"`
+			ParentTeamID *string `json:"parent_team_id"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_json", Detail: "invalid team JSON", Instance: r.URL.Path})
 			return
 		}
 		orgID := r.PathValue("org_id")
-		team, err := d.Orgs.CreateTeam(r.Context(), claims.Sub, orgID, req.Name, req.Slug)
+		team, err := d.Orgs.CreateTeam(r.Context(), claims.Sub, orgID, req.Name, req.Slug, req.ParentTeamID)
 		if err != nil {
 			writeOrgError(w, r, err)
 			return
@@ -714,10 +699,24 @@ func NewServerHandler(d *Dependencies) http.Handler {
 			Action:         "team.created",
 			TargetType:     "team",
 			TargetID:       &team.ID,
-			Metadata:       map[string]any{"sync_scope": team.SyncScope},
+			Metadata:       map[string]any{"sync_scope": team.SyncScope, "parent_team_id": team.ParentTeamID},
 			IPAddr:         &ip,
 		})
 		writeJSON(w, http.StatusCreated, team)
+	})
+
+	mux.HandleFunc("GET /v2/orgs/{org_id}/teams/{team_id}/members", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		members, err := d.Orgs.ListTeamMembers(r.Context(), claims.Sub, r.PathValue("org_id"), r.PathValue("team_id"))
+		if err != nil {
+			writeOrgError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"members": members})
 	})
 
 	mux.HandleFunc("POST /v2/orgs/{org_id}/teams/{team_id}/members", func(w http.ResponseWriter, r *http.Request) {
@@ -781,6 +780,81 @@ func NewServerHandler(d *Dependencies) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusCreated, inv)
+	})
+
+	mux.HandleFunc("GET /v2/orgs/{org_id}/invitations", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		list, err := d.Orgs.ListInvitations(r.Context(), claims.Sub, r.PathValue("org_id"))
+		if err != nil {
+			writeOrgError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"invitations": list})
+	})
+
+	mux.HandleFunc("DELETE /v2/orgs/{org_id}/invitations/{invitation_id}", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		if err := d.Orgs.RevokeInvitation(r.Context(), claims.Sub, r.PathValue("org_id"), r.PathValue("invitation_id")); err != nil {
+			writeOrgError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("GET /v2/invitations", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		list, err := d.Orgs.ListIncomingInvitations(r.Context(), claims.Sub)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "internal_error", Detail: "failed to list incoming invitations", Instance: r.URL.Path})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"invitations": list})
+	})
+
+	mux.HandleFunc("POST /v2/invitations/{kind}/{invitation_id}/accept", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		kind := r.PathValue("kind")
+		orgID, teamID, role, scopes, err := d.Orgs.AcceptIncomingInvitation(r.Context(), claims.Sub, kind, r.PathValue("invitation_id"))
+		if err != nil {
+			writeOrgError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"kind":            kind,
+			"organization_id": orgID,
+			"team_id":         teamID,
+			"role":            role,
+			"sync_scopes":     scopes,
+		})
+	})
+
+	mux.HandleFunc("POST /v2/invitations/{kind}/{invitation_id}/decline", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		if err := d.Orgs.DeclineIncomingInvitation(r.Context(), claims.Sub, r.PathValue("kind"), r.PathValue("invitation_id")); err != nil {
+			writeOrgError(w, r, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	mux.HandleFunc("POST /v2/invitations/{invitation_id}/accept", func(w http.ResponseWriter, r *http.Request) {
@@ -1063,7 +1137,25 @@ func NewServerHandler(d *Dependencies) http.Handler {
 		})
 	}
 
+	allowedCORS := make(map[string]struct{})
+	for _, o := range cfg.RedirectAllowlist() {
+		allowedCORS[o] = struct{}{}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := strings.TrimRight(strings.ToLower(r.Header.Get("Origin")), "/"); origin != "" {
+			if _, ok := allowedCORS[origin]; ok || strings.HasPrefix(origin, "http://127.0.0.1:") || strings.HasPrefix(origin, "http://localhost:") {
+				w.Header().Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, DPoP, Idempotency-Key, If-None-Match")
+				w.Header().Set("Access-Control-Expose-Headers", "ETag")
+				w.Header().Set("Access-Control-Max-Age", "600")
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+		}
 		_, pattern := mux.Handler(r)
 		if pattern == "" {
 			problem.NotFound(w, r, "route not found")

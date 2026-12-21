@@ -1,5 +1,5 @@
 // Package orgs manages Organizations, nested Team Vaults, 4-tier RBAC membership,
-// invitations, and automatic Vault Key rotation flagging on member removal or demotion.
+// invitations (org-scoped and unified incoming invitee views), and automatic Vault Key rotation flagging.
 package orgs
 
 import (
@@ -24,13 +24,9 @@ import (
 type Role string
 
 const (
-	// RoleOwner has full control including organization deletion and billing ownership.
-	RoleOwner Role = "owner"
-	// RoleAdmin can manage members, settings, and E2EE Vault Key rotation.
-	RoleAdmin Role = "admin"
-	// RoleMember can read, create, and edit vault items.
-	RoleMember Role = "member"
-	// RoleReadonly can decrypt and connect only; sync writes are rejected with HTTP 403.
+	RoleOwner    Role = "owner"
+	RoleAdmin    Role = "admin"
+	RoleMember   Role = "member"
 	RoleReadonly Role = "readonly"
 )
 
@@ -72,6 +68,14 @@ type Organization struct {
 	CreatedAt  string        `json:"created_at"`
 }
 
+// OrganizationDetail includes members, nested teams, and pending invitations for portal/desktop UI.
+type OrganizationDetail struct {
+	Organization
+	Members     []Member     `json:"members"`
+	Teams       []Team       `json:"teams"`
+	Invitations []Invitation `json:"invitations"`
+}
+
 // Member represents a member of an Organization.
 type Member struct {
 	ID             string `json:"id"`
@@ -84,15 +88,17 @@ type Member struct {
 	JoinedAt       string `json:"joined_at"`
 }
 
-// Team represents an isolated Team Vault inside an Organization.
+// Team represents an isolated (optionally nested) Team Vault inside an Organization.
 type Team struct {
-	ID             string `json:"id"`
-	OrganizationID string `json:"organization_id"`
-	Name           string `json:"name"`
-	Slug           string `json:"slug"`
-	SyncScope      string `json:"sync_scope"`
-	CallerRole     *Role  `json:"caller_role"`
-	CreatedAt      string `json:"created_at"`
+	ID             string  `json:"id"`
+	OrganizationID string  `json:"organization_id"`
+	ParentTeamID   *string `json:"parent_team_id,omitempty"`
+	Name           string  `json:"name"`
+	Slug           string  `json:"slug"`
+	SyncScope      string  `json:"sync_scope"`
+	CallerRole     *Role   `json:"caller_role"`
+	MemberCount    int     `json:"member_count"`
+	CreatedAt      string  `json:"created_at"`
 }
 
 // TeamMember represents a member of a Team Vault.
@@ -106,7 +112,7 @@ type TeamMember struct {
 	JoinedAt    string `json:"joined_at"`
 }
 
-// Invitation represents a pending org or team invitation.
+// Invitation represents a pending or processed org or team invitation.
 type Invitation struct {
 	ID             string  `json:"id"`
 	OrganizationID string  `json:"organization_id"`
@@ -116,10 +122,27 @@ type Invitation struct {
 	Token          string  `json:"token,omitempty"`
 	ExpiresAt      string  `json:"expires_at"`
 	AcceptedAt     *string `json:"accepted_at"`
+	DeclinedAt     *string `json:"declined_at,omitempty"`
+	RevokedAt      *string `json:"revoked_at,omitempty"`
 	CreatedAt      string  `json:"created_at"`
 }
 
-// Store manages Organizations, Teams, RBAC memberships, and Invitations in PostgreSQL 18.
+// IncomingInvitation represents a pending invitation addressed to the signed-in user's verified email.
+type IncomingInvitation struct {
+	ID               string  `json:"id"`
+	Kind             string  `json:"kind"` // "org" or "team"
+	OrganizationID   string  `json:"organization_id"`
+	OrganizationName string  `json:"organization_name"`
+	TeamID           *string `json:"team_id,omitempty"`
+	TeamName         *string `json:"team_name,omitempty"`
+	Role             Role    `json:"role"`
+	InviterName      *string `json:"inviter_name,omitempty"`
+	InviterEmail     *string `json:"inviter_email,omitempty"`
+	ExpiresAt        string  `json:"expires_at"`
+	CreatedAt        string  `json:"created_at"`
+}
+
+// Store manages Organizations, Nested Teams, RBAC memberships, and Invitations in PostgreSQL 18.
 type Store struct {
 	pool *pgxpool.Pool
 }
@@ -158,7 +181,7 @@ func (s *Store) ListForAccount(ctx context.Context, accountID string) ([]Organiz
 func (s *Store) Create(ctx context.Context, ownerAccountID, name, slug string, policy *vaults.Policy) (Organization, error) {
 	name = strings.TrimSpace(name)
 	slug = strings.ToLower(strings.TrimSpace(slug))
-	if name == "" || len(slug) < 3 {
+	if name == "" || len(slug) < 2 {
 		return Organization{}, errors.New("organization name and valid slug are required")
 	}
 	pol := vaults.Policy{KeySync: true, HookSync: false, SessionLogSync: false}
@@ -224,6 +247,35 @@ func (s *Store) Get(ctx context.Context, accountID, orgID string) (Organization,
 		return Organization{}, ErrNotFound
 	}
 	return org, err
+}
+
+// GetDetail returns org metadata together with members, nested teams, and pending invitations.
+func (s *Store) GetDetail(ctx context.Context, accountID, orgID string) (OrganizationDetail, error) {
+	org, err := s.Get(ctx, accountID, orgID)
+	if err != nil {
+		return OrganizationDetail{}, err
+	}
+	members, err := s.ListMembers(ctx, accountID, orgID)
+	if err != nil {
+		return OrganizationDetail{}, err
+	}
+	teams, err := s.ListTeams(ctx, accountID, orgID)
+	if err != nil {
+		return OrganizationDetail{}, err
+	}
+	invitations := make([]Invitation, 0)
+	if org.CallerRole.CanManageMembers() {
+		invitations, err = s.ListInvitations(ctx, accountID, orgID)
+		if err != nil {
+			return OrganizationDetail{}, err
+		}
+	}
+	return OrganizationDetail{
+		Organization: org,
+		Members:      members,
+		Teams:        teams,
+		Invitations:  invitations,
+	}, nil
 }
 
 // Update modifies org name or vault sync policy (owner or admin only).
@@ -326,7 +378,7 @@ func (s *Store) AddMember(ctx context.Context, callerAccountID, orgID, targetAcc
 	return scanMember(row)
 }
 
-// UpdateMemberRole updates a member's RBAC role and flags VK rotation if demoted.
+// UpdateMemberRole updates a member's RBAC role and flags VK rotation if changed.
 func (s *Store) UpdateMemberRole(ctx context.Context, callerAccountID, orgID, memberID string, role *Role, hasSeat *bool) (Member, bool, error) {
 	org, err := s.Get(ctx, callerAccountID, orgID)
 	if err != nil {
@@ -464,8 +516,8 @@ func (s *Store) RemoveMember(ctx context.Context, callerAccountID, orgID, member
 	return affected, nil
 }
 
-// CreateTeam creates a Team Vault with an isolated sync scope team:<team_id> and assigns caller as owner.
-func (s *Store) CreateTeam(ctx context.Context, callerAccountID, orgID, name, slug string) (Team, error) {
+// CreateTeam creates a Team Vault (optionally nested under parentTeamID) with an isolated sync scope team:<team_id>.
+func (s *Store) CreateTeam(ctx context.Context, callerAccountID, orgID, name, slug string, parentTeamID *string) (Team, error) {
 	org, err := s.Get(ctx, callerAccountID, orgID)
 	if err != nil {
 		return Team{}, err
@@ -485,13 +537,27 @@ func (s *Store) CreateTeam(ctx context.Context, callerAccountID, orgID, name, sl
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	if parentTeamID != nil && strings.TrimSpace(*parentTeamID) != "" {
+		pid := strings.TrimSpace(*parentTeamID)
+		var exists bool
+		err := tx.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM teams WHERE id = $1::uuid AND organization_id = $2::uuid)
+		`, pid, orgID).Scan(&exists)
+		if err != nil || !exists {
+			return Team{}, errors.New("parent team does not exist in this organization")
+		}
+		parentTeamID = &pid
+	} else {
+		parentTeamID = nil
+	}
+
 	var t Team
 	var createdAt time.Time
 	err = tx.QueryRow(ctx, `
-		INSERT INTO teams (organization_id, name, slug)
-		VALUES ($1::uuid, $2, $3)
-		RETURNING id::text, organization_id::text, name, slug, created_at
-	`, orgID, name, slug).Scan(&t.ID, &t.OrganizationID, &t.Name, &t.Slug, &createdAt)
+		INSERT INTO teams (organization_id, parent_team_id, name, slug)
+		VALUES ($1::uuid, $2::uuid, $3, $4)
+		RETURNING id::text, organization_id::text, parent_team_id::text, name, slug, created_at
+	`, orgID, parentTeamID, name, slug).Scan(&t.ID, &t.OrganizationID, &t.ParentTeamID, &t.Name, &t.Slug, &createdAt)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") {
 			return Team{}, ErrConflict
@@ -501,6 +567,7 @@ func (s *Store) CreateTeam(ctx context.Context, callerAccountID, orgID, name, sl
 	t.SyncScope = "team:" + t.ID
 	owner := RoleOwner
 	t.CallerRole = &owner
+	t.MemberCount = 1
 	t.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 
 	if _, err := tx.Exec(ctx, `
@@ -521,13 +588,14 @@ func (s *Store) CreateTeam(ctx context.Context, callerAccountID, orgID, name, sl
 	return t, nil
 }
 
-// ListTeams lists all Team Vaults inside an Organization.
+// ListTeams lists all Team Vaults (including nesting parent_team_id and member counts) inside an Organization.
 func (s *Store) ListTeams(ctx context.Context, callerAccountID, orgID string) ([]Team, error) {
 	if _, err := s.Get(ctx, callerAccountID, orgID); err != nil {
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT t.id::text, t.organization_id::text, t.name, t.slug, tm.role, t.created_at
+		SELECT t.id::text, t.organization_id::text, t.parent_team_id::text, t.name, t.slug,
+		       tm.role, (SELECT COUNT(*)::int FROM team_members c WHERE c.team_id = t.id), t.created_at
 		FROM teams t
 		LEFT JOIN team_members tm ON tm.team_id = t.id AND tm.account_id = $2::uuid
 		WHERE t.organization_id = $1::uuid
@@ -543,7 +611,7 @@ func (s *Store) ListTeams(ctx context.Context, callerAccountID, orgID string) ([
 		var t Team
 		var role *string
 		var createdAt time.Time
-		if err := rows.Scan(&t.ID, &t.OrganizationID, &t.Name, &t.Slug, &role, &createdAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.OrganizationID, &t.ParentTeamID, &t.Name, &t.Slug, &role, &t.MemberCount, &createdAt); err != nil {
 			return nil, err
 		}
 		t.SyncScope = "team:" + t.ID
@@ -553,6 +621,37 @@ func (s *Store) ListTeams(ctx context.Context, callerAccountID, orgID string) ([
 		}
 		t.CreatedAt = createdAt.UTC().Format(time.RFC3339)
 		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// ListTeamMembers returns members of a Team Vault.
+func (s *Store) ListTeamMembers(ctx context.Context, callerAccountID, orgID, teamID string) ([]TeamMember, error) {
+	if _, err := s.Get(ctx, callerAccountID, orgID); err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT tm.id::text, tm.team_id::text, tm.account_id::text, a.email, a.display_name, tm.role, tm.joined_at
+		FROM team_members tm
+		JOIN teams t ON t.id = tm.team_id
+		JOIN accounts a ON a.id = tm.account_id
+		WHERE t.organization_id = $1::uuid AND tm.team_id = $2::uuid
+		ORDER BY tm.joined_at ASC
+	`, orgID, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]TeamMember, 0)
+	for rows.Next() {
+		var tm TeamMember
+		var joinedAt time.Time
+		if err := rows.Scan(&tm.ID, &tm.TeamID, &tm.AccountID, &tm.Email, &tm.DisplayName, &tm.Role, &joinedAt); err != nil {
+			return nil, err
+		}
+		tm.JoinedAt = joinedAt.UTC().Format(time.RFC3339)
+		out = append(out, tm)
 	}
 	return out, rows.Err()
 }
@@ -627,7 +726,71 @@ func (s *Store) RemoveTeamMember(ctx context.Context, callerAccountID, orgID, te
 	return []string{"team:" + teamID}, nil
 }
 
-// CreateInvitation creates a signed token invitation for an org or team vault.
+// ListInvitations returns pending invitations issued for an organization.
+func (s *Store) ListInvitations(ctx context.Context, callerAccountID, orgID string) ([]Invitation, error) {
+	org, err := s.Get(ctx, callerAccountID, orgID)
+	if err != nil {
+		return nil, err
+	}
+	if !org.CallerRole.CanManageMembers() {
+		return nil, ErrForbidden
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, organization_id::text, team_id::text, email, role, expires_at, accepted_at, declined_at, revoked_at, created_at
+		FROM invitations
+		WHERE organization_id = $1::uuid
+		  AND accepted_at IS NULL AND declined_at IS NULL AND revoked_at IS NULL
+		  AND expires_at > now()
+		ORDER BY created_at DESC
+	`, orgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]Invitation, 0)
+	for rows.Next() {
+		var inv Invitation
+		var expiresAt, createdAt time.Time
+		var acceptedAt, declinedAt, revokedAt *time.Time
+		if err := rows.Scan(&inv.ID, &inv.OrganizationID, &inv.TeamID, &inv.Email, &inv.Role, &expiresAt, &acceptedAt, &declinedAt, &revokedAt, &createdAt); err != nil {
+			return nil, err
+		}
+		inv.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
+		inv.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+		inv.AcceptedAt = fmtTimePtr(acceptedAt)
+		inv.DeclinedAt = fmtTimePtr(declinedAt)
+		inv.RevokedAt = fmtTimePtr(revokedAt)
+		out = append(out, inv)
+	}
+	return out, rows.Err()
+}
+
+// RevokeInvitation cancels a pending organization or team invitation (owner/admin only).
+func (s *Store) RevokeInvitation(ctx context.Context, callerAccountID, orgID, invitationID string) error {
+	org, err := s.Get(ctx, callerAccountID, orgID)
+	if err != nil {
+		return err
+	}
+	if !org.CallerRole.CanManageMembers() {
+		return ErrForbidden
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE invitations
+		SET revoked_at = now()
+		WHERE id = $1::uuid AND organization_id = $2::uuid
+		  AND accepted_at IS NULL AND declined_at IS NULL AND revoked_at IS NULL
+	`, invitationID, orgID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// CreateInvitation creates a signed token invitation for an org or nested team vault.
 func (s *Store) CreateInvitation(ctx context.Context, callerAccountID, orgID string, teamID *string, email string, role Role) (Invitation, error) {
 	org, err := s.Get(ctx, callerAccountID, orgID)
 	if err != nil {
@@ -639,6 +802,14 @@ func (s *Store) CreateInvitation(ctx context.Context, callerAccountID, orgID str
 	if !IsValidRole(role) {
 		return Invitation{}, fmt.Errorf("invalid role %q", role)
 	}
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+	if normEmail == "" || !strings.Contains(normEmail, "@") {
+		return Invitation{}, errors.New("valid email is required")
+	}
+	if teamID != nil && strings.TrimSpace(*teamID) == "" {
+		teamID = nil
+	}
+
 	rawTok := make([]byte, 24)
 	if _, err := rand.Read(rawTok); err != nil {
 		return Invitation{}, err
@@ -651,10 +822,10 @@ func (s *Store) CreateInvitation(ctx context.Context, callerAccountID, orgID str
 	var inv Invitation
 	var createdAt time.Time
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO invitations (organization_id, team_id, email, role, token_hash, expires_at)
-		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6)
+		INSERT INTO invitations (organization_id, team_id, email, role, token_hash, invited_by, expires_at)
+		VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6::uuid, $7)
 		RETURNING id::text, organization_id::text, team_id::text, email, role, created_at
-	`, orgID, teamID, strings.ToLower(strings.TrimSpace(email)), string(role), tokHash, expiresAt).Scan(
+	`, orgID, teamID, normEmail, string(role), tokHash, callerAccountID, expiresAt).Scan(
 		&inv.ID, &inv.OrganizationID, &inv.TeamID, &inv.Email, &inv.Role, &createdAt,
 	)
 	if err != nil {
@@ -666,7 +837,131 @@ func (s *Store) CreateInvitation(ctx context.Context, callerAccountID, orgID str
 	return inv, nil
 }
 
-// AcceptInvitation validates the invitation token and adds the caller to the org (and optional team).
+// ListIncomingInvitations returns all pending org and team invitations addressed to the caller's verified email.
+func (s *Store) ListIncomingInvitations(ctx context.Context, accountID string) ([]IncomingInvitation, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT i.id::text,
+		       CASE WHEN i.team_id IS NULL THEN 'org' ELSE 'team' END AS kind,
+		       i.organization_id::text,
+		       o.name,
+		       i.team_id::text,
+		       t.name,
+		       i.role,
+		       inv.display_name,
+		       inv.email,
+		       i.expires_at,
+		       i.created_at
+		FROM invitations i
+		JOIN accounts a ON lower(a.email) = lower(i.email)
+		JOIN organizations o ON o.id = i.organization_id
+		LEFT JOIN teams t ON t.id = i.team_id
+		LEFT JOIN accounts inv ON inv.id = i.invited_by
+		WHERE a.id = $1::uuid
+		  AND a.email_verified_at IS NOT NULL
+		  AND i.accepted_at IS NULL
+		  AND i.declined_at IS NULL
+		  AND i.revoked_at IS NULL
+		  AND i.expires_at > now()
+		ORDER BY i.created_at DESC
+	`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]IncomingInvitation, 0)
+	for rows.Next() {
+		var item IncomingInvitation
+		var expiresAt, createdAt time.Time
+		if err := rows.Scan(
+			&item.ID, &item.Kind, &item.OrganizationID, &item.OrganizationName,
+			&item.TeamID, &item.TeamName, &item.Role, &item.InviterName, &item.InviterEmail,
+			&expiresAt, &createdAt,
+		); err != nil {
+			return nil, err
+		}
+		item.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
+		item.CreatedAt = createdAt.UTC().Format(time.RFC3339)
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// AcceptIncomingInvitation lets the verified invitee accept an org or team invitation directly without a raw token.
+func (s *Store) AcceptIncomingInvitation(ctx context.Context, accountID, kind, invitationID string) (string, *string, Role, []string, error) {
+	if kind != "org" && kind != "team" {
+		return "", nil, "", nil, errors.New("invitation kind must be 'org' or 'team'")
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", nil, "", nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var orgID, roleStr string
+	var teamID *string
+	var expiresAt time.Time
+	var acceptedAt, declinedAt, revokedAt *time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT i.organization_id::text, i.team_id::text, i.role, i.expires_at, i.accepted_at, i.declined_at, i.revoked_at
+		FROM invitations i
+		JOIN accounts a ON lower(a.email) = lower(i.email)
+		WHERE i.id = $1::uuid
+		  AND a.id = $2::uuid
+		  AND a.email_verified_at IS NOT NULL
+		  AND (( $3 = 'org' AND i.team_id IS NULL ) OR ( $3 = 'team' AND i.team_id IS NOT NULL ))
+		FOR UPDATE OF i
+	`, invitationID, accountID, kind).Scan(&orgID, &teamID, &roleStr, &expiresAt, &acceptedAt, &declinedAt, &revokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, "", nil, ErrNotFound
+	}
+	if err != nil {
+		return "", nil, "", nil, err
+	}
+	if acceptedAt != nil || declinedAt != nil || revokedAt != nil || time.Now().UTC().After(expiresAt) {
+		return "", nil, "", nil, ErrConflict
+	}
+
+	scopes, err := acceptInvitationMembershipsTx(ctx, tx, invitationID, accountID, orgID, teamID, roleStr)
+	if err != nil {
+		return "", nil, "", nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", nil, "", nil, err
+	}
+	return orgID, teamID, Role(roleStr), scopes, nil
+}
+
+// DeclineIncomingInvitation marks a pending org or team invitation declined by its verified recipient.
+func (s *Store) DeclineIncomingInvitation(ctx context.Context, accountID, kind, invitationID string) error {
+	if kind != "org" && kind != "team" {
+		return errors.New("invitation kind must be 'org' or 'team'")
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE invitations i
+		SET declined_at = now()
+		FROM accounts a
+		WHERE i.id = $1::uuid
+		  AND a.id = $2::uuid
+		  AND a.email_verified_at IS NOT NULL
+		  AND lower(a.email) = lower(i.email)
+		  AND (( $3 = 'org' AND i.team_id IS NULL ) OR ( $3 = 'team' AND i.team_id IS NOT NULL ))
+		  AND i.accepted_at IS NULL
+		  AND i.declined_at IS NULL
+		  AND i.revoked_at IS NULL
+		  AND i.expires_at > now()
+	`, invitationID, accountID, kind)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AcceptInvitation validates the raw invitation token and adds the caller to the org (and optional team).
 func (s *Store) AcceptInvitation(ctx context.Context, accountID, invitationID, rawToken string) (string, *string, Role, []string, error) {
 	sum := sha256.Sum256([]byte(rawToken))
 	tokHash := hex.EncodeToString(sum[:])
@@ -680,29 +975,40 @@ func (s *Store) AcceptInvitation(ctx context.Context, accountID, invitationID, r
 	var orgID, roleStr string
 	var teamID *string
 	var expiresAt time.Time
-	var acceptedAt *time.Time
+	var acceptedAt, declinedAt, revokedAt *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT organization_id::text, team_id::text, role, expires_at, accepted_at
+		SELECT organization_id::text, team_id::text, role, expires_at, accepted_at, declined_at, revoked_at
 		FROM invitations
 		WHERE id = $1::uuid AND token_hash = $2
 		FOR UPDATE
-	`, invitationID, tokHash).Scan(&orgID, &teamID, &roleStr, &expiresAt, &acceptedAt)
+	`, invitationID, tokHash).Scan(&orgID, &teamID, &roleStr, &expiresAt, &acceptedAt, &declinedAt, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, "", nil, ErrNotFound
 	}
 	if err != nil {
 		return "", nil, "", nil, err
 	}
-	if acceptedAt != nil || time.Now().UTC().After(expiresAt) {
+	if acceptedAt != nil || declinedAt != nil || revokedAt != nil || time.Now().UTC().After(expiresAt) {
 		return "", nil, "", nil, ErrConflict
 	}
 
+	scopes, err := acceptInvitationMembershipsTx(ctx, tx, invitationID, accountID, orgID, teamID, roleStr)
+	if err != nil {
+		return "", nil, "", nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", nil, "", nil, err
+	}
+	return orgID, teamID, Role(roleStr), scopes, nil
+}
+
+func acceptInvitationMembershipsTx(ctx context.Context, tx pgx.Tx, invitationID, accountID, orgID string, teamID *string, roleStr string) ([]string, error) {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO org_members (organization_id, account_id, role, has_seat)
 		VALUES ($1::uuid, $2::uuid, $3, TRUE)
 		ON CONFLICT (organization_id, account_id) DO NOTHING
 	`, orgID, accountID, roleStr); err != nil {
-		return "", nil, "", nil, err
+		return nil, err
 	}
 	scopes := []string{"org:" + orgID}
 	if teamID != nil {
@@ -711,17 +1017,14 @@ func (s *Store) AcceptInvitation(ctx context.Context, accountID, invitationID, r
 			VALUES ($1::uuid, $2::uuid, $3)
 			ON CONFLICT (team_id, account_id) DO NOTHING
 		`, *teamID, accountID, roleStr); err != nil {
-			return "", nil, "", nil, err
+			return nil, err
 		}
 		scopes = append(scopes, "team:"+*teamID)
 	}
 	if _, err := tx.Exec(ctx, `UPDATE invitations SET accepted_at = now() WHERE id = $1::uuid`, invitationID); err != nil {
-		return "", nil, "", nil, err
+		return nil, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", nil, "", nil, err
-	}
-	return orgID, teamID, Role(roleStr), scopes, nil
+	return scopes, nil
 }
 
 func scanOrg(row pgx.Row) (Organization, error) {
@@ -744,4 +1047,12 @@ func scanMember(row pgx.Row) (Member, error) {
 	}
 	m.JoinedAt = joinedAt.UTC().Format(time.RFC3339)
 	return m, nil
+}
+
+func fmtTimePtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
 }

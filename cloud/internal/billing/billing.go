@@ -1,17 +1,14 @@
-// Package billing implements Swipe Merchants API (USD/MVR) subscriptions and account-free
-// one-time Donations. Strictly unmounted (404) when PROFILE=selfhosted.
+// Package billing implements real Swipe Merchants API (USD/MVR) OAuth2 subscriptions
+// and account-free one-time Donations. Strictly unmounted (404) when PROFILE=selfhosted.
 package billing
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -32,7 +29,7 @@ type Plan struct {
 	Prices       map[string]int `json:"prices"`
 }
 
-// Catalog returns the canonical TermBase Cloud USD and MVR plan catalog.
+// Catalog returns the canonical TermBase Cloud USD and MVR plan catalog (prices in minor units).
 func Catalog() []Plan {
 	return []Plan{
 		{PlanCode: "pro_monthly", Name: "TermBase Pro (Monthly)", BillingCycle: "monthly", PerSeat: false, Prices: map[string]int{"USD": 500, "MVR": 7700}},
@@ -42,40 +39,44 @@ func Catalog() []Plan {
 	}
 }
 
-// VerifySwipeSignature performs constant-time HMAC-SHA256 verification of X-Swipe-Signature.
-func VerifySwipeSignature(secret string, payload []byte, sigHeader string) bool {
-	if secret == "" || sigHeader == "" {
-		return false
-	}
-	sigHeader = strings.TrimPrefix(strings.TrimSpace(sigHeader), "sha256=")
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(payload)
-	expected := hex.EncodeToString(mac.Sum(nil))
-	return hmac.Equal([]byte(strings.ToLower(sigHeader)), []byte(expected))
-}
-
 // AuthExtractor resolves an authenticated account ID from a request for billing routes.
 type AuthExtractor func(r *http.Request) (string, error)
 
-// RegisterRoutes mounts SaaS-only Swipe billing & donation routes onto mux.
-// Callers MUST invoke this ONLY when config.Config.BillingEnabled() is true.
+// RegisterRoutes mounts SaaS-only Swipe billing & donation routes without a live DB pool.
 func RegisterRoutes(mux *http.ServeMux) {
 	RegisterRoutesWithDeps(mux, config.Config{Profile: config.ProfileSaas}, nil, nil)
 }
 
-// RegisterRoutesWithDeps mounts full PostgreSQL-backed Swipe billing & donation routes.
+// RegisterRoutesWithDeps mounts real Swipe Merchants API billing & donation routes.
+// Callers MUST invoke this ONLY when config.Config.BillingEnabled() is true.
 func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool.Pool, authFn AuthExtractor) {
+	swipe := NewSwipeClient(SwipeConfig{
+		APIBaseURL:       cfg.SwipeAPIURL,
+		TokenURL:         cfg.SwipeTokenURL,
+		ClientID:         cfg.SwipeClientID,
+		ClientSecret:     cfg.SwipeClientSecret,
+		WebhookSecret:    cfg.SwipeWebhookSecret,
+		MVRPerUSD:        cfg.SwipeMVRPerUSD,
+		AmountMinorUnits: cfg.SwipeAmountMinorUnits,
+	})
+
 	mux.HandleFunc("GET /v2/pricing", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"plans":                   Catalog(),
 			"supported_currencies":    []string{"USD", "MVR"},
 			"supported_payment_types": []string{"LINK", "QR", "CONTACT"},
+			"checkout_ready":          swipe.Config().Enabled(),
+			"mvr_per_usd":             swipe.Config().MVRPerUSD,
 		})
 	})
 
 	mux.HandleFunc("POST /v2/billing/checkout", func(w http.ResponseWriter, r *http.Request) {
 		if authFn == nil || pool == nil {
 			problem.ServiceUnavailable(w, r, "billing_not_configured", "billing store not initialized")
+			return
+		}
+		if !swipe.Config().Enabled() {
+			problem.ServiceUnavailable(w, r, "billing_not_configured", "Swipe Merchants API credentials (SWIPE_CLIENT_ID / SWIPE_CLIENT_SECRET) are not configured")
 			return
 		}
 		accountID, err := authFn(r)
@@ -90,42 +91,95 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			Seats          int     `json:"seats"`
 			OrganizationID *string `json:"organization_id"`
 			ContactVPA     *string `json:"contact_vpa"`
+			RecipientVPA   *string `json:"recipient_vpa"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_json", Detail: "invalid checkout JSON", Instance: r.URL.Path})
 			return
 		}
+		currency := strings.ToUpper(strings.TrimSpace(req.Currency))
+		if currency == "" {
+			currency = "USD"
+		}
+		payType := strings.ToUpper(strings.TrimSpace(req.PaymentType))
+		if payType == "" {
+			payType = "LINK"
+		}
 		plan, ok := findPlan(req.PlanCode)
-		if !ok || (req.Currency != "USD" && req.Currency != "MVR") || (req.PaymentType != "LINK" && req.PaymentType != "QR" && req.PaymentType != "CONTACT") {
+		if !ok || (currency != "USD" && currency != "MVR") || (payType != "LINK" && payType != "QR" && payType != "CONTACT") {
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "invalid plan_code, currency, or payment_type", Instance: r.URL.Path})
 			return
 		}
+		vpa := ""
+		if req.RecipientVPA != nil {
+			vpa = strings.TrimSpace(*req.RecipientVPA)
+		} else if req.ContactVPA != nil {
+			vpa = strings.TrimSpace(*req.ContactVPA)
+		}
+		if payType == "CONTACT" && (vpa == "" || !strings.Contains(vpa, "@")) {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "recipient_vpa (e.g. username@swipe) is required for CONTACT payments", Instance: r.URL.Path})
+			return
+		}
 		seats := max(req.Seats, 1)
-		amountMinor := plan.Prices[req.Currency] * seats
-		swipeTxID := "swp_" + randomHex(12)
+		if !plan.PerSeat {
+			seats = 1
+		}
+		amountMinor := int64(plan.Prices[currency] * seats)
+		amountMajor := math.Round(float64(amountMinor)) / 100.0
 
+		desc := fmt.Sprintf("%s (%d seat)", plan.Name, seats)
+		if len(desc) > 140 {
+			desc = desc[:140]
+		}
+		swipeRes, err := swipe.CreatePayment(r.Context(), SwipeCreatePaymentRequest{
+			Amount:       amountMajor,
+			Currency:     currency,
+			Type:         payType,
+			Description:  desc,
+			RecipientVPA: vpa,
+		})
+		if err != nil {
+			problem.ServiceUnavailable(w, r, "swipe_gateway_error", err.Error())
+			return
+		}
+
+		subStatus := mapSubStatus(swipeRes.Status)
 		var subID string
+		var periodEnd *time.Time
+		if subStatus == "active" {
+			t := subscriptionPeriodEnd(time.Now().UTC(), plan.BillingCycle)
+			periodEnd = &t
+		}
 		err = pool.QueryRow(r.Context(), `
-			INSERT INTO subscriptions (account_id, organization_id, plan_code, billing_cycle, currency, seats, status, swipe_tx_id)
-			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, 'pending', $7)
+			INSERT INTO subscriptions (
+				account_id, organization_id, plan_code, billing_cycle, currency, seats, status,
+				payment_type, amount_numeric, swipe_tx_id, swipe_payment_id, swipe_reference,
+				swipe_short_code, swipe_payment_url, swipe_qr_data, recipient_vpa, current_period_end
+			)
+			VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), NULLIF($10, ''), NULLIF($11, ''), NULLIF($12, ''), NULLIF($13, ''), NULLIF($14, ''), NULLIF($15, ''), $16)
 			RETURNING id::text
-		`, accountID, req.OrganizationID, plan.PlanCode, plan.BillingCycle, req.Currency, seats, swipeTxID).Scan(&subID)
+		`, accountID, req.OrganizationID, plan.PlanCode, plan.BillingCycle, currency, seats, subStatus,
+			payType, amountMajor, swipeRes.ID, swipeRes.Reference,
+			swipeRes.ShortCode, swipeRes.PaymentURL, swipeRes.QRData, vpa, periodEnd).Scan(&subID)
 		if err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "billing_error", Detail: "failed to persist checkout", Instance: r.URL.Path})
 			return
 		}
 
-		payURL := fmt.Sprintf("https://pay.swipe.mv/tx/%s", swipeTxID)
 		writeJSON(w, http.StatusCreated, map[string]any{
-			"checkout_id":  subID,
-			"swipe_tx_id":  swipeTxID,
-			"currency":     req.Currency,
-			"amount_minor": amountMinor,
-			"payment_type": req.PaymentType,
-			"payment_url":  payURL,
-			"qr_payload":   "swipe://pay?tx=" + swipeTxID,
-			"status":       "pending",
-			"expires_at":   time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
+			"checkout_id":      subID,
+			"swipe_payment_id": swipeRes.ID,
+			"swipe_tx_id":      swipeRes.ID,
+			"reference":        swipeRes.Reference,
+			"short_code":       swipeRes.ShortCode,
+			"currency":         currency,
+			"amount_minor":     amountMinor,
+			"amount":           amountMajor,
+			"payment_type":     payType,
+			"payment_url":      swipeRes.PaymentURL,
+			"qr_payload":       swipeRes.QRData,
+			"status":           subStatus,
+			"expires_at":       time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339),
 		})
 	})
 
@@ -139,6 +193,10 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: "valid bearer token required", Instance: r.URL.Path})
 			return
 		}
+		env := "production"
+		if strings.Contains(strings.ToLower(swipe.Config().APIBaseURL), "swipeapp.dev") || strings.Contains(strings.ToLower(swipe.Config().APIBaseURL), "127.0.0.1") {
+			env = "sandbox"
+		}
 		var id, planCode, cycle, currency, status string
 		var seats int
 		var orgID *string
@@ -147,13 +205,30 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			SELECT id::text, organization_id::text, plan_code, billing_cycle, currency, seats, status, current_period_end
 			FROM subscriptions
 			WHERE account_id = $1::uuid
-			ORDER BY updated_at DESC
+			ORDER BY (CASE WHEN status = 'active' THEN 0 ELSE 1 END), updated_at DESC
 			LIMIT 1
 		`, accountID).Scan(&id, &orgID, &planCode, &cycle, &currency, &seats, &status, &periodEnd)
+
+		base := map[string]any{
+			"provider":             "swipe",
+			"checkout_ready":       swipe.Config().Enabled(),
+			"webhook_ready":        swipe.Config().WebhookEnabled(),
+			"environment":          env,
+			"supported_currencies": []string{"USD", "MVR"},
+			"supported_methods":    []string{"LINK", "QR", "CONTACT"},
+			"mvr_per_usd":          swipe.Config().MVRPerUSD,
+		}
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"id": nil, "organization_id": nil, "plan_code": "free", "billing_cycle": nil, "currency": nil, "seats": 1, "status": "free", "current_period_end": nil,
-			})
+			base["id"] = nil
+			base["organization_id"] = nil
+			base["plan_code"] = "free"
+			base["billing_cycle"] = nil
+			base["currency"] = nil
+			base["seats"] = 1
+			base["status"] = "free"
+			base["current_period_end"] = nil
+			base["payments"] = []any{}
+			writeJSON(w, http.StatusOK, base)
 			return
 		}
 		if err != nil {
@@ -165,9 +240,81 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			s := periodEnd.UTC().Format(time.RFC3339)
 			endStr = &s
 		}
+		payments := listRecentPayments(r.Context(), pool, accountID)
+		base["id"] = id
+		base["organization_id"] = orgID
+		base["plan_code"] = planCode
+		base["billing_cycle"] = cycle
+		base["currency"] = currency
+		base["seats"] = seats
+		base["status"] = status
+		base["current_period_end"] = endStr
+		base["payments"] = payments
+		writeJSON(w, http.StatusOK, base)
+	})
+
+	mux.HandleFunc("GET /v2/billing/payments/{payment_id}", func(w http.ResponseWriter, r *http.Request) {
+		if authFn == nil || pool == nil {
+			problem.ServiceUnavailable(w, r, "billing_not_configured", "billing store not initialized")
+			return
+		}
+		accountID, err := authFn(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: "valid bearer token required", Instance: r.URL.Path})
+			return
+		}
+		paymentID := r.PathValue("payment_id")
+		var (
+			id, planCode, cycle, currency, status string
+			seats                                 int
+			amountNumeric                         float64
+			swipePayID, payURL, qrData, ref       *string
+			periodEnd                             *time.Time
+		)
+		err = pool.QueryRow(r.Context(), `
+			SELECT id::text, plan_code, billing_cycle, currency, seats, status,
+			       COALESCE(amount_numeric, 0)::float8, swipe_payment_id, swipe_payment_url,
+			       swipe_qr_data, swipe_reference, current_period_end
+			FROM subscriptions
+			WHERE id = $1::uuid AND account_id = $2::uuid
+		`, paymentID, accountID).Scan(&id, &planCode, &cycle, &currency, &seats, &status, &amountNumeric, &swipePayID, &payURL, &qrData, &ref, &periodEnd)
+		if errors.Is(err, pgx.ErrNoRows) {
+			problem.NotFound(w, r, "payment not found")
+			return
+		}
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_id", Detail: "invalid payment id", Instance: r.URL.Path})
+			return
+		}
+		if status == "pending" && swipe.Config().Enabled() && swipePayID != nil && *swipePayID != "" {
+			if live, err := swipe.GetPaymentStatus(r.Context(), *swipePayID); err == nil {
+				mapped := mapSubStatus(live.Status)
+				if mapped == "active" && amountMatches(currency, amountNumeric, live.Currency, live.Amount) {
+					end := subscriptionPeriodEnd(time.Now().UTC(), cycle)
+					_, _ = pool.Exec(r.Context(), `
+						UPDATE subscriptions
+						SET status = 'active', current_period_start = now(), current_period_end = $2,
+						    completed_at = now(), swipe_reference = COALESCE(NULLIF($3, ''), swipe_reference), updated_at = now()
+						WHERE id = $1::uuid AND status = 'pending'
+					`, id, end, live.Reference)
+					status = "active"
+					periodEnd = &end
+				} else if mapped == "expired" || mapped == "canceled" {
+					_, _ = pool.Exec(r.Context(), `UPDATE subscriptions SET status = $2, updated_at = now() WHERE id = $1::uuid AND status = 'pending'`, id, mapped)
+					status = mapped
+				}
+			}
+		}
+		var endStr *string
+		if periodEnd != nil {
+			s := periodEnd.UTC().Format(time.RFC3339)
+			endStr = &s
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"id": id, "organization_id": orgID, "plan_code": planCode, "billing_cycle": cycle,
-			"currency": currency, "seats": seats, "status": status, "current_period_end": endStr,
+			"id": id, "plan_code": planCode, "billing_cycle": cycle, "currency": currency,
+			"seats": seats, "amount": amountNumeric, "status": status,
+			"swipe_payment_id": swipePayID, "reference": ref, "payment_url": payURL,
+			"qr_payload": qrData, "current_period_end": endStr,
 		})
 	})
 
@@ -181,65 +328,132 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_body", Detail: "failed to read webhook body", Instance: r.URL.Path})
 			return
 		}
-		if !VerifySwipeSignature(cfg.SwipeWebhookSecret, body, r.Header.Get("X-Swipe-Signature")) {
-			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "invalid_signature", Detail: "invalid X-Swipe-Signature HMAC", Instance: r.URL.Path})
+		whID := r.Header.Get("webhook-id")
+		whTS := r.Header.Get("webhook-timestamp")
+		whSig := r.Header.Get("webhook-signature")
+		if err := VerifyStandardWebhookSignature(cfg.SwipeWebhookSecret, whID, whTS, whSig, body, time.Now().UTC()); err != nil {
+			status := http.StatusUnauthorized
+			if errors.Is(err, ErrWebhookNotConfigured) {
+				status = http.StatusServiceUnavailable
+			}
+			problem.Write(w, problem.Details{Status: status, Code: "invalid_signature", Detail: err.Error(), Instance: r.URL.Path})
 			return
 		}
-		var ev struct {
-			EventID       string `json:"event_id"`
-			EventType     string `json:"event_type"`
-			TransactionID string `json:"transaction_id"`
-			Status        string `json:"status"`
-		}
-		if err := json.Unmarshal(body, &ev); err != nil || ev.EventID == "" || ev.TransactionID == "" {
-			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_webhook", Detail: "missing event_id or transaction_id", Instance: r.URL.Path})
+		var ev SwipeWebhookEvent
+		if err := json.Unmarshal(body, &ev); err != nil || ev.Data.TransactionID == "" {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_webhook", Detail: "invalid Swipe webhook payload", Instance: r.URL.Path})
 			return
 		}
-		if err := processSwipeWebhook(r.Context(), pool, ev.EventID, ev.EventType, ev.TransactionID, ev.Status); err != nil {
+		evType := strings.TrimSpace(ev.EventType)
+		if evType == "" {
+			evType = "transaction.state_changed"
+		}
+		if err := processStandardSwipeWebhook(r.Context(), pool, swipe, whID, evType, ev); err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "webhook_error", Detail: "failed to process webhook", Instance: r.URL.Path})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"received": true})
 	})
 
-	// Account-free one-time Swipe Donations
+	// Account-free one-time Swipe Donations (real Swipe Merchants API)
 	mux.HandleFunc("POST /v2/donations", func(w http.ResponseWriter, r *http.Request) {
 		if pool == nil {
 			problem.ServiceUnavailable(w, r, "billing_not_configured", "donation store not initialized")
 			return
 		}
+		if !swipe.Config().Enabled() {
+			problem.ServiceUnavailable(w, r, "billing_not_configured", "Swipe Merchants API credentials are not configured")
+			return
+		}
 		var req struct {
 			Currency      string  `json:"currency"`
 			AmountMinor   int64   `json:"amount_minor"`
+			Amount        float64 `json:"amount"`
 			PaymentType   string  `json:"payment_type"`
+			RecipientVPA  *string `json:"recipient_vpa"`
 			SupporterName *string `json:"supporter_name"`
 			Message       *string `json:"message"`
 		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil ||
-			(req.Currency != "USD" && req.Currency != "MVR") || req.AmountMinor < 100 ||
-			(req.PaymentType != "LINK" && req.PaymentType != "QR" && req.PaymentType != "CONTACT") {
-			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "invalid donation request", Instance: r.URL.Path})
+		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_json", Detail: "invalid donation JSON", Instance: r.URL.Path})
 			return
 		}
-		swipeTxID := "swp_don_" + randomHex(10)
-		payURL := fmt.Sprintf("https://pay.swipe.mv/tx/%s", swipeTxID)
-		qr := "swipe://pay?tx=" + swipeTxID
-
+		currency := strings.ToUpper(strings.TrimSpace(req.Currency))
+		if currency == "" {
+			currency = "MVR"
+		}
+		payType := strings.ToUpper(strings.TrimSpace(req.PaymentType))
+		if payType == "" {
+			payType = "LINK"
+		}
+		amountMinor := req.AmountMinor
+		if amountMinor <= 0 && req.Amount > 0 {
+			amountMinor = int64(math.Round(req.Amount * 100))
+		}
+		if (currency != "USD" && currency != "MVR") || amountMinor < 100 ||
+			(payType != "LINK" && payType != "QR" && payType != "CONTACT") {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "invalid donation currency, amount, or payment_type", Instance: r.URL.Path})
+			return
+		}
+		if (currency == "MVR" && amountMinor < 1000) || (currency == "USD" && amountMinor < 100) {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "minimum donation is MVR 10 or USD $1", Instance: r.URL.Path})
+			return
+		}
+		vpa := ""
+		if req.RecipientVPA != nil {
+			vpa = strings.TrimSpace(*req.RecipientVPA)
+		}
+		if payType == "CONTACT" && (vpa == "" || !strings.Contains(vpa, "@")) {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "recipient_vpa is required for CONTACT donations", Instance: r.URL.Path})
+			return
+		}
+		amountMajor := math.Round(float64(amountMinor)) / 100.0
+		desc := "TermBase Open-Source Donation"
+		if req.SupporterName != nil && strings.TrimSpace(*req.SupporterName) != "" {
+			desc = fmt.Sprintf("TermBase Donation — %s", strings.TrimSpace(*req.SupporterName))
+		}
+		if len(desc) > 140 {
+			desc = desc[:140]
+		}
+		swipeRes, err := swipe.CreatePayment(r.Context(), SwipeCreatePaymentRequest{
+			Amount:       amountMajor,
+			Currency:     currency,
+			Type:         payType,
+			Description:  desc,
+			RecipientVPA: vpa,
+		})
+		if err != nil {
+			problem.ServiceUnavailable(w, r, "swipe_gateway_error", err.Error())
+			return
+		}
+		status := mapDonationStatus(swipeRes.Status)
+		var completedAt *time.Time
+		if status == "paid" {
+			t := time.Now().UTC()
+			completedAt = &t
+		}
 		var id string
 		var createdAt time.Time
-		err := pool.QueryRow(r.Context(), `
-			INSERT INTO donations (currency, amount_minor, payment_type, swipe_tx_id, payment_url, qr_payload, status, supporter_name, message)
-			VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
+		err = pool.QueryRow(r.Context(), `
+			INSERT INTO donations (
+				currency, amount_minor, payment_type, swipe_tx_id, swipe_payment_id, swipe_reference,
+				swipe_short_code, payment_url, qr_payload, recipient_vpa, status, supporter_name, message, completed_at
+			)
+			VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), $10, $11, $12, $13)
 			RETURNING id::text, created_at
-		`, req.Currency, req.AmountMinor, req.PaymentType, swipeTxID, payURL, qr, req.SupporterName, req.Message).Scan(&id, &createdAt)
+		`, currency, amountMinor, payType, swipeRes.ID, swipeRes.Reference, swipeRes.ShortCode,
+			swipeRes.PaymentURL, swipeRes.QRData, vpa, status, req.SupporterName, req.Message, completedAt).Scan(&id, &createdAt)
 		if err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "donation_error", Detail: "failed to create donation", Instance: r.URL.Path})
 			return
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{
-			"id": id, "currency": req.Currency, "amount_minor": req.AmountMinor, "payment_type": req.PaymentType,
-			"swipe_tx_id": swipeTxID, "payment_url": payURL, "qr_payload": qr, "status": "pending",
-			"supporter_name": req.SupporterName, "message": req.Message, "created_at": createdAt.UTC().Format(time.RFC3339),
+			"id": id, "currency": currency, "amount_minor": amountMinor, "amount": amountMajor,
+			"payment_type": payType, "swipe_payment_id": swipeRes.ID, "swipe_tx_id": swipeRes.ID,
+			"reference": swipeRes.Reference, "short_code": swipeRes.ShortCode,
+			"payment_url": swipeRes.PaymentURL, "qr_payload": swipeRes.QRData,
+			"status": status, "supporter_name": req.SupporterName, "message": req.Message,
+			"created_at": createdAt.UTC().Format(time.RFC3339),
 		})
 	})
 
@@ -250,12 +464,12 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 		}
 		var id, currency, paymentType, status string
 		var amountMinor int64
-		var swipeTx, payURL, qr, name, msg *string
+		var swipePayID, payURL, qr, ref, name, msg *string
 		var createdAt time.Time
 		err := pool.QueryRow(r.Context(), `
-			SELECT id::text, currency, amount_minor, payment_type, swipe_tx_id, payment_url, qr_payload, status, supporter_name, message, created_at
+			SELECT id::text, currency, amount_minor, payment_type, swipe_payment_id, payment_url, qr_payload, swipe_reference, status, supporter_name, message, created_at
 			FROM donations WHERE id = $1::uuid
-		`, r.PathValue("donation_id")).Scan(&id, &currency, &amountMinor, &paymentType, &swipeTx, &payURL, &qr, &status, &name, &msg, &createdAt)
+		`, r.PathValue("donation_id")).Scan(&id, &currency, &amountMinor, &paymentType, &swipePayID, &payURL, &qr, &ref, &status, &name, &msg, &createdAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			problem.NotFound(w, r, "donation not found")
 			return
@@ -264,15 +478,28 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_id", Detail: "invalid donation id", Instance: r.URL.Path})
 			return
 		}
+		if status == "pending" && swipe.Config().Enabled() && swipePayID != nil && *swipePayID != "" {
+			if live, err := swipe.GetPaymentStatus(r.Context(), *swipePayID); err == nil {
+				mapped := mapDonationStatus(live.Status)
+				if mapped == "paid" && amountMatches(currency, float64(amountMinor)/100.0, live.Currency, live.Amount) {
+					_, _ = pool.Exec(r.Context(), `UPDATE donations SET status = 'paid', completed_at = now(), swipe_reference = COALESCE(NULLIF($2, ''), swipe_reference), updated_at = now() WHERE id = $1::uuid AND status = 'pending'`, id, live.Reference)
+					status = "paid"
+				} else if mapped == "expired" || mapped == "failed" {
+					_, _ = pool.Exec(r.Context(), `UPDATE donations SET status = $2, updated_at = now() WHERE id = $1::uuid AND status = 'pending'`, id, mapped)
+					status = mapped
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"id": id, "currency": currency, "amount_minor": amountMinor, "payment_type": paymentType,
-			"swipe_tx_id": swipeTx, "payment_url": payURL, "qr_payload": qr, "status": status,
+			"id": id, "currency": currency, "amount_minor": amountMinor, "amount": float64(amountMinor) / 100.0,
+			"payment_type": paymentType, "swipe_payment_id": swipePayID, "swipe_tx_id": swipePayID,
+			"reference": ref, "payment_url": payURL, "qr_payload": qr, "status": status,
 			"supporter_name": name, "message": msg, "created_at": createdAt.UTC().Format(time.RFC3339),
 		})
 	})
 }
 
-func processSwipeWebhook(ctx context.Context, pool *pgxpool.Pool, eventID, eventType, txID, status string) error {
+func processStandardSwipeWebhook(ctx context.Context, pool *pgxpool.Pool, swipe *SwipeClient, whID, evType string, ev SwipeWebhookEvent) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -283,27 +510,236 @@ func processSwipeWebhook(ctx context.Context, pool *pgxpool.Pool, eventID, event
 		INSERT INTO swipe_webhook_events (event_id, event_type, transaction_id)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (event_id) DO NOTHING
-	`, eventID, eventType, txID)
+	`, whID, evType, ev.Data.TransactionID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		// Already processed idempotently.
+		return tx.Commit(ctx)
+	}
+	if ev.Data.EntryType != "" && !strings.EqualFold(ev.Data.EntryType, "CREDIT") {
 		return tx.Commit(ctx)
 	}
 
-	if strings.EqualFold(status, "paid") || strings.EqualFold(status, "completed") {
-		periodEnd := time.Now().UTC().Add(30 * 24 * time.Hour)
-		_, _ = tx.Exec(ctx, `
-			UPDATE subscriptions
-			SET status = 'active', current_period_end = $2, updated_at = now()
-			WHERE swipe_tx_id = $1
-		`, txID, periodEnd)
-		_, _ = tx.Exec(ctx, `
-			UPDATE donations SET status = 'paid' WHERE swipe_tx_id = $1
-		`, txID)
+	subStatus := mapSubStatus(ev.Data.Status)
+	donStatus := mapDonationStatus(ev.Data.Status)
+
+	// Try matching subscription checkout directly.
+	var subID, cycle, subCur string
+	var subAmt float64
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, billing_cycle, currency, COALESCE(amount_numeric, 0)::float8
+		FROM subscriptions
+		WHERE (swipe_reference IS NOT NULL AND swipe_reference = $1)
+		   OR (swipe_short_code IS NOT NULL AND swipe_short_code = $1)
+		   OR (swipe_payment_id IS NOT NULL AND swipe_payment_id = $2)
+		FOR UPDATE
+	`, ev.Data.TransactionCode, ev.Data.TransactionID).Scan(&subID, &cycle, &subCur, &subAmt)
+	if err == nil {
+		if subStatus == "active" && amountMatches(subCur, subAmt, ev.Data.Currency, ev.Data.Amount) {
+			end := subscriptionPeriodEnd(time.Now().UTC(), cycle)
+			_, err = tx.Exec(ctx, `
+				UPDATE subscriptions
+				SET status = 'active', current_period_start = now(), current_period_end = $2,
+				    completed_at = now(), sender_vpa = COALESCE(NULLIF($3, ''), sender_vpa),
+				    net_amount = $4, fee_amount = $5, gross_amount = $6, updated_at = now()
+				WHERE id = $1::uuid AND status <> 'active'
+			`, subID, end, ev.Data.SenderVPA, ev.Data.NetAmount, ev.Data.FeeAmount, ev.Data.GrossAmount)
+			if err != nil {
+				return err
+			}
+		} else if subStatus == "expired" || subStatus == "canceled" {
+			_, _ = tx.Exec(ctx, `UPDATE subscriptions SET status = $2, updated_at = now() WHERE id = $1::uuid AND status = 'pending'`, subID, subStatus)
+		}
+		return tx.Commit(ctx)
 	}
-	return tx.Commit(ctx)
+
+	// Try matching donation directly.
+	var donID, donCur string
+	var donMinor int64
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, currency, amount_minor
+		FROM donations
+		WHERE (swipe_reference IS NOT NULL AND swipe_reference = $1)
+		   OR (swipe_short_code IS NOT NULL AND swipe_short_code = $1)
+		   OR (swipe_payment_id IS NOT NULL AND swipe_payment_id = $2)
+		FOR UPDATE
+	`, ev.Data.TransactionCode, ev.Data.TransactionID).Scan(&donID, &donCur, &donMinor)
+	if err == nil {
+		if donStatus == "paid" && amountMatches(donCur, float64(donMinor)/100.0, ev.Data.Currency, ev.Data.Amount) {
+			_, err = tx.Exec(ctx, `
+				UPDATE donations
+				SET status = 'paid', completed_at = now(), sender_vpa = COALESCE(NULLIF($2, ''), sender_vpa),
+				    net_amount = $3, fee_amount = $4, gross_amount = $5, updated_at = now()
+				WHERE id = $1::uuid AND status <> 'paid'
+			`, donID, ev.Data.SenderVPA, ev.Data.NetAmount, ev.Data.FeeAmount, ev.Data.GrossAmount)
+			if err != nil {
+				return err
+			}
+		} else if donStatus == "expired" || donStatus == "failed" {
+			_, _ = tx.Exec(ctx, `UPDATE donations SET status = $2, updated_at = now() WHERE id = $1::uuid AND status = 'pending'`, donID, donStatus)
+		}
+		return tx.Commit(ctx)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+
+	// Fallback reconciliation: Swipe may omit `reference` on creation until payment completes.
+	if donStatus == "paid" && swipe.Config().Enabled() {
+		reconcilePendingFromWebhook(ctx, pool, swipe, ev)
+	}
+	return nil
+}
+
+func reconcilePendingFromWebhook(ctx context.Context, pool *pgxpool.Pool, swipe *SwipeClient, ev SwipeWebhookEvent) {
+	rows, err := pool.Query(ctx, `
+		SELECT id::text, billing_cycle, swipe_payment_id
+		FROM subscriptions
+		WHERE status = 'pending' AND swipe_payment_id IS NOT NULL
+		  AND UPPER(currency) = UPPER($1) AND ABS(COALESCE(amount_numeric, 0)::float8 - $2) <= 0.015
+		  AND created_at > now() - INTERVAL '48 hours'
+		ORDER BY created_at DESC LIMIT 10
+	`, ev.Data.Currency, ev.Data.Amount)
+	if err == nil {
+		type item struct{ id, cycle, payID string }
+		var items []item
+		for rows.Next() {
+			var it item
+			if rows.Scan(&it.id, &it.cycle, &it.payID) == nil {
+				items = append(items, it)
+			}
+		}
+		rows.Close()
+		for _, it := range items {
+			live, err := swipe.GetPaymentStatus(ctx, it.payID)
+			if err != nil || mapSubStatus(live.Status) != "active" {
+				continue
+			}
+			end := subscriptionPeriodEnd(time.Now().UTC(), it.cycle)
+			_, _ = pool.Exec(ctx, `
+				UPDATE subscriptions
+				SET status = 'active', current_period_start = now(), current_period_end = $2,
+				    completed_at = now(), swipe_reference = COALESCE(NULLIF($3, ''), swipe_reference), updated_at = now()
+				WHERE id = $1::uuid AND status = 'pending'
+			`, it.id, end, ev.Data.TransactionCode)
+			return
+		}
+	}
+
+	dRows, err := pool.Query(ctx, `
+		SELECT id::text, swipe_payment_id
+		FROM donations
+		WHERE status = 'pending' AND swipe_payment_id IS NOT NULL
+		  AND UPPER(currency) = UPPER($1) AND ABS((amount_minor::float8 / 100.0) - $2) <= 0.015
+		  AND created_at > now() - INTERVAL '48 hours'
+		ORDER BY created_at DESC LIMIT 10
+	`, ev.Data.Currency, ev.Data.Amount)
+	if err == nil {
+		type item struct{ id, payID string }
+		var items []item
+		for dRows.Next() {
+			var it item
+			if dRows.Scan(&it.id, &it.payID) == nil {
+				items = append(items, it)
+			}
+		}
+		dRows.Close()
+		for _, it := range items {
+			live, err := swipe.GetPaymentStatus(ctx, it.payID)
+			if err != nil || mapDonationStatus(live.Status) != "paid" {
+				continue
+			}
+			_, _ = pool.Exec(ctx, `
+				UPDATE donations
+				SET status = 'paid', completed_at = now(), swipe_reference = COALESCE(NULLIF($2, ''), swipe_reference), updated_at = now()
+				WHERE id = $1::uuid AND status = 'pending'
+			`, it.id, ev.Data.TransactionCode)
+			return
+		}
+	}
+}
+
+func listRecentPayments(ctx context.Context, pool *pgxpool.Pool, accountID string) []map[string]any {
+	rows, err := pool.Query(ctx, `
+		SELECT id::text, plan_code, billing_cycle, currency, seats, status,
+		       COALESCE(amount_numeric, 0)::float8, swipe_payment_id, swipe_payment_url,
+		       swipe_qr_data, created_at, completed_at
+		FROM subscriptions
+		WHERE account_id = $1::uuid
+		ORDER BY created_at DESC LIMIT 20
+	`, accountID)
+	if err != nil {
+		return []map[string]any{}
+	}
+	defer rows.Close()
+	out := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, plan, cycle, cur, status string
+		var seats int
+		var amt float64
+		var payID, payURL, qr *string
+		var createdAt time.Time
+		var completedAt *time.Time
+		if rows.Scan(&id, &plan, &cycle, &cur, &seats, &status, &amt, &payID, &payURL, &qr, &createdAt, &completedAt) == nil {
+			var compStr *string
+			if completedAt != nil {
+				s := completedAt.UTC().Format(time.RFC3339)
+				compStr = &s
+			}
+			out = append(out, map[string]any{
+				"id": id, "plan_code": plan, "billing_cycle": cycle, "currency": cur,
+				"seats": seats, "status": status, "amount": amt, "swipe_payment_id": payID,
+				"payment_url": payURL, "qr_payload": qr,
+				"created_at": createdAt.UTC().Format(time.RFC3339), "completed_at": compStr,
+			})
+		}
+	}
+	return out
+}
+
+func mapSubStatus(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "COMPLETED", "PAID", "SETTLED", "SUCCESS", "ACTIVE":
+		return "active"
+	case "EXPIRED":
+		return "expired"
+	case "CANCELLED", "CANCELED", "FAILED":
+		return "canceled"
+	default:
+		return "pending"
+	}
+}
+
+func mapDonationStatus(raw string) string {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "COMPLETED", "PAID", "SETTLED", "SUCCESS":
+		return "paid"
+	case "EXPIRED":
+		return "expired"
+	case "CANCELLED", "CANCELED", "FAILED":
+		return "failed"
+	default:
+		return "pending"
+	}
+}
+
+func subscriptionPeriodEnd(now time.Time, cycle string) time.Time {
+	if cycle == "annual" {
+		return now.Add(366 * 24 * time.Hour)
+	}
+	return now.Add(31 * 24 * time.Hour)
+}
+
+func amountMatches(wantCur string, wantAmt float64, gotCur string, gotAmt float64) bool {
+	if wantAmt <= 0 {
+		return true
+	}
+	if !strings.EqualFold(wantCur, gotCur) {
+		return false
+	}
+	return math.Abs(wantAmt-gotAmt) <= 0.015
 }
 
 func findPlan(code string) (Plan, bool) {
@@ -313,12 +749,6 @@ func findPlan(code string) (Plan, bool) {
 		}
 	}
 	return Plan{}, false
-}
-
-func randomHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

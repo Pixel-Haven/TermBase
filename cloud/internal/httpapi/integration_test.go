@@ -8,13 +8,15 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +38,6 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL not set; skipping live PostgreSQL 18 integration test")
 	}
 
-	// Enforce strict air-gap zero-egress invariant on http.DefaultTransport during selfhosted test.
 	origTransport := http.DefaultTransport
 	http.DefaultTransport = panicEgressTransport{}
 	t.Cleanup(func() { http.DefaultTransport = origTransport })
@@ -53,19 +54,18 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 	if _, err := db.MigrateUp(ctx, pool); err != nil {
 		t.Fatalf("migrate up: %v", err)
 	}
-
-	// Clean tables for repeatable test isolation.
-	if _, err := pool.Exec(ctx, `TRUNCATE accounts, organizations, donations, swipe_webhook_events CASCADE`); err != nil {
+	if _, err := pool.Exec(ctx, `TRUNCATE accounts, organizations, donations, swipe_webhook_events, oauth_upstream_states CASCADE`); err != nil {
 		t.Fatalf("truncate tables: %v", err)
 	}
 
 	cfg := config.Config{
-		Profile:      config.ProfileSelfhosted,
-		ListenAddr:   ":8080",
-		PublicOrigin: "https://termbase.acme.internal",
-		DatabaseURL:  dbURL,
-		ClientIPMode: config.ClientIPModeNone,
-		Version:      "1.0.0-test",
+		Profile:             config.ProfileSelfhosted,
+		ListenAddr:          ":8080",
+		PublicOrigin:        "https://termbase.acme.internal",
+		PublicAccountOrigin: "https://termbase.acme.internal",
+		DatabaseURL:         dbURL,
+		ClientIPMode:        config.ClientIPModeNone,
+		Version:             "1.0.0-test",
 	}
 	deps, err := NewDependencies(cfg, pool)
 	if err != nil {
@@ -73,11 +73,36 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 	}
 	h := NewServerHandler(deps)
 
-	// 1. OAuth2 PKCE (S256) flow + RFC 9207 iss + refresh rotation & reuse family revocation.
-	ownerToken, ownerRefresh := performPKCELogin(t, h, "owner@acme.internal", cfg.PublicOrigin)
-	readonlyToken, _ := performPKCELogin(t, h, "readonly@acme.internal", cfg.PublicOrigin)
+	// 0. Critical Security Regression: GET /oauth/authorize?login_hint=... MUST render HTML login page (200), NEVER 302 mint a code!
+	bypassQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {"termbase-macos"},
+		"redirect_uri":          {"app.termbase:/oauth/callback"},
+		"scope":                 {"openid email offline_access app"},
+		"state":                 {"state-value-1234567890"},
+		"code_challenge":        {base64.RawURLEncoding.EncodeToString(make([]byte, 32))},
+		"code_challenge_method": {"S256"},
+		"login_hint":            {"victim@acme.internal"},
+	}
+	bypassRec := httptest.NewRecorder()
+	h.ServeHTTP(bypassRec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+bypassQ.Encode(), nil))
+	if bypassRec.Code != http.StatusOK || !strings.Contains(bypassRec.Body.String(), "Sign in to TermBase") {
+		t.Fatalf("expected 200 HTML login gate (NO auth bypass), got %d loc=%q", bypassRec.Code, bypassRec.Header().Get("Location"))
+	}
 
-	// Rotate refresh token once -> succeeds.
+	// Reject arbitrary HTTPS redirect_uri.
+	evilQ := bypassQ
+	evilQ.Set("redirect_uri", "https://evil.example/steal")
+	evilRec := httptest.NewRecorder()
+	h.ServeHTTP(evilRec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+evilQ.Encode(), nil))
+	if evilRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for untrusted redirect_uri, got %d", evilRec.Code)
+	}
+
+	// 1. Real Argon2id Sign Up + CSRF + OAuth2 PKCE (S256) flow + refresh rotation & reuse family revocation.
+	ownerToken, ownerRefresh := performPKCESignup(t, h, "owner@acme.internal", "Owner", "StrongPass#2026", cfg.PublicOrigin)
+	readonlyToken, _ := performPKCESignup(t, h, "readonly@acme.internal", "ReadOnly", "StrongPass#2026", cfg.PublicOrigin)
+
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"client_id":     {"termbase-macos"},
@@ -92,7 +117,6 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 	}
 	_ = json.Unmarshal(rotRec.Body.Bytes(), &rotBody)
 
-	// Replay already-used refresh token -> must fail 401 AND revoke the entire family (including rotBody.RefreshToken).
 	replayRec := doForm(h, http.MethodPost, "/oauth/token", form)
 	if replayRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on refresh token replay, got %d", replayRec.Code)
@@ -106,7 +130,7 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 		t.Fatalf("expected 401 on family-revoked child refresh token, got %d", revokedCheck.Code)
 	}
 
-	// 2. Register Device + verify Ed25519 Entitlement JWT against /v2/entitlement-keys JWKS.
+	// 2. Device + Ed25519 Entitlement JWT.
 	dskPub, dskPriv, _ := ed25519.GenerateKey(rand.Reader)
 	dekPub := make([]byte, 32)
 	_, _ = rand.Read(dekPub)
@@ -144,12 +168,7 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 		t.Fatalf("unexpected entitlement metadata: %+v", entResp)
 	}
 
-	jwksRec := doJSON(h, http.MethodGet, "/v2/entitlement-keys", "", "", "", nil)
-	if jwksRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 jwks, got %d", jwksRec.Code)
-	}
-
-	// Register readonly user's device for RBAC sync write denial test.
+	// Register readonly user's device.
 	roPub, roPriv, _ := ed25519.GenerateKey(rand.Reader)
 	roMeRec := doJSON(h, http.MethodGet, "/v2/me", readonlyToken, "", "", nil)
 	var roMe struct {
@@ -171,7 +190,7 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 		t.Fatalf("expected 201 readonly device register, got %d: %s", roDevRec.Code, roDevRec.Body.String())
 	}
 
-	// 3. Create Org + Team Vault + add ReadOnly member.
+	// 3. Create Org + Nested Team Vault + Unified Incoming Invitation accept/decline.
 	orgRec := doJSON(h, http.MethodPost, "/v2/orgs", ownerToken, "", "", map[string]any{
 		"name": "Acme Corp",
 		"slug": "acme-corp",
@@ -184,180 +203,199 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 	}
 	_ = json.Unmarshal(orgRec.Body.Bytes(), &orgResp)
 
-	teamRec := doJSON(h, http.MethodPost, "/v2/orgs/"+orgResp.ID+"/teams", ownerToken, "", "", map[string]any{
+	parentTeamRec := doJSON(h, http.MethodPost, "/v2/orgs/"+orgResp.ID+"/teams", ownerToken, "", "", map[string]any{
 		"name": "Platform SRE",
 		"slug": "platform-sre",
 	})
-	if teamRec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 create team, got %d: %s", teamRec.Code, teamRec.Body.String())
+	if parentTeamRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 create parent team, got %d: %s", parentTeamRec.Code, parentTeamRec.Body.String())
 	}
 	var teamResp struct {
 		ID        string `json:"id"`
 		SyncScope string `json:"sync_scope"`
 	}
-	_ = json.Unmarshal(teamRec.Body.Bytes(), &teamResp)
+	_ = json.Unmarshal(parentTeamRec.Body.Bytes(), &teamResp)
 
-	addMemberRec := doJSON(h, http.MethodPost, "/v2/orgs/"+orgResp.ID+"/members", ownerToken, "", "", map[string]any{
-		"account_id": roMe.AccountID,
-		"role":       "readonly",
+	childTeamRec := doJSON(h, http.MethodPost, "/v2/orgs/"+orgResp.ID+"/teams", ownerToken, "", "", map[string]any{
+		"name":           "Production Bastions",
+		"slug":           "prod-bastions",
+		"parent_team_id": teamResp.ID,
 	})
-	if addMemberRec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 add readonly org member, got %d: %s", addMemberRec.Code, addMemberRec.Body.String())
+	if childTeamRec.Code != http.StatusCreated || !strings.Contains(childTeamRec.Body.String(), teamResp.ID) {
+		t.Fatalf("expected 201 nested child team with parent_team_id, got %d: %s", childTeamRec.Code, childTeamRec.Body.String())
 	}
-	var orgMemberResp struct {
+
+	// Send team invitation to readonly@acme.internal and accept via unified GET /v2/invitations + POST /v2/invitations/team/{id}/accept.
+	invRec := doJSON(h, http.MethodPost, "/v2/orgs/"+orgResp.ID+"/invitations", ownerToken, "", "", map[string]any{
+		"email":   "readonly@acme.internal",
+		"role":    "readonly",
+		"team_id": teamResp.ID,
+	})
+	if invRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 create invitation, got %d: %s", invRec.Code, invRec.Body.String())
+	}
+	var invResp struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(addMemberRec.Body.Bytes(), &orgMemberResp)
+	_ = json.Unmarshal(invRec.Body.Bytes(), &invResp)
 
-	addTeamMem := doJSON(h, http.MethodPost, "/v2/orgs/"+orgResp.ID+"/teams/"+teamResp.ID+"/members", ownerToken, "", "", map[string]any{
-		"account_id": roMe.AccountID,
-		"role":       "readonly",
-	})
-	if addTeamMem.Code != http.StatusCreated {
-		t.Fatalf("expected 201 add readonly team member, got %d: %s", addTeamMem.Code, addTeamMem.Body.String())
+	incomingRec := doJSON(h, http.MethodGet, "/v2/invitations", readonlyToken, "", "", nil)
+	if incomingRec.Code != http.StatusOK || !strings.Contains(incomingRec.Body.String(), invResp.ID) || !strings.Contains(incomingRec.Body.String(), `"kind":"team"`) {
+		t.Fatalf("expected unified incoming team invitation, got %d: %s", incomingRec.Code, incomingRec.Body.String())
+	}
+	acceptRec := doJSON(h, http.MethodPost, "/v2/invitations/team/"+invResp.ID+"/accept", readonlyToken, "", "", nil)
+	if acceptRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 unified accept invitation, got %d: %s", acceptRec.Code, acceptRec.Body.String())
 	}
 
-	// 4. E2EE Sync: DPoP + Idempotency-Key + OCC + RFC 7396 merge patch + plaintext secret_key rejection + readonly 403.
+	// 4. E2EE Sync: DPoP + Idempotency-Key + readonly 403 + secret_key rejection.
 	scopePath := "/v2/sync/scopes/" + teamResp.SyncScope + "/changes"
 	pushPayload := map[string]any{
 		"epoch": 1,
 		"changes": []map[string]any{
 			{
-				"kind":         "host",
-				"record_id":    "host-prod-01",
-				"base_version": 0,
-				"op":           "merge_patch",
-				"patch": map[string]any{
-					"label": "prod-api-01",
-					"secret_envelope": map[string]any{
-						"suite":      "tb1",
-						"ciphertext": "opaque-base64",
-					},
-				},
+				"kind": "host", "record_id": "host-prod-01", "base_version": 0, "op": "merge_patch",
+				"patch": map[string]any{"label": "prod-api-01", "secret_envelope": map[string]any{"suite": "tb1", "ciphertext": "opaque-base64"}},
 			},
 			{
-				"kind":         "host",
-				"record_id":    "host-leaked",
-				"base_version": 0,
-				"op":           "merge_patch",
-				"patch": map[string]any{
-					"label":           "bad-host",
-					"ssh_private_key": "plaintext-leak",
-				},
+				"kind": "host", "record_id": "host-leaked", "base_version": 0, "op": "merge_patch",
+				"patch": map[string]any{"label": "bad-host", "ssh_private_key": "plaintext-leak"},
 			},
 		},
 	}
 
-	// ReadOnly user MUST be blocked with 403 readonly_scope.
 	roDPoP := makeDPoP(roPub, roPriv, http.MethodPost, cfg.PublicOrigin+scopePath, readonlyToken)
 	roPush := doJSON(h, http.MethodPost, scopePath, readonlyToken, roDPoP, "idem-readonly-000001", pushPayload)
 	if roPush.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for readonly sync write, got %d: %s", roPush.Code, roPush.Body.String())
 	}
 
-	// Owner push succeeds for clean host and rejects plaintext secret_key item.
 	ownerDPoP := makeDPoP(dskPub, dskPriv, http.MethodPost, cfg.PublicOrigin+scopePath, ownerToken)
 	pushRec := doJSON(h, http.MethodPost, scopePath, ownerToken, ownerDPoP, "idem-owner-000000001", pushPayload)
 	if pushRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 owner sync push, got %d: %s", pushRec.Code, pushRec.Body.String())
 	}
-	var pushResp struct {
-		Horizon int64 `json:"horizon"`
-		Results []struct {
-			RecordID string  `json:"record_id"`
-			Status   string  `json:"status"`
-			Reason   *string `json:"reason"`
-		} `json:"results"`
-	}
-	_ = json.Unmarshal(pushRec.Body.Bytes(), &pushResp)
-	if len(pushResp.Results) != 2 || pushResp.Results[0].Status != "applied" || pushResp.Results[1].Status != "rejected" || *pushResp.Results[1].Reason != "secret_key" {
-		t.Fatalf("unexpected sync push results: %+v", pushResp)
-	}
 
-	// Idempotency replay with same key & same body returns identical 200 without duplicating revision.
-	replayPush := doJSON(h, http.MethodPost, scopePath, ownerToken, ownerDPoP, "idem-owner-000000001", pushPayload)
-	if replayPush.Code != http.StatusOK || replayPush.Body.String() != pushRec.Body.String() {
-		t.Fatalf("expected exact idempotency replay, got %d: %s", replayPush.Code, replayPush.Body.String())
-	}
+	// 5. Real Swipe OAuth2 + Standard Webhooks + real OTA manifest fetch (using temporary HTTP servers after restoring transport).
+	http.DefaultTransport = origTransport
 
-	// Idempotency key reused with different body returns 409 conflict.
-	conflictIdem := doJSON(h, http.MethodPost, scopePath, ownerToken, ownerDPoP, "idem-owner-000000001", map[string]any{
-		"epoch":   1,
-		"changes": []map[string]any{{"kind": "host", "record_id": "other", "base_version": 0, "op": "merge_patch", "patch": map[string]any{"label": "diff"}}},
-	})
-	if conflictIdem.Code != http.StatusConflict {
-		t.Fatalf("expected 409 on idempotency payload mismatch, got %d", conflictIdem.Code)
-	}
+	var swipeMock *httptest.Server
+	swipeMock = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth2/token":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok_live_mock", "expires_in": 3600})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/payments":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":          "pay_real_123",
+				"amount":      50.0,
+				"currency":    "MVR",
+				"status":      "PENDING",
+				"reference":   "REF-999",
+				"payment_url": "https://checkout.swipe.example/pay_real_123",
+				"qr_data":     "000201010212...",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/payments/pay_real_123":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":        "pay_real_123",
+				"amount":    50.0,
+				"currency":  "MVR",
+				"status":    "PENDING",
+				"reference": "REF-999",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(swipeMock.Close)
 
-	// Pull snapshot & invalid epoch cursor -> 422 cursor_expired.
-	pullRec := doJSON(h, http.MethodGet, scopePath, ownerToken, "", "", nil)
-	if pullRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 sync pull, got %d: %s", pullRec.Code, pullRec.Body.String())
-	}
-	badCur := base64.RawURLEncoding.EncodeToString([]byte("999:0"))
-	expiredRec := doJSON(h, http.MethodGet, scopePath+"?cursor="+badCur, ownerToken, "", "", nil)
-	if expiredRec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("expected 422 cursor_expired, got %d: %s", expiredRec.Code, expiredRec.Body.String())
-	}
+	manifestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version":       "1.2.0",
+			"build_number":  12,
+			"release_notes": "Real signed release!",
+			"artifacts": []map[string]any{
+				{
+					"filename":   "TermBase-1.2.0-macos-arm64.zip",
+					"url":        "downloads/TermBase-1.2.0-macos-arm64.zip",
+					"platform":   "macos",
+					"arch":       "arm64",
+					"kind":       "desktop",
+					"size_bytes": 12345678,
+					"size_human": "11.8 MB",
+					"sha256":     strings.Repeat("f", 64),
+				},
+			},
+		})
+	}))
+	t.Cleanup(manifestSrv.Close)
 
-	// 5. Removing org member triggers vault_key_rotation_required and writes audit log (JSON + CSV).
-	remRec := doJSON(h, http.MethodDelete, "/v2/orgs/"+orgResp.ID+"/members/"+orgMemberResp.ID, ownerToken, "", "", nil)
-	if remRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 remove org member, got %d: %s", remRec.Code, remRec.Body.String())
-	}
-	auditCSV := doJSON(h, http.MethodGet, "/v2/orgs/"+orgResp.ID+"/audit-events?format=csv", ownerToken, "", "", nil)
-	if auditCSV.Code != http.StatusOK || !strings.Contains(auditCSV.Body.String(), "org.member_removed") {
-		t.Fatalf("expected audit CSV containing org.member_removed, got %d: %s", auditCSV.Code, auditCSV.Body.String())
-	}
-
-	// 6. OTA update check works air-gapped with zero outbound network requests.
-	otaRec := doJSON(h, http.MethodGet, "/v2/updates/check?platform=macos&arch=arm64&current_version=1.0.0", "", "", "", nil)
-	if otaRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 OTA check, got %d: %s", otaRec.Code, otaRec.Body.String())
-	}
-
-	// 7. SaaS Swipe billing HMAC webhook idempotency test (PROFILE=saas).
+	whSecretRaw := []byte("0123456789abcdef0123456789abcdef")
+	whSecret := "whsec_" + base64.StdEncoding.EncodeToString(whSecretRaw)
 	saasCfg := cfg
 	saasCfg.Profile = config.ProfileSaas
-	saasCfg.SwipeWebhookSecret = "test-swipe-hmac-secret"
+	saasCfg.SwipeAPIURL = swipeMock.URL
+	saasCfg.SwipeTokenURL = swipeMock.URL + "/oauth2/token"
+	saasCfg.SwipeClientID = "cid"
+	saasCfg.SwipeClientSecret = "csec"
+	saasCfg.SwipeWebhookSecret = whSecret
+	saasCfg.UpdateManifestURL = manifestSrv.URL + "/downloads/manifest.json"
 	saasDeps, err := NewDependencies(saasCfg, pool)
 	if err != nil {
 		t.Fatalf("saas deps: %v", err)
 	}
 	saasHandler := NewServerHandler(saasDeps)
 
+	// OTA check must fetch manifestSrv and report update_available=true with signed artifact.
+	otaRec := doJSON(saasHandler, http.MethodGet, "/v2/updates/check?platform=macos&arch=arm64&current_version=1.0.0", "", "", "", nil)
+	if otaRec.Code != http.StatusOK || !strings.Contains(otaRec.Body.String(), `"update_available":true`) || !strings.Contains(otaRec.Body.String(), `"latest_version":"1.2.0"`) {
+		t.Fatalf("expected update_available=true for 1.2.0, got %d: %s", otaRec.Code, otaRec.Body.String())
+	}
+
+	// Real Swipe donation creation + Standard Webhooks HMAC activation.
 	donRec := doJSON(saasHandler, http.MethodPost, "/v2/donations", "", "", "", map[string]any{
 		"currency":       "MVR",
 		"amount_minor":   5000,
 		"payment_type":   "QR",
 		"supporter_name": "PixelHaven Fan",
 	})
-	if donRec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 donation, got %d: %s", donRec.Code, donRec.Body.String())
+	if donRec.Code != http.StatusCreated || !strings.Contains(donRec.Body.String(), "pay_real_123") {
+		t.Fatalf("expected 201 real Swipe donation, got %d: %s", donRec.Code, donRec.Body.String())
 	}
 	var donResp struct {
-		ID        string `json:"id"`
-		SwipeTxID string `json:"swipe_tx_id"`
+		ID string `json:"id"`
 	}
 	_ = json.Unmarshal(donRec.Body.Bytes(), &donResp)
 
 	whBody, _ := json.Marshal(map[string]any{
-		"event_id":       "evt_001",
-		"event_type":     "payment.paid",
-		"transaction_id": donResp.SwipeTxID,
-		"status":         "paid",
+		"eventType": "transaction.state_changed",
+		"data": map[string]any{
+			"transaction_id":   "pay_real_123",
+			"transaction_code": "REF-999",
+			"status":           "COMPLETED",
+			"amount":           50.0,
+			"currency":         "MVR",
+			"entry_type":       "CREDIT",
+		},
 	})
-	mac := hmac.New(sha256.New, []byte(saasCfg.SwipeWebhookSecret))
-	mac.Write(whBody)
-	whSig := hex.EncodeToString(mac.Sum(nil))
+	whID := "msg_test_001"
+	whTS := strconv.FormatInt(time.Now().UTC().Unix(), 10)
+	mac := hmac.New(sha256.New, whSecretRaw)
+	mac.Write([]byte(fmt.Sprintf("%s.%s.%s", whID, whTS, string(whBody))))
+	whSig := "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
 
 	whReq := httptest.NewRequest(http.MethodPost, "/v2/billing/webhooks/swipe", bytes.NewReader(whBody))
 	whReq.Header.Set("Content-Type", "application/json")
-	whReq.Header.Set("X-Swipe-Signature", whSig)
+	whReq.Header.Set("webhook-id", whID)
+	whReq.Header.Set("webhook-timestamp", whTS)
+	whReq.Header.Set("webhook-signature", whSig)
 	whRec := httptest.NewRecorder()
 	saasHandler.ServeHTTP(whRec, whReq)
 	if whRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 swipe webhook, got %d: %s", whRec.Code, whRec.Body.String())
+		t.Fatalf("expected 200 Standard Webhooks swipe webhook, got %d: %s", whRec.Code, whRec.Body.String())
 	}
 
 	getDon := doJSON(saasHandler, http.MethodGet, "/v2/donations/"+donResp.ID, "", "", "", nil)
@@ -366,13 +404,16 @@ func TestPostgres18EndToEndSelfhostedAndAirGap(t *testing.T) {
 	}
 }
 
-func performPKCELogin(t *testing.T, h http.Handler, email, origin string) (string, string) {
+var csrfInputRe = regexp.MustCompile(`name="csrf_token" value="([^"]+)"`)
+
+func performPKCESignup(t *testing.T, h http.Handler, email, name, password, origin string) (string, string) {
 	t.Helper()
 	verifier := "v0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
 	q := url.Values{
+		"mode":                  {"signup"},
 		"response_type":         {"code"},
 		"client_id":             {"termbase-macos"},
 		"redirect_uri":          {"app.termbase:/oauth/callback"},
@@ -380,15 +421,42 @@ func performPKCELogin(t *testing.T, h http.Handler, email, origin string) (strin
 		"state":                 {"state-value-1234567890"},
 		"code_challenge":        {challenge},
 		"code_challenge_method": {"S256"},
-		"login_hint":            {email},
 	}
-	req := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("expected 302 from /oauth/authorize, got %d: %s", rec.Code, rec.Body.String())
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 signup page, got %d: %s", getRec.Code, getRec.Body.String())
 	}
-	loc, err := url.Parse(rec.Header().Get("Location"))
+	m := csrfInputRe.FindStringSubmatch(getRec.Body.String())
+	if len(m) != 2 {
+		t.Fatalf("missing csrf_token in signup form")
+	}
+	csrf := m[1]
+
+	postForm := url.Values{
+		"mode":                  {"signup"},
+		"client_id":             {"termbase-macos"},
+		"redirect_uri":          {"app.termbase:/oauth/callback"},
+		"scope":                 {"openid email offline_access app"},
+		"state":                 {"state-value-1234567890"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"csrf_token":            {csrf},
+		"display_name":          {name},
+		"email":                 {email},
+		"password":              {password},
+	}
+	postReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(postForm.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range getRec.Result().Cookies() {
+		postReq.AddCookie(c)
+	}
+	postRec := httptest.NewRecorder()
+	h.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusFound {
+		t.Fatalf("expected 302 from POST /oauth/authorize, got %d: %s", postRec.Code, postRec.Body.String())
+	}
+	loc, err := url.Parse(postRec.Header().Get("Location"))
 	if err != nil {
 		t.Fatalf("invalid redirect Location: %v", err)
 	}

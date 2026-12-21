@@ -1,24 +1,21 @@
 // Package oauth implements OAuth2 Authorization Code + PKCE (S256), RFC 9207 iss,
 // RFC 9728 discovery metadata, single-use rotating refresh tokens with reuse detection,
-// and RFC 7009 token-family revocation.
+// strict redirect_uri allowlisting, and RFC 7009 token-family revocation.
 package oauth
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	tbcrypto "github.com/Pixel-Haven/TermBase/cloud/internal/crypto"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/entitlements"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/identity"
 )
@@ -42,24 +39,36 @@ type TokenResponse struct {
 	Scope        string `json:"scope"`
 }
 
-// ErrInvalidGrant indicates invalid PKCE verifier, expired/reused code, or revoked refresh token.
-var ErrInvalidGrant = errors.New("invalid_grant")
+// Sentinel OAuth2 errors.
+var (
+	ErrInvalidGrant       = errors.New("invalid_grant")
+	ErrInvalidRedirectURI = errors.New("invalid redirect_uri")
+	ErrInvalidRequest     = errors.New("invalid_request")
+)
 
 // Service handles OAuth2 PKCE issuance, token rotation, and family revocation.
 type Service struct {
-	pool     *pgxpool.Pool
-	signer   *entitlements.Signer
-	accounts *identity.Store
-	nowFn    func() time.Time
+	pool           *pgxpool.Pool
+	signer         *entitlements.Signer
+	accounts       *identity.Store
+	allowedOrigins []string
+	nowFn          func() time.Time
 }
 
-// NewService creates an OAuth2 Service.
-func NewService(pool *pgxpool.Pool, signer *entitlements.Signer, accounts *identity.Store) *Service {
+// NewService creates an OAuth2 Service with explicit allowed HTTPS redirect origins.
+func NewService(pool *pgxpool.Pool, signer *entitlements.Signer, accounts *identity.Store, allowedOrigins ...string) *Service {
+	normalized := make([]string, 0, len(allowedOrigins))
+	for _, raw := range allowedOrigins {
+		if norm, ok := normalizeOrigin(raw); ok {
+			normalized = append(normalized, norm)
+		}
+	}
 	return &Service{
-		pool:     pool,
-		signer:   signer,
-		accounts: accounts,
-		nowFn:    time.Now,
+		pool:           pool,
+		signer:         signer,
+		accounts:       accounts,
+		allowedOrigins: normalized,
+		nowFn:          time.Now,
 	}
 }
 
@@ -68,49 +77,117 @@ func IsValidClientID(clientID string) bool {
 	return slices.Contains(PublicClientIDs, clientID)
 }
 
-// IsValidRedirectURI enforces native custom-scheme, RFC 8252 loopback, or HTTPS callback URIs.
-func IsValidRedirectURI(raw string) bool {
+// IsValidRedirectURI strictly enforces native custom-scheme (`app.termbase:/oauth/callback`
+// or `app.termbase://oauth/callback`), RFC 8252 loopback HTTP, or explicitly allowlisted HTTPS origins.
+func IsValidRedirectURI(raw string, allowedOrigins ...string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" {
+	if err != nil || u.Scheme == "" || u.User != nil || u.Fragment != "" {
 		return false
 	}
-	switch u.Scheme {
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
 	case "app.termbase":
-		return u.Path == "/oauth/callback"
+		// Accept both RFC 8252 single-slash (`app.termbase:/oauth/callback`)
+		// and double-slash (`app.termbase://oauth/callback`).
+		if u.Host == "" && u.Path == "/oauth/callback" {
+			return true
+		}
+		if strings.EqualFold(u.Host, "oauth") && u.Path == "/callback" {
+			return true
+		}
+		return false
 	case "http":
-		host := u.Hostname()
+		host := strings.ToLower(u.Hostname())
 		return host == "127.0.0.1" || host == "::1" || host == "localhost"
 	case "https":
-		return u.Host != ""
+		origin, ok := normalizeOrigin(raw)
+		if !ok {
+			return false
+		}
+		for _, allowed := range allowedOrigins {
+			if norm, valid := normalizeOrigin(allowed); valid && norm == origin {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}
 }
 
+func normalizeOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil {
+		return "", false
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host), true
+}
+
+// ValidateAuthorizeParams checks all OAuth2 PKCE (S256) authorization parameters against strict policy.
+func (s *Service) ValidateAuthorizeParams(clientID, redirectURI, _ string, state, codeChallenge, method string) error {
+	if !IsValidClientID(clientID) {
+		return fmt.Errorf("%w: unsupported client_id %q", ErrInvalidRequest, clientID)
+	}
+	if !IsValidRedirectURI(redirectURI, s.allowedOrigins...) {
+		return fmt.Errorf("%w: redirect_uri is not allowed", ErrInvalidRedirectURI)
+	}
+	if method != "S256" {
+		return fmt.Errorf("%w: code_challenge_method must be S256", ErrInvalidRequest)
+	}
+	if len(codeChallenge) < 43 || len(codeChallenge) > 128 {
+		return fmt.Errorf("%w: invalid PKCE S256 code_challenge length", ErrInvalidRequest)
+	}
+	if len(state) < 16 || len(state) > 512 {
+		return fmt.Errorf("%w: state must be at least 16 characters", ErrInvalidRequest)
+	}
+	return nil
+}
+
 // IssueAuthorizationCode stores a short-lived (5m) single-use PKCE S256 authorization code.
 func (s *Service) IssueAuthorizationCode(ctx context.Context, accountID, clientID, redirectURI, scope, codeChallenge string) (string, error) {
 	if !IsValidClientID(clientID) {
-		return "", fmt.Errorf("unsupported client_id %q", clientID)
+		return "", fmt.Errorf("%w: unsupported client_id %q", ErrInvalidRequest, clientID)
 	}
-	if !IsValidRedirectURI(redirectURI) {
-		return "", fmt.Errorf("invalid redirect_uri %q", redirectURI)
+	if !IsValidRedirectURI(redirectURI, s.allowedOrigins...) {
+		return "", fmt.Errorf("%w: redirect_uri is not allowed", ErrInvalidRedirectURI)
 	}
 	if len(codeChallenge) < 43 || len(codeChallenge) > 128 {
-		return "", errors.New("invalid PKCE S256 code_challenge length")
+		return "", fmt.Errorf("%w: invalid PKCE S256 code_challenge length", ErrInvalidRequest)
 	}
-	code, err := randomSecret(32)
+	code, err := tbcrypto.RandomTokenBase64URL(32)
 	if err != nil {
 		return "", err
 	}
 	now := s.nowFn().UTC()
+	if scope == "" {
+		scope = "openid email offline_access app"
+	}
 	_, err = s.pool.Exec(ctx, `
 		INSERT INTO oauth_auth_codes (code_hash, account_id, client_id, redirect_uri, scope, code_challenge, auth_time, expires_at)
 		VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8)
-	`, hashToken(code), accountID, clientID, redirectURI, scope, codeChallenge, now, now.Add(5*time.Minute))
+	`, tbcrypto.SHA256Hex([]byte(code)), accountID, clientID, redirectURI, scope, codeChallenge, now, now.Add(5*time.Minute))
 	if err != nil {
 		return "", err
 	}
 	return code, nil
+}
+
+// IssueAuthorizationCodeRedirect mints a single-use authorization code and returns the safe RFC 9207 redirect URL.
+func (s *Service) IssueAuthorizationCodeRedirect(ctx context.Context, accountID, clientID, redirectURI, scope, state, codeChallenge string) (string, string, error) {
+	code, err := s.IssueAuthorizationCode(ctx, accountID, clientID, redirectURI, scope, codeChallenge)
+	if err != nil {
+		return "", "", err
+	}
+	u, err := url.Parse(redirectURI)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: malformed redirect_uri", ErrInvalidRedirectURI)
+	}
+	q := u.Query()
+	q.Set("code", code)
+	q.Set("state", state)
+	q.Set("iss", s.signer.Issuer())
+	u.RawQuery = q.Encode()
+	return code, u.String(), nil
 }
 
 // ExchangeAuthorizationCode verifies PKCE S256 and mints an access JWT + rotating refresh token.
@@ -124,6 +201,7 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, clientID, code,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	codeHash := tbcrypto.SHA256Hex([]byte(code))
 	var accountID, storedClient, storedRedirect, scope, challenge string
 	var authTime, expiresAt time.Time
 	var usedAt *time.Time
@@ -132,7 +210,7 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, clientID, code,
 		FROM oauth_auth_codes
 		WHERE code_hash = $1
 		FOR UPDATE
-	`, hashToken(code)).Scan(&accountID, &storedClient, &storedRedirect, &scope, &challenge, &authTime, &expiresAt, &usedAt)
+	`, codeHash).Scan(&accountID, &storedClient, &storedRedirect, &scope, &challenge, &authTime, &expiresAt, &usedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TokenResponse{}, ErrInvalidGrant
 	}
@@ -144,13 +222,11 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, clientID, code,
 	if usedAt != nil || now.After(expiresAt) || storedClient != clientID || storedRedirect != redirectURI {
 		return TokenResponse{}, ErrInvalidGrant
 	}
-
-	computed := pkceS256(codeVerifier)
-	if subtle.ConstantTimeCompare([]byte(computed), []byte(challenge)) != 1 {
+	if !tbcrypto.VerifyPKCES256(codeVerifier, challenge) {
 		return TokenResponse{}, ErrInvalidGrant
 	}
 
-	if _, err := tx.Exec(ctx, `UPDATE oauth_auth_codes SET used_at = $1 WHERE code_hash = $2`, now, hashToken(code)); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE oauth_auth_codes SET used_at = $1 WHERE code_hash = $2`, now, codeHash); err != nil {
 		return TokenResponse{}, err
 	}
 
@@ -159,14 +235,14 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, clientID, code,
 		return TokenResponse{}, ErrInvalidGrant
 	}
 
-	refreshToken, err := randomSecret(32)
+	refreshToken, err := tbcrypto.RandomTokenBase64URL(32)
 	if err != nil {
 		return TokenResponse{}, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO oauth_refresh_tokens (token_hash, family_id, account_id, client_id, scope, auth_time, expires_at)
 		VALUES ($1, uuidv7(), $2::uuid, $3, $4, $5, $6)
-	`, hashToken(refreshToken), accountID, clientID, scope, authTime, now.Add(30*24*time.Hour)); err != nil {
+	`, tbcrypto.SHA256Hex([]byte(refreshToken)), accountID, clientID, scope, authTime, now.Add(30*24*time.Hour)); err != nil {
 		return TokenResponse{}, err
 	}
 
@@ -206,7 +282,7 @@ func (s *Service) RotateRefreshToken(ctx context.Context, clientID, rawRefresh s
 		FROM oauth_refresh_tokens
 		WHERE token_hash = $1
 		FOR UPDATE
-	`, hashToken(rawRefresh)).Scan(&tokenID, &familyID, &accountID, &storedClient, &scope, &authTime, &expiresAt, &usedAt, &revokedAt)
+	`, tbcrypto.SHA256Hex([]byte(rawRefresh))).Scan(&tokenID, &familyID, &accountID, &storedClient, &scope, &authTime, &expiresAt, &usedAt, &revokedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TokenResponse{}, ErrInvalidGrant
 	}
@@ -215,7 +291,7 @@ func (s *Service) RotateRefreshToken(ctx context.Context, clientID, rawRefresh s
 	}
 
 	now := s.nowFn().UTC()
-	// Reuse detection: presenting an already-used refresh token compromises the family -> revoke ALL tokens in family!
+	// Reuse detection: presenting an already-used refresh token compromises the family -> revoke ALL tokens in family.
 	if usedAt != nil {
 		_, _ = tx.Exec(ctx, `UPDATE oauth_refresh_tokens SET revoked_at = COALESCE(revoked_at, $1) WHERE family_id = $2::uuid`, now, familyID)
 		_ = tx.Commit(ctx)
@@ -234,14 +310,14 @@ func (s *Service) RotateRefreshToken(ctx context.Context, clientID, rawRefresh s
 		return TokenResponse{}, ErrInvalidGrant
 	}
 
-	nextRefresh, err := randomSecret(32)
+	nextRefresh, err := tbcrypto.RandomTokenBase64URL(32)
 	if err != nil {
 		return TokenResponse{}, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO oauth_refresh_tokens (token_hash, family_id, account_id, client_id, scope, auth_time, expires_at)
 		VALUES ($1, $2::uuid, $3::uuid, $4, $5, $6, $7)
-	`, hashToken(nextRefresh), familyID, accountID, clientID, scope, authTime, now.Add(30*24*time.Hour)); err != nil {
+	`, tbcrypto.SHA256Hex([]byte(nextRefresh)), familyID, accountID, clientID, scope, authTime, now.Add(30*24*time.Hour)); err != nil {
 		return TokenResponse{}, err
 	}
 
@@ -273,24 +349,6 @@ func (s *Service) RevokeToken(ctx context.Context, rawToken string) error {
 		WHERE family_id IN (
 			SELECT family_id FROM oauth_refresh_tokens WHERE token_hash = $2
 		)
-	`, now, hashToken(rawToken))
+	`, now, tbcrypto.SHA256Hex([]byte(rawToken)))
 	return err
-}
-
-func pkceS256(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-func hashToken(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
-}
-
-func randomSecret(numBytes int) (string, error) {
-	buf := make([]byte, numBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
 }

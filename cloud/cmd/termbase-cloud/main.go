@@ -81,6 +81,7 @@ func runBootstrap(args []string) error {
 	fs := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
 	email := fs.String("email", "", "Initial owner email address")
 	name := fs.String("name", "", "Initial owner display name")
+	password := fs.String("password", "", "Initial owner password (min 10 characters)")
 	orgName := fs.String("org", "Default Organization", "Initial organization name")
 	orgSlug := fs.String("slug", "default-org", "Initial organization slug")
 	if err := fs.Parse(args); err != nil {
@@ -106,7 +107,7 @@ func runBootstrap(args []string) error {
 	if _, err := db.MigrateUp(ctx, pool); err != nil {
 		return err
 	}
-	acc, orgID, err := identity.NewStore(pool).BootstrapOwner(ctx, *email, *name, *orgName, *orgSlug)
+	acc, orgID, err := identity.NewStore(pool).BootstrapOwner(ctx, *email, *name, *password, *orgName, *orgSlug)
 	if err != nil {
 		return err
 	}
@@ -144,6 +145,8 @@ func runServe() error {
 		"profile", cfg.Profile,
 		"listen_addr", cfg.ListenAddr,
 		"billing_enabled", cfg.BillingEnabled(),
+		"google_oauth_enabled", cfg.GoogleOAuthEnabled(),
+		"swipe_configured", cfg.SwipeConfigured(),
 		"ai_free_relay_enabled", cfg.AIFreeRelayEnabled(),
 		"ota_updates_enabled", cfg.OTAUpdatesEnabled(),
 	)

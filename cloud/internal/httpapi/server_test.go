@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Pixel-Haven/TermBase/cloud/internal/config"
+	"github.com/Pixel-Haven/TermBase/cloud/internal/oauth"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/problem"
 )
 
@@ -19,7 +20,7 @@ func TestHealthAndReadinessEndpoints(t *testing.T) {
 		Profile:      config.ProfileSelfhosted,
 		ListenAddr:   ":8080",
 		PublicOrigin: "https://termbase.acme.internal",
-		Version:      "0.1.0-test",
+		Version:      "1.0.0-test",
 	}
 
 	h := NewHandler(cfg, func(context.Context) error { return nil })
@@ -50,14 +51,14 @@ func TestHealthAndReadinessEndpoints(t *testing.T) {
 	}
 }
 
-func TestSelfhostedUnmountsBillingAndDonationRoutes(t *testing.T) {
+func TestSelfhostedUnmountsBillingAndDisablesGoogleByDefault(t *testing.T) {
 	t.Parallel()
 
 	selfhosted := NewHandler(config.Config{
 		Profile:      config.ProfileSelfhosted,
 		ListenAddr:   ":8080",
 		PublicOrigin: "https://termbase.acme.internal",
-		Version:      "0.1.0-test",
+		Version:      "1.0.0-test",
 	}, nil)
 
 	for _, path := range []string{"/v2/pricing", "/v2/billing/checkout", "/v2/donations"} {
@@ -72,11 +73,29 @@ func TestSelfhostedUnmountsBillingAndDonationRoutes(t *testing.T) {
 		}
 	}
 
+	// Auth providers endpoint must advertise google:false when unset.
+	provReq := httptest.NewRequest(http.MethodGet, "/v2/auth/providers", nil)
+	provRec := httptest.NewRecorder()
+	selfhosted.ServeHTTP(provRec, provReq)
+	if provRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 from /v2/auth/providers, got %d", provRec.Code)
+	}
+	var prov struct {
+		Password bool `json:"password"`
+		Google   bool `json:"google"`
+	}
+	if err := json.Unmarshal(provRec.Body.Bytes(), &prov); err != nil {
+		t.Fatalf("decode providers: %v", err)
+	}
+	if !prov.Password || prov.Google {
+		t.Fatalf("unexpected selfhosted providers: %+v", prov)
+	}
+
 	saas := NewHandler(config.Config{
 		Profile:      config.ProfileSaas,
 		ListenAddr:   ":8080",
 		PublicOrigin: "https://api.termbase.app",
-		Version:      "0.1.0-test",
+		Version:      "1.0.0-test",
 	}, nil)
 	req := httptest.NewRequest(http.MethodGet, "/v2/pricing", nil)
 	rec := httptest.NewRecorder()
@@ -84,12 +103,42 @@ func TestSelfhostedUnmountsBillingAndDonationRoutes(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 from /v2/pricing in PROFILE=saas, got %d", rec.Code)
 	}
-
 	var catalog map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &catalog); err != nil {
 		t.Fatalf("invalid JSON from /v2/pricing: %v", err)
 	}
 	if _, ok := catalog["plans"]; !ok {
 		t.Fatal("expected plans field in /v2/pricing response")
+	}
+	if ready, _ := catalog["checkout_ready"].(bool); ready {
+		t.Fatal("expected checkout_ready=false when Swipe OAuth credentials are unset")
+	}
+}
+
+func TestStrictOAuthRedirectAllowlist(t *testing.T) {
+	t.Parallel()
+
+	allowed := []string{"https://account.termbase.app", "https://termbase.app"}
+	cases := []struct {
+		uri  string
+		want bool
+	}{
+		{"app.termbase:/oauth/callback", true},
+		{"app.termbase://oauth/callback", true},
+		{"app.termbase://evil/callback", false},
+		{"http://127.0.0.1:43123/cb", true},
+		{"http://localhost:8787/portal.html", true},
+		{"http://[::1]:9000/cb", true},
+		{"http://evil.example/cb", false},
+		{"https://account.termbase.app/portal.html", true},
+		{"https://termbase.app/portal", true},
+		{"https://evil.example/steal", false},
+		{"https://account.termbase.app.evil.example/cb", false},
+		{"javascript:alert(1)", false},
+	}
+	for _, tc := range cases {
+		if got := oauth.IsValidRedirectURI(tc.uri, allowed...); got != tc.want {
+			t.Errorf("IsValidRedirectURI(%q) = %v, want %v", tc.uri, got, tc.want)
+		}
 	}
 }

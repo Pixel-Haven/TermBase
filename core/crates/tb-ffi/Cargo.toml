@@ -11,7 +11,7 @@ homepage.workspace = true
 
 publish = false
 [lib]
-crate-type = ["rlib", "staticlib"]
+crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
 serde_json.workspace = true

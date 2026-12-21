@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+publish = false
 [dependencies]
 serde.workspace = true
 serialport.workspace = true

@@ -14,12 +14,13 @@ use state::LinuxWorkbenchState;
 use tb_core::{CORE_VERSION, ThemeVariant};
 #[cfg(any(feature = "gtk4-ui", test))]
 use tb_core::{EnvironmentTier, SafeModeLevel};
+#[cfg(not(feature = "gtk4-ui"))]
 use tb_term::{TerminalDimensions, TerminalEmulator};
 
 fn main() -> ExitCode {
     #[cfg(feature = "gtk4-ui")]
     {
-        return launch_gtk_app();
+        launch_gtk_app()
     }
     #[cfg(not(feature = "gtk4-ui"))]
     {
@@ -41,6 +42,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(feature = "gtk4-ui")]
+#[allow(clippy::too_many_lines)]
 fn launch_gtk_app() -> ExitCode {
     use std::cell::RefCell;
     use std::rc::Rc;

@@ -537,6 +537,7 @@ struct OrgsAndTeamsPanel: View {
     }
 }
 
+@MainActor
 private func emptyPlaceholder(_ message: String) -> some View {
     VStack {
         Spacer()

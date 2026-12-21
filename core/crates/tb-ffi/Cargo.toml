@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+publish = false
 [lib]
 crate-type = ["rlib", "staticlib"]
 

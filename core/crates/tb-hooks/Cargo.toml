@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+publish = false
 [dependencies]
 aws-lc-rs.workspace = true
 serde.workspace = true

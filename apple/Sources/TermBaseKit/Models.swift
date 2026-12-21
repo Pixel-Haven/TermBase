@@ -1,0 +1,651 @@
+import Foundation
+
+public enum VaultRole: String, CaseIterable, Codable, Sendable {
+    case owner = "Owner"
+    case admin = "Admin"
+    case member = "Member"
+    case readonly = "ReadOnly"
+
+    public var canWrite: Bool { self != .readonly }
+}
+
+public enum ConnectionProtocol: String, CaseIterable, Codable, Sendable {
+    case ssh = "SSH"
+    case mosh = "MOSH"
+    case telnet = "TELNET"
+    case serial = "SERIAL"
+    case localPty = "PTY"
+    case awsSsm = "SSM"
+    case kubectlExec = "K8S"
+
+    public var rustWire: String {
+        switch self {
+        case .ssh: return "ssh"
+        case .mosh: return "mosh"
+        case .telnet: return "telnet"
+        case .serial: return "serial"
+        case .localPty: return "local_pty"
+        case .awsSsm: return "aws_ssm"
+        case .kubectlExec: return "kubectl_exec"
+        }
+    }
+
+    public static func fromRustWire(_ raw: String) -> ConnectionProtocol {
+        switch raw {
+        case "mosh": return .mosh
+        case "telnet": return .telnet
+        case "serial": return .serial
+        case "local_pty": return .localPty
+        case "aws_ssm": return .awsSsm
+        case "kubectl_exec": return .kubectlExec
+        default: return .ssh
+        }
+    }
+
+    public var defaultPort: UInt16 {
+        switch self {
+        case .ssh, .mosh: return 22
+        case .telnet: return 23
+        default: return 0
+        }
+    }
+}
+
+public enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
+    case hosts = "Hosts"
+    case sftp = "SFTP"
+    case portForwarding = "Port Forwarding"
+    case keychain = "Keychain"
+    case snippets = "Snippets"
+    case workspaces = "Workspaces"
+    case knownHosts = "Known Hosts"
+    case orgsAndTeams = "Org & Team Vaults"
+
+    public var id: String { rawValue }
+
+    public var systemImage: String {
+        switch self {
+        case .hosts: return "server.rack"
+        case .sftp: return "folder.badge.gearshape"
+        case .portForwarding: return "point.3.connected.trianglepath.dotted"
+        case .keychain: return "key.fill"
+        case .snippets: return "text.insert"
+        case .workspaces: return "rectangle.split.2x2"
+        case .knownHosts: return "checkmark.shield"
+        case .orgsAndTeams: return "person.3.fill"
+        }
+    }
+}
+
+public struct SavedHost: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var vaultId: String
+    public var groupId: String?
+    public var label: String
+    public var username: String
+    public var address: String
+    public var port: UInt16
+    public var protocolKind: ConnectionProtocol
+    public var environment: EnvironmentTier
+    public var safeMode: SafeModeLevel
+    public var groupName: String
+    public var jumpSummary: String
+    public var keychainItemId: String?
+    public var tags: [String]
+    public var favorite: Bool
+    public var notes: String
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        vaultId: String = "personal",
+        groupId: String? = nil,
+        label: String,
+        username: String,
+        address: String,
+        port: UInt16 = 22,
+        protocolKind: ConnectionProtocol = .ssh,
+        environment: EnvironmentTier = .default,
+        safeMode: SafeModeLevel = .guarded,
+        groupName: String = "General",
+        jumpSummary: String = "Direct",
+        keychainItemId: String? = nil,
+        tags: [String] = [],
+        favorite: Bool = false,
+        notes: String = ""
+    ) {
+        self.id = id
+        self.vaultId = vaultId
+        self.groupId = groupId
+        self.label = label
+        self.username = username
+        self.address = address
+        self.port = port
+        self.protocolKind = protocolKind
+        self.environment = environment
+        self.safeMode = safeMode
+        self.groupName = groupName
+        self.jumpSummary = jumpSummary
+        self.keychainItemId = keychainItemId
+        self.tags = tags
+        self.favorite = favorite
+        self.notes = notes
+    }
+
+    public func toRustDict() -> [String: Any] {
+        let sm: String = {
+            switch safeMode {
+            case .off: return "off"
+            case .alert: return "alert"
+            case .guarded: return "guarded"
+            }
+        }()
+        var d: [String: Any] = [
+            "id": id,
+            "vault_id": vaultId,
+            "label": label,
+            "protocol": protocolKind.rustWire,
+            "address": address,
+            "environment": environment.rawValue,
+            "safe_mode": sm,
+            "jump_chain": [] as [[String: Any]],
+            "agent_forwarding": false,
+            "tags": tags,
+            "favorite": favorite,
+        ]
+        if let groupId { d["group_id"] = groupId }
+        if port > 0 { d["port"] = Int(port) }
+        if !username.isEmpty { d["username"] = username }
+        if let keychainItemId, !keychainItemId.isEmpty { d["keychain_item_id"] = keychainItemId }
+        if !notes.isEmpty { d["notes"] = notes }
+        return d
+    }
+
+    public static func fromRustDict(_ d: [String: Any]) -> SavedHost? {
+        guard let id = d["id"] as? String,
+              let label = d["label"] as? String,
+              let address = d["address"] as? String
+        else { return nil }
+        let proto = ConnectionProtocol.fromRustWire(d["protocol"] as? String ?? "ssh")
+        let envRaw = d["environment"] as? String ?? "default"
+        let env = EnvironmentTier(rawValue: envRaw) ?? .default
+        let sm: SafeModeLevel = {
+            switch d["safe_mode"] as? String {
+            case "off": return .off
+            case "alert": return .alert
+            case "guarded": return .guarded
+            default:
+                return env == .production ? .guarded : (env == .staging ? .alert : .off)
+            }
+        }()
+        let port = UInt16(clamping: (d["port"] as? Int) ?? Int(proto.defaultPort))
+        let jumps = (d["jump_chain"] as? [[String: Any]]) ?? []
+        let jumpSummary = jumps.first.flatMap { $0["hostname"] as? String }.map { "via \($0)" }
+            ?? (proto == .localPty ? "Unix openpty" : "Direct")
+        return SavedHost(
+            id: id,
+            vaultId: d["vault_id"] as? String ?? "personal",
+            groupId: d["group_id"] as? String,
+            label: label,
+            username: d["username"] as? String ?? "",
+            address: address,
+            port: port,
+            protocolKind: proto,
+            environment: env,
+            safeMode: sm,
+            groupName: (d["group_id"] as? String) ?? (proto == .localPty ? "Local" : "General"),
+            jumpSummary: jumpSummary,
+            keychainItemId: d["keychain_item_id"] as? String,
+            tags: (d["tags"] as? [String]) ?? [],
+            favorite: (d["favorite"] as? Bool) ?? false,
+            notes: (d["notes"] as? String) ?? ""
+        )
+    }
+}
+
+public enum TunnelDirectionKind: String, CaseIterable, Sendable {
+    case local = "Local -L"
+    case remote = "Remote -R"
+    case dynamicSocks5 = "Dynamic -D"
+
+    public var rustWire: String {
+        switch self {
+        case .local: return "local"
+        case .remote: return "remote"
+        case .dynamicSocks5: return "dynamic_socks5"
+        }
+    }
+
+    public static func fromRustWire(_ raw: String) -> TunnelDirectionKind {
+        switch raw {
+        case "remote": return .remote
+        case "dynamic_socks5": return .dynamicSocks5
+        default: return .local
+        }
+    }
+}
+
+public struct PortForwardRule: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var vaultId: String
+    public var hostId: String
+    public var label: String
+    public var direction: TunnelDirectionKind
+    public var bindAddress: String
+    public var bindPort: UInt16
+    public var targetHost: String
+    public var targetPort: UInt16
+    public var autoStart: Bool
+    public var active: Bool
+    public var environment: EnvironmentTier
+    public var bytesRx: UInt64 = 0
+    public var bytesTx: UInt64 = 0
+    public var activeConnections: Int = 0
+    public var lastError: String?
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        vaultId: String = "personal",
+        hostId: String,
+        label: String,
+        direction: TunnelDirectionKind = .local,
+        bindAddress: String = "127.0.0.1",
+        bindPort: UInt16,
+        targetHost: String = "",
+        targetPort: UInt16 = 0,
+        autoStart: Bool = false,
+        active: Bool = false,
+        environment: EnvironmentTier = .default
+    ) {
+        self.id = id
+        self.vaultId = vaultId
+        self.hostId = hostId
+        self.label = label
+        self.direction = direction
+        self.bindAddress = bindAddress
+        self.bindPort = bindPort
+        self.targetHost = targetHost
+        self.targetPort = targetPort
+        self.autoStart = autoStart
+        self.active = active
+        self.environment = environment
+    }
+
+    public var bindEndpoint: String { "\(bindAddress):\(bindPort)" }
+    public var targetEndpoint: String {
+        direction == .dynamicSocks5 ? "Dynamic SOCKS5" : "\(targetHost):\(targetPort)"
+    }
+
+    public func toRustDict() -> [String: Any] {
+        var d: [String: Any] = [
+            "id": id,
+            "vault_id": vaultId,
+            "host_id": hostId,
+            "label": label,
+            "direction": direction.rustWire,
+            "bind_address": bindAddress,
+            "bind_port": Int(bindPort),
+            "auto_start": autoStart,
+        ]
+        if direction != .dynamicSocks5 {
+            d["target_host"] = targetHost
+            d["target_port"] = Int(targetPort)
+        }
+        return d
+    }
+
+    public static func fromRustDict(_ d: [String: Any], hosts: [SavedHost]) -> PortForwardRule? {
+        guard let id = d["id"] as? String,
+              let label = d["label"] as? String,
+              let hostId = d["host_id"] as? String,
+              let bindPort = d["bind_port"] as? Int
+        else { return nil }
+        let env = hosts.first(where: { $0.id == hostId })?.environment ?? .default
+        return PortForwardRule(
+            id: id,
+            vaultId: d["vault_id"] as? String ?? "personal",
+            hostId: hostId,
+            label: label,
+            direction: TunnelDirectionKind.fromRustWire(d["direction"] as? String ?? "local"),
+            bindAddress: d["bind_address"] as? String ?? "127.0.0.1",
+            bindPort: UInt16(clamping: bindPort),
+            targetHost: d["target_host"] as? String ?? "",
+            targetPort: UInt16(clamping: (d["target_port"] as? Int) ?? 0),
+            autoStart: (d["auto_start"] as? Bool) ?? false,
+            active: false,
+            environment: env
+        )
+    }
+}
+
+public struct KeychainEntry: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var vaultId: String
+    public var label: String
+    public var kind: String
+    public var defaultUsername: String
+    public var publicKeyFingerprint: String
+    public var hardwareBacked: Bool
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        vaultId: String = "personal",
+        label: String,
+        kind: String = "ed25519",
+        defaultUsername: String = "",
+        publicKeyFingerprint: String = "",
+        hardwareBacked: Bool = false
+    ) {
+        self.id = id
+        self.vaultId = vaultId
+        self.label = label
+        self.kind = kind
+        self.defaultUsername = defaultUsername
+        self.publicKeyFingerprint = publicKeyFingerprint
+        self.hardwareBacked = hardwareBacked
+    }
+
+    public func toRustDict() -> [String: Any] {
+        var d: [String: Any] = [
+            "id": id,
+            "vault_id": vaultId,
+            "label": label,
+            "kind": kind,
+            "hardware_backed": hardwareBacked,
+        ]
+        if !defaultUsername.isEmpty { d["default_username"] = defaultUsername }
+        if !publicKeyFingerprint.isEmpty { d["public_key_fingerprint"] = publicKeyFingerprint }
+        return d
+    }
+
+    public static func fromRustDict(_ d: [String: Any]) -> KeychainEntry? {
+        guard let id = d["id"] as? String, let label = d["label"] as? String else { return nil }
+        return KeychainEntry(
+            id: id,
+            vaultId: d["vault_id"] as? String ?? "personal",
+            label: label,
+            kind: d["kind"] as? String ?? "ed25519",
+            defaultUsername: d["default_username"] as? String ?? "",
+            publicKeyFingerprint: d["public_key_fingerprint"] as? String ?? "",
+            hardwareBacked: (d["hardware_backed"] as? Bool) ?? false
+        )
+    }
+}
+
+public struct SnippetItem: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var vaultId: String
+    public var name: String
+    public var folder: String
+    public var body: String
+    public var executeImmediately: Bool
+    public var tags: [String]
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        vaultId: String = "personal",
+        name: String,
+        folder: String = "Ops",
+        body: String,
+        executeImmediately: Bool = false,
+        tags: [String] = []
+    ) {
+        self.id = id
+        self.vaultId = vaultId
+        self.name = name
+        self.folder = folder
+        self.body = body
+        self.executeImmediately = executeImmediately
+        self.tags = tags
+    }
+
+    public func toRustDict() -> [String: Any] {
+        var d: [String: Any] = [
+            "id": id,
+            "vault_id": vaultId,
+            "name": name,
+            "body": body,
+            "execute_immediately": executeImmediately,
+            "tags": tags,
+        ]
+        if !folder.isEmpty { d["folder"] = folder }
+        return d
+    }
+
+    public static func fromRustDict(_ d: [String: Any]) -> SnippetItem? {
+        guard let id = d["id"] as? String,
+              let name = d["name"] as? String,
+              let body = d["body"] as? String
+        else { return nil }
+        return SnippetItem(
+            id: id,
+            vaultId: d["vault_id"] as? String ?? "personal",
+            name: name,
+            folder: d["folder"] as? String ?? "Ops",
+            body: body,
+            executeImmediately: (d["execute_immediately"] as? Bool) ?? false,
+            tags: (d["tags"] as? [String]) ?? []
+        )
+    }
+}
+
+public struct SavedWorkspace: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var name: String
+    public var hostIds: [String]
+    public var splitAxis: String
+
+    public init(id: String = UUID().uuidString.lowercased(), name: String, hostIds: [String], splitAxis: String = "vertical") {
+        self.id = id
+        self.name = name
+        self.hostIds = hostIds
+        self.splitAxis = splitAxis
+    }
+
+    public func toRustDict() -> [String: Any] {
+        let leafNodes: [[String: Any]] = hostIds.enumerated().map { idx, hid in
+            ["node": "leaf", "pane_id": "p\(idx)", "host_id": hid]
+        }
+        let root: [String: Any]
+        if leafNodes.count >= 2 {
+            root = [
+                "node": "split",
+                "axis": splitAxis,
+                "ratio_bps": 5000,
+                "first": leafNodes[0],
+                "second": leafNodes[1],
+            ]
+        } else if let first = leafNodes.first {
+            root = first
+        } else {
+            root = ["node": "leaf", "pane_id": "p0"]
+        }
+        return [
+            "id": id,
+            "vault_id": "personal",
+            "name": name,
+            "root": root,
+            "auto_start_tunnel_ids": [] as [String],
+        ]
+    }
+
+    public static func fromRustDict(_ d: [String: Any]) -> SavedWorkspace? {
+        guard let id = d["id"] as? String, let name = d["name"] as? String else { return nil }
+        var hostIds: [String] = []
+        func walk(_ node: [String: Any]) {
+            if let hid = node["host_id"] as? String {
+                hostIds.append(hid)
+            }
+            if let a = node["first"] as? [String: Any] { walk(a) }
+            if let b = node["second"] as? [String: Any] { walk(b) }
+        }
+        if let root = d["root"] as? [String: Any] {
+            walk(root)
+        }
+        return SavedWorkspace(id: id, name: name, hostIds: hostIds, splitAxis: "vertical")
+    }
+}
+
+public struct KnownHostItem: Identifiable, Hashable, Sendable {
+    public var id: String { "\(host):\(port)" }
+    public let host: String
+    public let port: UInt16
+    public let fingerprint: String
+
+    public init(host: String, port: UInt16, fingerprint: String) {
+        self.host = host
+        self.port = port
+        self.fingerprint = fingerprint
+    }
+}
+
+public struct SftpEntryItem: Identifiable, Hashable, Sendable {
+    public var id: String { path }
+    public let name: String
+    public let path: String
+    public let isDir: Bool
+    public let size: UInt64
+    public let mode: String
+
+    public init(name: String, path: String, isDir: Bool, size: UInt64, mode: String) {
+        self.name = name
+        self.path = path
+        self.isDir = isDir
+        self.size = size
+        self.mode = mode
+    }
+}
+
+public struct SerialPortItem: Identifiable, Hashable, Sendable {
+    public var id: String { portName }
+    public let portName: String
+    public let portType: String
+    public let product: String?
+
+    public init(portName: String, portType: String, product: String?) {
+        self.portName = portName
+        self.portType = portType
+        self.product = product
+    }
+}
+
+public struct CloudAccountInfo: Equatable, Sendable {
+    public let id: String
+    public let email: String
+    public let displayName: String
+
+    public init(id: String, email: String, displayName: String) {
+        self.id = id
+        self.email = email
+        self.displayName = displayName
+    }
+}
+
+public struct CloudOrgSummary: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let slug: String
+    public let role: String
+
+    public init(id: String, name: String, slug: String, role: String) {
+        self.id = id
+        self.name = name
+        self.slug = slug
+        self.role = role
+    }
+}
+
+public struct CloudTeamSummary: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let parentTeamId: String?
+
+    public init(id: String, name: String, parentTeamId: String?) {
+        self.id = id
+        self.name = name
+        self.parentTeamId = parentTeamId
+    }
+}
+
+public struct CloudIncomingInvitation: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let kind: String // "org" or "team"
+    public let targetName: String
+    public let role: String
+    public let email: String
+
+    public init(id: String, kind: String, targetName: String, role: String, email: String) {
+        self.id = id
+        self.kind = kind
+        self.targetName = targetName
+        self.role = role
+        self.email = email
+    }
+}
+
+public struct CloudSyncScopeInfo: Identifiable, Equatable, Sendable {
+    public var id: String { scope }
+    public let scope: String
+    public let name: String
+    public let role: String
+
+    public init(scope: String, name: String, role: String) {
+        self.scope = scope
+        self.name = name
+        self.role = role
+    }
+}
+
+public struct AuthProvidersInfo: Equatable, Sendable {
+    public let google: Bool
+    public let password: Bool
+
+    public init(google: Bool, password: Bool) {
+        self.google = google
+        self.password = password
+    }
+}
+
+public enum WorkspaceTabKind: Hashable, Sendable {
+    case vaults
+    case terminal(hostID: String)
+    case sftp(hostID: String?)
+    case portForwarding
+}
+
+public struct OpenTab: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var title: String
+    public var kind: WorkspaceTabKind
+    public var environment: EnvironmentTier
+    public var splitHostID: String?
+
+    public init(id: String, title: String, kind: WorkspaceTabKind, environment: EnvironmentTier, splitHostID: String? = nil) {
+        self.id = id
+        self.title = title
+        self.kind = kind
+        self.environment = environment
+        self.splitHostID = splitHostID
+    }
+}
+
+public enum OtaUpdateState: Equatable, Sendable {
+    case idle
+    case checking
+    case upToDate(version: String)
+    case available(version: String, notes: String, url: String?)
+    case error(String)
+}
+
+public struct AiComposeResult: Equatable, Sendable {
+    public let command: String
+    public let explanation: String
+    public let risk: String
+    public let blockedBySafeMode: Bool
+
+    public init(command: String, explanation: String, risk: String, blockedBySafeMode: Bool) {
+        self.command = command
+        self.explanation = explanation
+        self.risk = risk
+        self.blockedBySafeMode = blockedBySafeMode
+    }
+}

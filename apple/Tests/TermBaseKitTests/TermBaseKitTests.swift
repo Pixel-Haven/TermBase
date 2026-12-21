@@ -12,7 +12,7 @@ import Testing
 }
 
 @Test func rustZeroCopyTerminalFrameABIRoundTrip() {
-    #expect(CoreFFI.abiVersion == 1)
+    #expect(CoreFFI.abiVersion == 2)
     #expect(CoreFFI.cellByteSize == 16)
 
     let buf = NativeTerminalBuffer(cols: 80, rows: 24)
@@ -67,6 +67,18 @@ import Testing
         Thread.sleep(forTimeInterval: 0.025)
     }
     #expect(String(decoding: collected, as: UTF8.self).contains("SWIFT_RUST_PTY_OK"))
+}
+
+@MainActor
+@Test func rustAtomicStorageRoundTripsHosts() {
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tb-swift-\(UUID().uuidString).json").path
+    defer { try? FileManager.default.removeItem(atPath: tmp) }
+    let state = TermBaseAppState(vaultPath: tmp)
+    let host = SavedHost(id: "h-test-1", label: "staging-app", username: "deploy", address: "10.0.2.5", port: 2222, protocolKind: .ssh, environment: .staging, safeMode: .alert)
+    state.upsertHost(host)
+
+    let reloaded = TermBaseAppState(vaultPath: tmp)
+    #expect(reloaded.hosts.contains(where: { $0.id == "h-test-1" && $0.port == 2222 }))
 }
 
 @Test func keychainHygienePinsTeamAccessGroupAndDesignatedRequirement() {

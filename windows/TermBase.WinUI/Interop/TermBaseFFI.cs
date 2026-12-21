@@ -4,7 +4,7 @@ namespace TermBase.WinUI.Interop;
 
 /// <summary>
 /// Exact 16-byte packed zero-copy terminal cell matching Rust `tb_term::TermCell`
-/// and `core/crates/tb-ffi/include/termbase_ffi.h`.
+/// and `core/crates/tb-ffi/include/termbase_ffi.h` (ABI v2).
 /// </summary>
 [StructLayout(LayoutKind.Sequential, Size = 16)]
 public struct TbTermCell
@@ -32,7 +32,7 @@ public struct TbTermFrameLease
 }
 
 /// <summary>
-/// Native AOT-compatible source-generated P/Invoke bindings to Rust `tb_ffi.dll`.
+/// Source-generated P/Invoke bindings to Rust `tb_ffi.dll` (ABI v2).
 /// </summary>
 public static partial class NativeBridge
 {
@@ -62,6 +62,106 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_safemode_evaluate_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint SafeModeEvaluateJson(string commandUtf8, byte envTier, byte safeModeLevel, byte biometricPolicy);
 
+    [LibraryImport(LibName, EntryPoint = "tb_storage_default_path")]
+    public static partial nint StorageDefaultPath();
+
+    [LibraryImport(LibName, EntryPoint = "tb_storage_load_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint StorageLoadJson(string? pathUtf8);
+
+    [LibraryImport(LibName, EntryPoint = "tb_storage_save_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint StorageSaveJson(string? pathUtf8, string jsonUtf8);
+
+    [LibraryImport(LibName, EntryPoint = "tb_serial_list_ports_json")]
+    public static partial nint SerialListPortsJson();
+
+    [LibraryImport(LibName, EntryPoint = "tb_ssh_session_open", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SshSessionOpen(string host, ushort port, string user, string? password, string? keyPem, ushort cols, ushort rows);
+
+    [LibraryImport(LibName, EntryPoint = "tb_ssh_session_read")]
+    public static unsafe partial nint SshSessionRead(nint handle, byte* outBuf, nuint cap);
+
+    [LibraryImport(LibName, EntryPoint = "tb_ssh_session_write")]
+    public static unsafe partial int SshSessionWrite(nint handle, byte* data, nuint len);
+
+    [LibraryImport(LibName, EntryPoint = "tb_ssh_session_resize")]
+    public static partial int SshSessionResize(nint handle, ushort cols, ushort rows);
+
+    [LibraryImport(LibName, EntryPoint = "tb_ssh_session_is_closed")]
+    public static partial byte SshSessionIsClosed(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_ssh_session_status_json")]
+    public static partial nint SshSessionStatusJson(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_ssh_session_free")]
+    public static partial void SshSessionFree(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_sftp_list_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SftpListJson(string host, ushort port, string user, string? password, string remotePath);
+
+    [LibraryImport(LibName, EntryPoint = "tb_sftp_mkdir_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SftpMkdirJson(string host, ushort port, string user, string? password, string? keyPem, string remotePath);
+
+    [LibraryImport(LibName, EntryPoint = "tb_sftp_remove_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SftpRemoveJson(string host, ushort port, string user, string? password, string? keyPem, string remotePath);
+
+    [LibraryImport(LibName, EntryPoint = "tb_tunnel_start", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint TunnelStart(string host, ushort port, string user, string? password, string? keyPem, string bindAddr, string? targetHost, ushort targetPort);
+
+    [LibraryImport(LibName, EntryPoint = "tb_tunnel_stats_json")]
+    public static partial nint TunnelStatsJson(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_tunnel_free")]
+    public static partial void TunnelFree(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_ai_complete_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint AiCompleteJson(string provider, string? apiKey, string? baseUrl, string prompt, byte envTier);
+
+    [LibraryImport(LibName, EntryPoint = "tb_pkce_generate_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint PkceGenerateJson(string apiOrigin, string clientId, string redirectUri, string? provider);
+
+    [LibraryImport(LibName, EntryPoint = "tb_pkce_exchange_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint PkceExchangeJson(string apiOrigin, string clientId, string code, string redirectUri, string verifier);
+
+    [LibraryImport(LibName, EntryPoint = "tb_updates_check_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint UpdatesCheckJson(string apiOrigin, string platform, string arch, string currentVersion);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_auth_providers_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudAuthProvidersJson(string apiOrigin);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_get_me_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudGetMeJson(string apiOrigin, string bearer);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_list_orgs_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudListOrgsJson(string apiOrigin, string bearer);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_get_org_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudGetOrgJson(string apiOrigin, string bearer, string orgId);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_list_invitations_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudListInvitationsJson(string apiOrigin, string bearer);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_accept_invitation_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudAcceptInvitationJson(string apiOrigin, string bearer, string kind, string invitationId);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_decline_invitation_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudDeclineInvitationJson(string apiOrigin, string bearer, string kind, string invitationId);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_list_sync_scopes_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudListSyncScopesJson(string apiOrigin, string bearer);
+
     [LibraryImport(LibName, EntryPoint = "tb_string_free")]
     public static partial void StringFree(nint ptr);
+
+    public static string? ConsumeString(nint ptr)
+    {
+        if (ptr == nint.Zero) return null;
+        try
+        {
+            return Marshal.PtrToStringUTF8(ptr);
+        }
+        finally
+        {
+            StringFree(ptr);
+        }
+    }
 }

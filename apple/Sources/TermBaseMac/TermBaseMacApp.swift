@@ -4,103 +4,57 @@ import CTermBaseFFI
 import SwiftUI
 import TermBaseKit
 
-/// Native CoreText/AppKit terminal canvas rendering zero-copy 16-byte `TbTermCell` frames
-/// directly from Rust `tb-term` and pumping real Unix PTY I/O from `tb-pty` (zero WebView).
-final class NativeTerminalNSView: NSView {
-    private let buffer: NativeTerminalBuffer
-    private let pty: NativeLocalPTY?
-    private var pollTask: Task<Void, Never>?
-    private let monoFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+final class TermBaseAppDelegate: NSObject, NSApplicationDelegate {
+    weak var state: TermBaseAppState?
 
-    init(buffer: NativeTerminalBuffer, pty: NativeLocalPTY?) {
-        self.buffer = buffer
-        self.pty = pty
-        super.init(frame: .zero)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor(red: 0x1E / 255.0, green: 0x1E / 255.0, blue: 0x1E / 255.0, alpha: 1.0).cgColor
-        startPolling()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        if newWindow == nil {
-            pollTask?.cancel()
-            pollTask = nil
-        }
-        super.viewWillMove(toWindow: newWindow)
-    }
-
-    override var acceptsFirstResponder: Bool { true }
-    override var isFlipped: Bool { true }
-
-    override func keyDown(with event: NSEvent) {
-        guard let chars = event.characters, !chars.isEmpty else { return }
-        if let pty {
-            _ = pty.write(chars)
-        } else {
-            buffer.feed(chars)
-            needsDisplay = true
-        }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        ctx.setFillColor(red: 0x1E / 255.0, green: 0x1E / 255.0, blue: 0x1E / 255.0, alpha: 1.0)
-        ctx.fill(bounds)
-
-        let lineHeight: CGFloat = 18.0
-        let defaultAttrs: [NSAttributedString.Key: Any] = [
-            .font: monoFont,
-            .foregroundColor: NSColor(red: 0xE5 / 255.0, green: 0xE5 / 255.0, blue: 0xE5 / 255.0, alpha: 1.0),
-        ]
-
-        let lines = buffer.visibleLines()
-        for (idx, line) in lines.enumerated() where !line.isEmpty {
-            let y = 8.0 + CGFloat(idx) * lineHeight
-            if y > bounds.height { break }
-            (line as NSString).draw(at: NSPoint(x: 10.0, y: y), withAttributes: defaultAttrs)
-        }
-    }
-
-    private func startPolling() {
-        guard let pty else { return }
-        let buf = buffer
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                let chunk = pty.readNonBlocking(maxBytes: 8192)
-                if !chunk.isEmpty {
-                    buf.feed(chunk)
-                    self?.needsDisplay = true
-                }
-                try? await Task.sleep(for: .milliseconds(16))
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "app.termbase" {
+            Task { @MainActor in
+                state?.completeOAuthCallback(url: url)
             }
         }
     }
-}
 
-struct NativeTerminalCanvas: NSViewRepresentable {
-    let buffer: NativeTerminalBuffer
-    let pty: NativeLocalPTY?
-
-    func makeNSView(context: Context) -> NativeTerminalNSView {
-        NativeTerminalNSView(buffer: buffer, pty: pty)
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            for w in sender.windows { w.makeKeyAndOrderFront(nil) }
+        }
+        return true
     }
 
-    func updateNSView(_ nsView: NativeTerminalNSView, context: Context) {
-        nsView.needsDisplay = true
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let state else { return .terminateNow }
+        if state.hasActiveRemoteSessions {
+            let alert = NSAlert()
+            alert.messageText = "Close Active Remote Sessions & Tunnels?"
+            alert.informativeText = "Post-disconnect teardown hooks and active SSH tunnels will close cleanly."
+            alert.addButton(withTitle: "Disconnect & Quit")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertSecondButtonReturn {
+                return .terminateCancel
+            }
+        }
+        state.teardownAllRuntimeResources()
+        return .terminateNow
     }
 }
 
 @main
 struct TermBaseMacApp: App {
+    @NSApplicationDelegateAdaptor(TermBaseAppDelegate.self) private var delegate
     @State private var appState = TermBaseAppState()
 
     var body: some Scene {
         WindowGroup("TermBase") {
             MacWorkspaceRootView(state: appState)
-                .frame(minWidth: 1080, minHeight: 680)
+                .frame(minWidth: 1120, minHeight: 700)
+                .onAppear {
+                    delegate.state = appState
+                    appState.refreshAuthProviders()
+                    if appState.accessToken != nil {
+                        appState.refreshCloudAccount()
+                    }
+                }
         }
         .commands {
             CommandMenu("TermBase") {
@@ -108,8 +62,17 @@ struct TermBaseMacApp: App {
                     .keyboardShortcut("k", modifiers: .command)
                 Button("Inline AI Shell Composer") { appState.aiComposerVisible.toggle() }
                     .keyboardShortcut("k", modifiers: [.command, .shift])
+                Button("New Host") {
+                    appState.editingHost = nil
+                    appState.newHostSheetVisible = true
+                }
+                .keyboardShortcut("n", modifiers: .command)
+                Button("Split Active Terminal") { appState.toggleSplitOnActiveTab() }
+                    .keyboardShortcut("d", modifiers: .command)
                 Button("Vaults Launcher") { appState.activeTabID = "vaults" }
                     .keyboardShortcut("1", modifiers: .command)
+                Button("Account & Orgs") { appState.accountModalVisible = true }
+                    .keyboardShortcut(",", modifiers: .command)
                 Button("Close Active Tab") { appState.closeActiveTab() }
                     .keyboardShortcut("w", modifiers: .command)
             }
@@ -117,53 +80,107 @@ struct TermBaseMacApp: App {
     }
 }
 
+@MainActor
+private final class TerminalBackendStore {
+    var backends: [String: LiveTerminalBackend] = [:]
+
+    func backend(for key: String, host: SavedHost, password: String?, keyPem: String?) -> LiveTerminalBackend {
+        if let existing = backends[key] { return existing }
+        let created = LiveTerminalBackend(host: host, password: password, keyPem: keyPem, cols: 120, rows: 36)
+        backends[key] = created
+        return created
+    }
+
+    func remove(key: String) { backends.removeValue(forKey: key) }
+    func removeAll() { backends.removeAll() }
+}
+
 struct MacWorkspaceRootView: View {
     @Bindable var state: TermBaseAppState
-    @State private var localBuffer = NativeTerminalBuffer(cols: 120, rows: 36)
-    @State private var localPty = NativeLocalPTY(cols: 120, rows: 36)
+    @State private var backendStore = TerminalBackendStore()
+    @State private var fingerprints: [String: String] = [:]
     @State private var commandInput: String = ""
 
     var body: some View {
         let p = state.palette
         VStack(spacing: 0) {
-            // Top Horizontal Tab Strip (36px, #191919)
+            // Top Horizontal Tab Strip (36px pure neutral)
             HStack(spacing: 6) {
-                tabButton(id: "vaults", title: "Vaults", accent: p.brandEmerald)
+                tabButton(id: "vaults", title: "Vaults", accent: p.brandEmerald, closeable: false)
                 Divider().frame(height: 16).overlay(p.border.swiftUIColor)
-                ForEach(state.openTabs) { tab in
-                    tabButton(id: tab.id, title: tab.title, accent: tab.environment.accentHex)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(state.openTabs) { tab in
+                            tabButton(id: tab.id, title: tab.title, accent: tab.environment.accentHex, closeable: true)
+                        }
+                    }
                 }
                 Spacer()
+                Button {
+                    state.themeMode = state.themeMode == .dark ? .light : .dark
+                } label: {
+                    Image(systemName: state.themeMode == .dark ? "sun.max" : "moon")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                .buttonStyle(.plain)
+                .help("Toggle pure-neutral dark/light theme")
+
                 Button("⌘K") { state.commandPaletteVisible.toggle() }
                     .buttonStyle(.plain)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+                    .font(.system(size: 11, design: .monospaced))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
                     .background(p.toolbar.swiftUIColor)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                Button(state.account?.displayName ?? "Sign In") { state.accountModalVisible = true }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(state.account == nil ? p.muted.swiftUIColor : p.brandEmerald.swiftUIColor)
+
                 Text(state.syncStatusText)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(p.brandEmerald.swiftUIColor)
-                Text(state.serverOrigin.replacingOccurrences(of: "https://", with: ""))
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(p.muted.swiftUIColor)
             }
             .padding(.horizontal, 10)
             .frame(height: 36)
             .background(p.rail.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
 
-            // Active Tab Content
-            if state.activeTabID == "vaults" {
-                vaultsView
-            } else {
-                terminalWorkspaceView
+            if let toast = state.statusToast {
+                HStack {
+                    Text(toast).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.text.swiftUIColor)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(p.toolbar.swiftUIColor)
+                .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
             }
+
+            activeTabBody
         }
         .background(p.canvas.swiftUIColor)
         .foregroundStyle(p.text.swiftUIColor)
+        .sheet(isPresented: $state.newHostSheetVisible) {
+            HostEditorSheet(state: state, existing: state.editingHost)
+        }
+        .sheet(isPresented: $state.commandPaletteVisible) {
+            CommandPaletteSheet(state: state)
+        }
+        .sheet(isPresented: $state.aiComposerVisible) {
+            let activeHost = activeTerminalHost()
+            AiComposerSheet(state: state, activeHost: activeHost) { cmd in
+                dispatchCommand(cmd, to: activeHost)
+            }
+        }
+        .sheet(isPresented: $state.accountModalVisible) {
+            AccountModalSheet(state: state)
+        }
         .sheet(item: Binding(
             get: { state.pendingSafeModeChallenge.map { SafeModeSheetItem(info: $0) } },
-            set: { if $0 == nil { state.pendingSafeModeChallenge = nil } }
+            set: { if $0 == nil { state.pendingSafeModeChallenge = nil; state.pendingSafeModeAction = nil } }
         )) { item in
             VStack(alignment: .leading, spacing: 12) {
                 Text("Production Safe Mode Intercepted Command")
@@ -184,50 +201,92 @@ struct MacWorkspaceRootView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                     HStack {
                         Spacer()
-                        Button("Cancel") { state.pendingSafeModeChallenge = nil }
-                        Button(item.info.requiresBiometric ? "Touch ID · Authenticate & Run" : "Confirm & Run") {
+                        Button("Cancel") {
                             state.pendingSafeModeChallenge = nil
+                            state.pendingSafeModeAction = nil
+                        }
+                        Button(item.info.requiresBiometric ? "Touch ID · Authenticate & Run" : "Confirm & Run") {
+                            state.approveSafeModeChallenge(item.info)
                         }
                         .tint(EnvironmentTier.production.accentHex.swiftUIColor)
                     }
                 }
                 .padding(14)
             }
-            .frame(width: 460)
+            .frame(width: 480)
             .background(p.panel.swiftUIColor)
         }
         .alert("Close Active Remote Sessions?", isPresented: $state.showCloseWindowConfirm) {
             Button("Cancel", role: .cancel) {}
-            Button("Disconnect & Close", role: .destructive) { state.openTabs.removeAll() }
+            Button("Disconnect & Close", role: .destructive) {
+                state.teardownAllRuntimeResources()
+                backendStore.removeAll()
+                state.openTabs.removeAll()
+                state.activeTabID = "vaults"
+            }
         } message: {
-            Text("Post-disconnect teardown hooks will execute before exiting.")
+            Text("Post-disconnect teardown hooks and active SSH tunnels will close cleanly.")
         }
     }
 
     @ViewBuilder
-    private func tabButton(id: String, title: String, accent: TBRGBColor) -> some View {
+    private var activeTabBody: some View {
+        if state.activeTabID == "vaults" {
+            vaultsView
+        } else if let tab = state.openTabs.first(where: { $0.id == state.activeTabID }) {
+            switch tab.kind {
+            case .vaults:
+                vaultsView
+            case let .sftp(hostID):
+                SftpBrowserPanel(state: state, initialHostId: hostID)
+            case .portForwarding:
+                PortForwardingPanel(state: state)
+            case let .terminal(hostID):
+                terminalWorkspaceView(tab: tab, primaryHostID: hostID)
+            }
+        } else {
+            vaultsView
+        }
+    }
+
+    @ViewBuilder
+    private func tabButton(id: String, title: String, accent: TBRGBColor, closeable: Bool) -> some View {
         let p = state.palette
         let isActive = state.activeTabID == id
-        Button {
-            state.activeTabID = id
-        } label: {
-            Text(title)
-                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                .foregroundStyle(isActive ? p.text.swiftUIColor : p.muted.swiftUIColor)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(isActive ? p.activeTab.swiftUIColor : .clear)
-                .overlay(Rectangle().frame(height: 2).foregroundStyle(isActive ? accent.swiftUIColor : .clear), alignment: .top)
-                .clipShape(RoundedRectangle(cornerRadius: 5))
+        HStack(spacing: 4) {
+            Button {
+                state.activeTabID = id
+            } label: {
+                Text(title)
+                    .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                    .foregroundStyle(isActive ? p.text.swiftUIColor : p.muted.swiftUIColor)
+            }
+            .buttonStyle(.plain)
+            if closeable {
+                Button {
+                    backendStore.remove(key: "\(id)-primary")
+                    backendStore.remove(key: "\(id)-split")
+                    state.closeTab(id: id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(isActive ? p.activeTab.swiftUIColor : .clear)
+        .overlay(Rectangle().frame(height: 2).foregroundStyle(isActive ? accent.swiftUIColor : .clear), alignment: .top)
+        .clipShape(RoundedRectangle(cornerRadius: 5))
     }
 
     private var vaultsView: some View {
         let p = state.palette
         return HStack(spacing: 0) {
-            // Left Rail (210px)
-            VStack(alignment: .leading, spacing: 12) {
+            // Left Rail (216px pure neutral)
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(state.activeVaultName).font(.system(size: 12, weight: .semibold))
                     Spacer()
@@ -235,100 +294,249 @@ struct MacWorkspaceRootView: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(p.brandEmerald.swiftUIColor)
                 }
+                .padding(.bottom, 4)
                 Divider().overlay(p.border.swiftUIColor)
-                ForEach(["Hosts", "SFTP", "Port Forwarding", "Keychain", "Snippets", "Workspaces", "Known Hosts"], id: \.self) { item in
-                    Text(item).font(.system(size: 12)).foregroundStyle(p.text.swiftUIColor)
+                ForEach(SidebarSection.allCases) { sec in
+                    Button {
+                        state.activeSection = sec
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: sec.systemImage).frame(width: 16)
+                            Text(sec.rawValue).font(.system(size: 12))
+                            Spacer()
+                            if sec == .orgsAndTeams && !state.incomingInvitations.isEmpty {
+                                Text("\(state.incomingInvitations.count)")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(p.brandEmerald.swiftUIColor)
+                                    .foregroundStyle(.black)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(state.activeSection == sec ? p.activeTab.swiftUIColor : .clear)
+                        .foregroundStyle(state.activeSection == sec ? p.text.swiftUIColor : p.muted.swiftUIColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
                 }
                 Spacer()
+                Divider().overlay(p.border.swiftUIColor)
                 Button("Check for Updates") { state.performOtaCheck() }
                     .buttonStyle(.plain)
-                    .font(.system(size: 12))
-                if case let .upToDate(ver) = state.otaState {
-                    Text("✓ Up to date (v\(ver))").font(.system(size: 11)).foregroundStyle(p.brandEmerald.swiftUIColor)
-                } else if state.otaState == .checking {
-                    Text("Checking Ed25519 manifest…").font(.system(size: 11)).foregroundStyle(p.muted.swiftUIColor)
-                }
+                    .font(.system(size: 11))
+                otaStatusLine
             }
             .padding(12)
-            .frame(width: 210)
+            .frame(width: 216)
             .background(p.panel.swiftUIColor)
             .overlay(Rectangle().frame(width: 1).foregroundStyle(p.border.swiftUIColor), alignment: .trailing)
 
-            // Center Host List
-            VStack(spacing: 0) {
-                TextField("Filter hosts, groups, tags…", text: $state.searchQuery)
-                    .textFieldStyle(.plain)
-                    .padding(10)
-                    .background(p.toolbar.swiftUIColor)
-                    .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
-
-                List(state.filteredHosts) { host in
-                    HStack {
-                        Text(host.protocolKind.rawValue)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .frame(width: 48)
-                        VStack(alignment: .leading) {
-                            Text(host.label).font(.system(size: 13, weight: .semibold))
-                            Text("\(host.username)@\(host.address) · \(host.jumpSummary)")
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(p.muted.swiftUIColor)
-                        }
-                        Spacer()
-                        Text(host.environment.badgeTitle)
-                            .font(.system(size: 10, weight: .bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(host.environment.bannerHex.swiftUIColor)
-                            .foregroundStyle(.white)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                        Button("Connect") { state.openHostTab(host) }
-                    }
-                    .listRowBackground(p.canvas.swiftUIColor)
-                }
-                .scrollContentBackground(.hidden)
+            switch state.activeSection {
+            case .hosts:
+                hostsDirectoryPanel
+            case .sftp:
+                SftpBrowserPanel(state: state, initialHostId: nil)
+            case .portForwarding:
+                PortForwardingPanel(state: state)
+            case .keychain:
+                KeychainPanel(state: state)
+            case .snippets:
+                SnippetsPanel(state: state)
+            case .workspaces:
+                WorkspacesPanel(state: state)
+            case .knownHosts:
+                KnownHostsPanel(state: state)
+            case .orgsAndTeams:
+                OrgsAndTeamsPanel(state: state)
             }
-            .background(p.canvas.swiftUIColor)
         }
     }
 
-    private var terminalWorkspaceView: some View {
+    @ViewBuilder
+    private var otaStatusLine: some View {
         let p = state.palette
-        let prodHost = state.hosts[0]
+        switch state.otaState {
+        case .idle:
+            Text("v\(TermBaseAppState.appVersion) · Ed25519").font(.system(size: 10, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
+        case .checking:
+            Text("Checking signed manifest…").font(.system(size: 10)).foregroundStyle(p.muted.swiftUIColor)
+        case let .upToDate(ver):
+            Text("✓ Up to date (v\(ver))").font(.system(size: 10)).foregroundStyle(p.brandEmerald.swiftUIColor)
+        case let .available(ver, notes, url):
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Update v\(ver) ready").font(.system(size: 10, weight: .bold)).foregroundStyle(p.brandEmerald.swiftUIColor)
+                Text(notes).font(.system(size: 9)).foregroundStyle(p.muted.swiftUIColor).lineLimit(2)
+                if let url, let u = URL(string: url) {
+                    Button("Download") { NSWorkspace.shared.open(u) }.font(.system(size: 10))
+                }
+            }
+        case let .error(msg):
+            Text(msg).font(.system(size: 10)).foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor).lineLimit(2)
+        }
+    }
+
+    private var hostsDirectoryPanel: some View {
+        let p = state.palette
         return VStack(spacing: 0) {
-            HStack {
-                Text("PRODUCTION · SSHv2 (Ed25519) · deploy@prod-api-01 (via bastion-sg) · Safe Mode: Guarded")
+            HStack(spacing: 10) {
+                TextField("Filter hosts, groups, tags…", text: $state.searchQuery)
+                    .textFieldStyle(.plain)
+                    .padding(8)
+                    .background(p.canvas.swiftUIColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                Button("+ New Host") {
+                    state.editingHost = nil
+                    state.newHostSheetVisible = true
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(p.brandEmerald.swiftUIColor)
+            }
+            .padding(10)
+            .background(p.toolbar.swiftUIColor)
+            .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
+
+            List(state.filteredHosts) { host in
+                HStack(spacing: 12) {
+                    Text(host.protocolKind.rawValue)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .frame(width: 48)
+                        .padding(.vertical, 3)
+                        .background(p.toolbar.swiftUIColor)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(host.label).font(.system(size: 13, weight: .semibold))
+                        Text("\(host.username.isEmpty ? NSUserName() : host.username)@\(host.address)\(host.port > 0 ? ":\(host.port)" : "") · \(host.jumpSummary)")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                    }
+                    Spacer()
+                    Text(host.environment.badgeTitle)
+                        .font(.system(size: 9, weight: .bold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(host.environment.bannerHex.swiftUIColor)
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                    Button("Edit") {
+                        state.editingHost = host
+                        state.newHostSheetVisible = true
+                    }
+                    if host.protocolKind == .ssh {
+                        Button("SFTP") { state.openSftpTab(host: host) }
+                    }
+                    Button("Connect") { state.openHostTab(host) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(host.environment.accentHex.swiftUIColor)
+                }
+                .padding(.vertical, 4)
+                .listRowBackground(p.canvas.swiftUIColor)
+            }
+            .scrollContentBackground(.hidden)
+        }
+        .background(p.canvas.swiftUIColor)
+    }
+
+    private func terminalWorkspaceView(tab: OpenTab, primaryHostID: String) -> some View {
+        let p = state.palette
+        let primaryHost = state.hosts.first(where: { $0.id == primaryHostID }) ?? state.hosts.first!
+        let primaryKey = "\(tab.id)-primary"
+        let primaryBackend = getOrCreateBackend(key: primaryKey, host: primaryHost)
+        let splitHost = tab.splitHostID.flatMap { sid in state.hosts.first(where: { $0.id == sid }) }
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("\(primaryHost.environment.badgeTitle) · \(primaryHost.protocolKind.rawValue) · \(primaryHost.username.isEmpty ? NSUserName() : primaryHost.username)@\(primaryHost.address) · Safe Mode: \(primaryHost.safeMode.label)")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white)
+                if let fp = fingerprints[primaryKey] {
+                    Text(fp).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.75))
+                }
                 Spacer()
-                Button("AI ⌘⇧K") { state.aiComposerVisible.toggle() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11))
+                Toggle("Broadcast", isOn: $state.broadcastEnabled)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 10))
                     .foregroundStyle(.white)
+                Button("Split ⌘D") { state.toggleSplitOnActiveTab() }
+                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.white)
+                Button("AI ⌘⇧K") { state.aiComposerVisible.toggle() }
+                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(.white)
             }
             .padding(.horizontal, 12)
             .frame(height: 26)
-            .background(EnvironmentTier.production.bannerHex.swiftUIColor)
+            .background(primaryHost.environment.bannerHex.swiftUIColor)
 
-            if let localBuffer {
-                NativeTerminalCanvas(buffer: localBuffer, pty: localPty)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let splitHost {
+                let splitKey = "\(tab.id)-split"
+                let splitBackend = getOrCreateBackend(key: splitKey, host: splitHost)
+                HSplitView {
+                    NativeTerminalCanvas(backend: primaryBackend, themeMode: state.themeMode) { fp in
+                        fingerprints[primaryKey] = fp
+                    }
+                    NativeTerminalCanvas(backend: splitBackend, themeMode: state.themeMode) { fp in
+                        fingerprints[splitKey] = fp
+                    }
+                }
+            } else {
+                NativeTerminalCanvas(backend: primaryBackend, themeMode: state.themeMode) { fp in
+                    fingerprints[primaryKey] = fp
+                }
             }
 
             HStack(spacing: 8) {
-                TextField("Safe-Mode guarded command bar (press Return to dispatch to PTY)…", text: $commandInput)
+                TextField(state.broadcastEnabled ? "MultiExec Broadcast (Safe-Mode guarded across active panes)…" : "Safe-Mode guarded command bar (Return to send)…", text: $commandInput)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
                     .onSubmit {
                         let cmd = commandInput
-                        if state.evaluateCommandBeforeSend(cmd, host: prodHost) {
-                            _ = localPty?.write(cmd + "\n")
-                            commandInput = ""
+                        guard !cmd.isEmpty else { return }
+                        dispatchCommand(cmd, to: primaryHost)
+                        commandInput = ""
+                    }
+                if !state.snippets.isEmpty {
+                    Menu("Snippets") {
+                        ForEach(state.snippets) { s in
+                            Button(s.name) { dispatchCommand(s.body, to: primaryHost) }
                         }
                     }
+                    .frame(width: 90)
+                }
             }
             .padding(8)
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .top)
+        }
+    }
+
+    private func getOrCreateBackend(key: String, host: SavedHost) -> LiveTerminalBackend {
+        backendStore.backend(
+            for: key,
+            host: host,
+            password: state.hostPassword(for: host.id),
+            keyPem: state.hostKeyPem(for: host.id)
+        )
+    }
+
+    private func activeTerminalHost() -> SavedHost? {
+        guard let tab = state.openTabs.first(where: { $0.id == state.activeTabID }),
+              case let .terminal(hostID) = tab.kind
+        else { return state.hosts.first }
+        return state.hosts.first(where: { $0.id == hostID })
+    }
+
+    private func dispatchCommand(_ cmd: String, to host: SavedHost?) {
+        guard let host else { return }
+        let sendBlock: @MainActor () -> Void = {
+            if state.broadcastEnabled {
+                for b in backendStore.backends.values {
+                    b.write(cmd + "\n")
+                }
+            } else if let b = backendStore.backends["\(state.activeTabID)-primary"] {
+                b.write(cmd + "\n")
+            }
+        }
+        if state.evaluateCommandBeforeSend(cmd, host: host, onApproved: sendBlock) {
+            sendBlock()
         }
     }
 }

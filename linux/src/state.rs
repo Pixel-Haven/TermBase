@@ -1,0 +1,257 @@
+//! Shared native Linux workbench state directly linked to `termbase-core`.
+
+use std::path::PathBuf;
+
+use tb_account::PkceRequest;
+use tb_ai::{AiRequestConfig, ShellComposeRequest, ShellComposeResponse, compose_shell_command};
+use tb_cloud_api::{CloudApiClient, OtaUpdateCheckResponse};
+use tb_core::{
+    CORE_VERSION, DEFAULT_CLOUD_API_ORIGIN, EnvironmentTier, Host, Protocol, SafeModeLevel,
+    Snippet, ThemeVariant, TunnelDirection, TunnelRule, Vault, VaultRole, VaultScope,
+    VaultSyncPolicy,
+};
+use tb_safemode::{SafeModeGuard, SafeModeVerdict};
+use tb_sftp::{RemoteEntry, SftpClient};
+use tb_ssh::{KnownHostsStore, SshAuth, SshClient, SshConnectParams};
+use tb_storage::{LocalVaultDocument, load_vault, save_vault_atomic};
+use tb_tunnel::validate_tunnel_rule;
+
+/// All 8 sidebar workbench sections matching macOS and Windows 1:1.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarSection {
+    Hosts,
+    Sftp,
+    PortForwarding,
+    Keychain,
+    Snippets,
+    Workspaces,
+    KnownHosts,
+    OrgsAndTeams,
+}
+
+#[allow(dead_code)]
+impl SidebarSection {
+    pub const ALL: [Self; 8] = [
+        Self::Hosts,
+        Self::Sftp,
+        Self::PortForwarding,
+        Self::Keychain,
+        Self::Snippets,
+        Self::Workspaces,
+        Self::KnownHosts,
+        Self::OrgsAndTeams,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hosts => "Hosts",
+            Self::Sftp => "SFTP",
+            Self::PortForwarding => "Port Forwarding",
+            Self::Keychain => "Keychain",
+            Self::Snippets => "Snippets",
+            Self::Workspaces => "Workspaces",
+            Self::KnownHosts => "Known Hosts",
+            Self::OrgsAndTeams => "Org & Team Vaults",
+        }
+    }
+}
+
+/// Persistent workbench state backed by atomic `0600` `tb-storage`.
+#[allow(dead_code)]
+pub struct LinuxWorkbenchState {
+    pub vault_path: PathBuf,
+    pub doc: LocalVaultDocument,
+    pub theme: ThemeVariant,
+    pub server_origin: String,
+    pub active_section: SidebarSection,
+    pub access_token: Option<String>,
+}
+
+#[allow(dead_code)]
+impl LinuxWorkbenchState {
+    /// Resolves the canonical XDG/HOME `0600` vault file path.
+    pub fn default_vault_path() -> PathBuf {
+        if let Ok(p) = std::env::var("TERMBASE_VAULT_PATH")
+            && !p.trim().is_empty()
+        {
+            return PathBuf::from(p);
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
+        PathBuf::from(home)
+            .join(".config")
+            .join("termbase")
+            .join("vault.json")
+    }
+
+    /// Loads state from disk or initializes a fresh local vault with Local Shell.
+    pub fn load(vault_path: PathBuf) -> Self {
+        let mut doc = load_vault(&vault_path).unwrap_or_default();
+        if doc.vaults.is_empty() {
+            doc.vaults.push(Vault {
+                id: "personal".to_owned(),
+                name: "Personal Vault".to_owned(),
+                scope: VaultScope::Personal,
+                role: VaultRole::Owner,
+                policy: VaultSyncPolicy::default(),
+            });
+        }
+        if doc.hosts.is_empty() {
+            doc.hosts.push(Host {
+                id: "local-shell".to_owned(),
+                vault_id: "personal".to_owned(),
+                group_id: Some("Local".to_owned()),
+                label: "Local Shell".to_owned(),
+                protocol: Protocol::LocalPty,
+                address: "localhost".to_owned(),
+                port: None,
+                username: std::env::var("USER").ok(),
+                keychain_item_id: None,
+                environment: EnvironmentTier::Local,
+                safe_mode: Some(SafeModeLevel::Off),
+                ai_policy: None,
+                jump_chain: Vec::new(),
+                agent_forwarding: false,
+                startup_snippet_id: None,
+                pre_connect_hook: None,
+                post_disconnect_hook: None,
+                serial: None,
+                keepalive_seconds: None,
+                tags: vec!["local".to_owned()],
+                favorite: true,
+                notes: None,
+            });
+        }
+        Self {
+            vault_path,
+            doc,
+            theme: ThemeVariant::Dark,
+            server_origin: DEFAULT_CLOUD_API_ORIGIN.to_owned(),
+            active_section: SidebarSection::Hosts,
+            access_token: None,
+        }
+    }
+
+    /// Saves the vault document atomically (`0600`).
+    pub fn save(&self) -> tb_core::Result<()> {
+        save_vault_atomic(&self.vault_path, &self.doc)
+    }
+
+    /// Adds a host connection and persists atomically.
+    pub fn add_host(&mut self, host: Host) -> tb_core::Result<()> {
+        self.doc.hosts.push(host);
+        self.save()
+    }
+
+    /// Adds a port forwarding rule and persists atomically.
+    pub fn add_tunnel(
+        &mut self,
+        label: String,
+        host_id: String,
+        direction: TunnelDirection,
+        bind_port: u16,
+        target_host: Option<String>,
+        target_port: Option<u16>,
+    ) -> tb_core::Result<()> {
+        let rule = TunnelRule {
+            id: format!("tun-{}", self.doc.tunnels.len() + 1),
+            vault_id: "personal".to_owned(),
+            host_id,
+            label,
+            direction,
+            bind_address: "127.0.0.1".to_owned(),
+            bind_port,
+            target_host,
+            target_port,
+            auto_start: false,
+        };
+        validate_tunnel_rule(&rule)?;
+        self.doc.tunnels.push(rule);
+        self.save()
+    }
+
+    /// Adds a snippet and persists atomically.
+    pub fn add_snippet(&mut self, name: String, body: String) -> tb_core::Result<()> {
+        self.doc.snippets.push(Snippet {
+            id: format!("snip-{}", self.doc.snippets.len() + 1),
+            vault_id: "personal".to_owned(),
+            name,
+            folder: Some("Ops".to_owned()),
+            body,
+            execute_immediately: false,
+            tags: Vec::new(),
+        });
+        self.save()
+    }
+
+    /// Evaluates a candidate command via `tb-safemode` before transmission.
+    pub fn evaluate_safemode(cmd: &str, env: EnvironmentTier, level: SafeModeLevel) -> bool {
+        let Ok(guard) = SafeModeGuard::builtin() else {
+            return false;
+        };
+        matches!(
+            guard.evaluate(cmd, env, level, true),
+            SafeModeVerdict::Challenge(_)
+        )
+    }
+
+    /// Runtime HTTPS-only server origin switch (supports air-gapped self-hosted servers).
+    pub fn switch_origin(&mut self, origin: &str) -> bool {
+        let trimmed = origin.trim().trim_end_matches('/');
+        if !trimmed.starts_with("https://") {
+            return false;
+        }
+        trimmed.clone_into(&mut self.server_origin);
+        true
+    }
+
+    /// Checks signed Ed25519 OTA manifest from the configured server origin.
+    pub async fn check_ota_updates(&self) -> tb_core::Result<OtaUpdateCheckResponse> {
+        let client = CloudApiClient::new(&self.server_origin)?;
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "amd64"
+        };
+        client.check_updates("linux", arch, CORE_VERSION).await
+    }
+
+    /// Generates an OAuth2 PKCE S256 sign-in URL (supports Google Sign-In shortcut).
+    pub fn start_pkce(&self, provider: Option<&str>) -> tb_core::Result<PkceRequest> {
+        PkceRequest::generate(
+            &self.server_origin,
+            "termbase-desktop",
+            "app.termbase://oauth/callback",
+            provider,
+        )
+    }
+
+    /// Synthesizes a shell command via `tb-ai` and checks Safe Mode policy.
+    pub async fn compose_ai(
+        cfg: &AiRequestConfig,
+        req: &ShellComposeRequest,
+    ) -> tb_core::Result<ShellComposeResponse> {
+        compose_shell_command(cfg, req).await
+    }
+
+    /// Lists a remote directory over real SSH/SFTP (`tb-ssh` + `tb-sftp`).
+    #[allow(dead_code)]
+    pub async fn sftp_list(
+        params: SshConnectParams,
+        remote_path: &str,
+    ) -> tb_core::Result<Vec<RemoteEntry>> {
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(KnownHostsStore::default()));
+        let ssh = SshClient::connect(params, store).await?;
+        let sftp = SftpClient::open(&ssh).await?;
+        let entries = sftp.list_dir(remote_path).await?;
+        let _ = sftp.close().await;
+        let _ = ssh.disconnect().await;
+        Ok(entries)
+    }
+
+    /// Validates that an `SshAuth` credential wrapper is linked properly for native SSH.
+    #[allow(dead_code)]
+    pub const fn default_ssh_auth() -> SshAuth {
+        SshAuth::None
+    }
+}

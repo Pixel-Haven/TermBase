@@ -40,11 +40,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Verify Rust core tests and build libtb_ffi.a on macOS
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           cargo test --workspace
           cargo build -p tb-ffi
 
       - name: Run SwiftPM tests and build TermBaseMac
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           swift test --package-path apple
           swift build --package-path apple --product TermBaseMac

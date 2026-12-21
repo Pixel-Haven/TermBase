@@ -3,7 +3,7 @@ import Security
 
 /// Apple Developer ID Keychain access-group hygiene (`AGENTS.md` §6):
 /// Pins consistent `<TEAM_ID>.app.termbase.shared` access group and `ThisDeviceOnly`
-/// accessibility for `DSK`/`DEK` so OTA updates never trigger repeated Keychain prompts.
+/// accessibility for `DSK`/`DEK` and host credentials so OTA updates never trigger repeated prompts.
 public enum KeychainHygiene {
     public static let bundleIdentifier = "app.termbase.macos"
     public static let sharedAccessGroupSuffix = "app.termbase.shared"
@@ -30,5 +30,42 @@ public enum KeychainHygiene {
             query[kSecAttrAccessGroup as String] = accessGroup(teamID: teamID)
         }
         return query
+    }
+
+    @discardableResult
+    public static func saveSecret(_ value: String, account: String, service: String = "app.termbase.host-secrets") -> Bool {
+        let data = Data(value.utf8)
+        let matchQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(matchQuery as CFDictionary)
+        var addQuery = deviceSecretQuery(account: account, service: service)
+        addQuery[kSecValueData as String] = data
+        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+    }
+
+    public static func loadSecret(account: String, service: String = "app.termbase.host-secrets") -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public static func deleteSecret(account: String, service: String = "app.termbase.host-secrets") {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
     }
 }

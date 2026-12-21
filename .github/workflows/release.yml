@@ -1,0 +1,497 @@
+name: Release — Build & Publish Artifacts
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version strategy (auto/patch/minor/major create a new tag; existing attaches to an existing tag)"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+          - existing
+      tag:
+        description: "Optional explicit tag override (e.g. v0.1.0)"
+        required: false
+        default: ""
+        type: string
+      build_number:
+        description: "Optional integer build number"
+        required: false
+        default: ""
+        type: string
+      platforms:
+        description: "Which platform artifacts to build & upload"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - windows
+          - linux
+          - cloud
+          - macos
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Resolve tag, generate changelog & ensure GitHub Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      build_number: ${{ steps.resolve.outputs.build_number }}
+      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
+      commit_short: ${{ steps.resolve.outputs.commit_short }}
+      summary_line: ${{ steps.resolve.outputs.summary_line }}
+      run_windows: ${{ steps.resolve.outputs.run_windows }}
+      run_linux: ${{ steps.resolve.outputs.run_linux }}
+      run_cloud: ${{ steps.resolve.outputs.run_cloud }}
+      run_macos: ${{ steps.resolve.outputs.run_macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve version tag, changelog & release record
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_BUMP: ${{ github.event.inputs.bump || 'existing' }}
+          INPUT_TAG: ${{ github.event.inputs.tag || '' }}
+          INPUT_BUILD_NUMBER: ${{ github.event.inputs.build_number || '' }}
+          INPUT_PLATFORMS: ${{ github.event.inputs.platforms || 'all' }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || '' }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            CHECKOUT_REF="${TAG}"
+            PLATFORMS="all"
+          elif [ "$EVENT_NAME" = "release" ]; then
+            TAG="${RELEASE_TAG}"
+            CHECKOUT_REF="${TAG}"
+            PLATFORMS="all"
+          else
+            PLATFORMS="${INPUT_PLATFORMS}"
+            if [ -n "$INPUT_TAG" ]; then
+              TAG="v${INPUT_TAG#v}"
+            elif [ "$INPUT_BUMP" = "existing" ]; then
+              TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+            else
+              TAG="$(python3 scripts/release-notes.py --repo "${{ github.repository }}" --bump "$INPUT_BUMP" --print-next-tag)"
+            fi
+            if [ -z "$TAG" ]; then
+              TAG="v0.1.0"
+            fi
+            if [ "$INPUT_BUMP" = "existing" ]; then
+              CHECKOUT_REF="${GITHUB_SHA}"
+            else
+              CHECKOUT_REF="${TAG}"
+              if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+                git config user.name "github-actions[bot]"
+                git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                git tag -a "$TAG" -m "TermBase ${TAG}" "${GITHUB_SHA}"
+                git push origin "$TAG"
+              fi
+            fi
+          fi
+
+          VERSION="${TAG#v}"
+          COMMIT_SHORT="$(git rev-parse --short "${CHECKOUT_REF}")"
+          if [ -n "$INPUT_BUILD_NUMBER" ]; then
+            BUILD_NUMBER="$INPUT_BUILD_NUMBER"
+          else
+            CURRENT_BUILD="$(python3 -c 'import json, pathlib; p = pathlib.Path("web/downloads/manifest.json"); print(json.loads(p.read_text()).get("build_number", 0) if p.exists() else 0)')"
+            BUILD_NUMBER="$((CURRENT_BUILD + 1))"
+          fi
+
+          NOTES_TO="${TAG}"
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            NOTES_TO="${CHECKOUT_REF}"
+          fi
+          python3 scripts/release-notes.py --repo "${{ github.repository }}" --version "$VERSION" --to "$NOTES_TO" --no-header --output /tmp/release-notes.md
+          SUMMARY_LINE="$(python3 scripts/release-notes.py --repo "${{ github.repository }}" --version "$VERSION" --to "$NOTES_TO" --summary-line)"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "TermBase ${TAG}" --notes-file /tmp/release-notes.md
+          else
+            gh release create "$TAG" --title "TermBase ${TAG}" --notes-file /tmp/release-notes.md
+          fi
+
+          run_windows="false"; run_linux="false"; run_cloud="false"; run_macos="false"
+          case "$PLATFORMS" in
+            all) run_windows="true"; run_linux="true"; run_cloud="true"; run_macos="true" ;;
+            windows) run_windows="true" ;;
+            linux) run_linux="true" ;;
+            cloud) run_cloud="true" ;;
+            macos) run_macos="true" ;;
+          esac
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "build_number=${BUILD_NUMBER}"
+            echo "checkout_ref=${CHECKOUT_REF}"
+            echo "commit_short=${COMMIT_SHORT}"
+            echo "summary_line=${SUMMARY_LINE}"
+            echo "run_windows=${run_windows}"
+            echo "run_linux=${run_linux}"
+            echo "run_cloud=${run_cloud}"
+            echo "run_macos=${run_macos}"
+          } >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build Windows x64 WinUI 3 GUI + CLI (.zip)
+    needs: prepare
+    if: needs.prepare.outputs.run_windows == 'true'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+      - name: Build release tb_ffi.dll and termbase.exe
+        shell: pwsh
+        run: |
+          cargo build --release -p tb-ffi -p tb-cli
+          foreach ($f in @("target/release/tb_ffi.dll", "target/release/termbase.exe")) {
+            if (-not (Test-Path $f)) { Write-Error "Missing $f"; exit 1 }
+          }
+      - name: Package portable Windows WinUI 3 app & CLI zips
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path $env:RUNNER_TEMP "termbase-win"
+          $appDir = Join-Path $stage "TermBase-$env:VERSION-windows-x86_64"
+          $cliDir = Join-Path $stage "termbase-cli-$env:VERSION-windows-x86_64"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $appDir, $cliDir | Out-Null
+
+          dotnet publish windows/TermBase.WinUI/TermBase.WinUI.csproj `
+            -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 `
+            -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
+            -p:SelfContained=true -p:PublishAot=false `
+            -p:Version=$env:VERSION -o $appDir
+
+          Copy-Item "target/release/tb_ffi.dll" (Join-Path $appDir "tb_ffi.dll") -Force
+          Copy-Item "target/release/termbase.exe" (Join-Path $appDir "termbase.exe") -Force
+          Copy-Item "LICENSE" (Join-Path $appDir "LICENSE") -Force
+
+          Copy-Item "target/release/termbase.exe" (Join-Path $cliDir "termbase.exe") -Force
+          Copy-Item "target/release/tb_ffi.dll" (Join-Path $cliDir "tb_ffi.dll") -Force
+          Copy-Item "core/crates/tb-ffi/include/termbase_ffi.h" (Join-Path $cliDir "termbase_ffi.h") -Force
+          Copy-Item "LICENSE" (Join-Path $cliDir "LICENSE") -Force
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          New-Item -ItemType Directory -Force -Path "dist-windows" | Out-Null
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($appDir, "dist-windows/TermBase-$env:VERSION-windows-x86_64.zip", [System.IO.Compression.CompressionLevel]::Optimal, $true)
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($cliDir, "dist-windows/termbase-cli-$env:VERSION-windows-x86_64.zip", [System.IO.Compression.CompressionLevel]::Optimal, $true)
+      - name: Upload Windows archives to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release upload "$env:TAG" `
+            "dist-windows/TermBase-$env:VERSION-windows-x86_64.zip" `
+            "dist-windows/termbase-cli-$env:VERSION-windows-x86_64.zip" `
+            --clobber
+
+  build-linux:
+    name: Build Linux GTK 4 GUI + CLI (.tar.gz)
+    needs: prepare
+    if: needs.prepare.outputs.run_linux == 'true'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - name: Install GTK 4 & libadwaita dev packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            linux -> target
+      - name: Build & package Linux GTK 4 workbench and CLI
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path linux/Cargo.toml --features gtk4-ui --release
+          cargo build --manifest-path Cargo.toml --release -p tb-cli
+
+          STAGE="$(mktemp -d)"
+          PKG="${STAGE}/TermBase-${VERSION}-linux-${ARCH}"
+          mkdir -p "${PKG}/bin" "${PKG}/share/applications" "${PKG}/share/icons/hicolor/scalable/apps"
+          cp linux/target/release/termbase-linux "${PKG}/bin/termbase-linux"
+          cp target/release/termbase "${PKG}/bin/termbase"
+          cp linux/packaging/app.termbase.TermBase.desktop "${PKG}/share/applications/"
+          cp brand/icons/termbase-app-icon.svg "${PKG}/share/icons/hicolor/scalable/apps/app.termbase.TermBase.svg"
+          cp LICENSE "${PKG}/LICENSE"
+          cat > "${PKG}/install.sh" <<'INSTALL'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          PREFIX="${HOME}/.local"
+          mkdir -p "${PREFIX}/bin" "${PREFIX}/share/applications" "${PREFIX}/share/icons/hicolor/scalable/apps"
+          cp bin/termbase-linux bin/termbase "${PREFIX}/bin/"
+          cp share/applications/app.termbase.TermBase.desktop "${PREFIX}/share/applications/"
+          cp share/icons/hicolor/scalable/apps/app.termbase.TermBase.svg "${PREFIX}/share/icons/hicolor/scalable/apps/"
+          echo "Installed TermBase to ${PREFIX}/bin/termbase-linux and ${PREFIX}/bin/termbase"
+          INSTALL
+          chmod +x "${PKG}/bin/termbase-linux" "${PKG}/bin/termbase" "${PKG}/install.sh"
+
+          mkdir -p dist-linux
+          tar -C "${STAGE}" -czf "dist-linux/TermBase-${VERSION}-linux-${ARCH}.tar.gz" "TermBase-${VERSION}-linux-${ARCH}"
+
+          CLIPKG="${STAGE}/termbase-cli-${VERSION}-linux-${ARCH}"
+          mkdir -p "${CLIPKG}"
+          cp target/release/termbase "${CLIPKG}/termbase"
+          cp LICENSE "${CLIPKG}/LICENSE"
+          tar -C "${STAGE}" -czf "dist-linux/termbase-cli-${VERSION}-linux-${ARCH}.tar.gz" "termbase-cli-${VERSION}-linux-${ARCH}"
+      - name: Upload Linux archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          gh release upload "${TAG}" \
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.tar.gz" \
+            "dist-linux/termbase-cli-${VERSION}-linux-${ARCH}.tar.gz" \
+            --clobber
+
+  build-cloud:
+    name: Build Self-Hosted termbase-cloud (linux/amd64 & arm64)
+    needs: prepare
+    if: needs.prepare.outputs.run_cloud == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cloud/go.mod
+          cache-dependency-path: cloud/go.sum
+      - name: Build & package termbase-cloud tarballs
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          mkdir -p dist-cloud
+          for ARCH in amd64 arm64; do
+            PKG="${STAGE}/termbase-cloud-${VERSION}-linux-${ARCH}"
+            mkdir -p "${PKG}/deploy"
+            (cd cloud && CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags="-s -w" -o "${PKG}/termbase-cloud" ./cmd/termbase-cloud)
+            cp cloud/deploy/docker-compose.yml "${PKG}/deploy/"
+            cp LICENSE "${PKG}/LICENSE"
+            tar -C "${STAGE}" -czf "dist-cloud/termbase-cloud-${VERSION}-linux-${ARCH}.tar.gz" "termbase-cloud-${VERSION}-linux-${ARCH}"
+          done
+      - name: Upload termbase-cloud archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release upload "${TAG}" \
+            "dist-cloud/termbase-cloud-${VERSION}-linux-amd64.tar.gz" \
+            "dist-cloud/termbase-cloud-${VERSION}-linux-arm64.tar.gz" \
+            --clobber
+
+  build-macos:
+    name: Build macOS Apple Silicon App (.dmg, .zip) + CLI
+    needs: prepare
+    if: needs.prepare.outputs.run_macos == 'true'
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Import Developer ID signing certificate (if configured)
+        env:
+          MACOS_CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_B64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_CERT_P12_B64:-}" ]; then
+            echo "MACOS_CERT_P12_B64 not set; ad-hoc signing will be used."
+            exit 0
+          fi
+          KEYCHAIN="${RUNNER_TEMP}/termbase-signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          security create-keychain -p "${KC_PASS}" "${KEYCHAIN}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+          security unlock-keychain -p "${KC_PASS}" "${KEYCHAIN}"
+          echo "${MACOS_CERT_P12_B64}" | base64 --decode > "${RUNNER_TEMP}/cert.p12"
+          security import "${RUNNER_TEMP}/cert.p12" -P "${MACOS_CERT_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN}"
+          security list-keychain -d user -s "${KEYCHAIN}" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KC_PASS}" "${KEYCHAIN}"
+          rm -f "${RUNNER_TEMP}/cert.p12"
+      - name: Build macOS .app, .dmg, .zip and CLI
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p tb-ffi -p tb-cli
+          MACOSX_DEPLOYMENT_TARGET=14.0 swift build --package-path apple -c release --product TermBaseMac
+
+          APP_BUNDLE="apple/dist/TermBase.app"
+          rm -rf "${APP_BUNDLE}"
+          mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources" dist-macos
+          cp apple/.build/release/TermBaseMac "${APP_BUNDLE}/Contents/MacOS/TermBase"
+          cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleExecutable</key><string>TermBase</string>
+            <key>CFBundleIdentifier</key><string>app.termbase.macos</string>
+            <key>CFBundleName</key><string>TermBase</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
+            <key>LSMinimumSystemVersion</key><string>14.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>CFBundleURLTypes</key>
+            <array><dict>
+              <key>CFBundleURLName</key><string>TermBase OAuth</string>
+              <key>CFBundleURLSchemes</key><array><string>app.termbase</string></array>
+            </dict></array>
+          </dict>
+          </plist>
+          PLIST
+
+          DEV_ID_HASH="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
+          if [ -n "${DEV_ID_HASH}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+            ENT="${RUNNER_TEMP}/TermBase.entitlements"
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.hardened-runtime</key><true/><key>keychain-access-groups</key><array><string>%s.app.termbase.shared</string></array></dict></plist>\n' "${APPLE_TEAM_ID}" > "${ENT}"
+            DREQ="=designated => identifier \"app.termbase.macos\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.13] /* exists */ and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\""
+            codesign --force --options runtime --timestamp --entitlements "${ENT}" --requirements "${DREQ}" --sign "${DEV_ID_HASH}" "${APP_BUNDLE}"
+          else
+            codesign --force --deep --sign "-" --identifier app.termbase.macos "${APP_BUNDLE}"
+          fi
+
+          ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "dist-macos/TermBase-${VERSION}-macos-arm64.zip"
+          DMG_STAGE="$(mktemp -d)"
+          ditto "${APP_BUNDLE}" "${DMG_STAGE}/TermBase.app"
+          ln -s /Applications "${DMG_STAGE}/Applications"
+          hdiutil create -volname "TermBase ${VERSION}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "dist-macos/TermBase-${VERSION}-macos-arm64.dmg" >/dev/null
+          if [ -n "${DEV_ID_HASH}" ]; then
+            codesign --force --timestamp --sign "${DEV_ID_HASH}" "dist-macos/TermBase-${VERSION}-macos-arm64.dmg"
+          fi
+
+          CLI_STAGE="$(mktemp -d)"
+          CLI_DIR="${CLI_STAGE}/termbase-cli-${VERSION}-macos-arm64"
+          mkdir -p "${CLI_DIR}"
+          cp target/release/termbase "${CLI_DIR}/termbase"
+          if [ -n "${DEV_ID_HASH}" ]; then
+            codesign --force --options runtime --timestamp --sign "${DEV_ID_HASH}" --identifier app.termbase.cli "${CLI_DIR}/termbase"
+          fi
+          cp LICENSE "${CLI_DIR}/LICENSE"
+          tar -C "${CLI_STAGE}" -czf "dist-macos/termbase-cli-${VERSION}-macos-arm64.tar.gz" "termbase-cli-${VERSION}-macos-arm64"
+      - name: Upload macOS archives to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          gh release upload "${TAG}" \
+            "dist-macos/TermBase-${VERSION}-macos-arm64.dmg" \
+            "dist-macos/TermBase-${VERSION}-macos-arm64.zip" \
+            "dist-macos/termbase-cli-${VERSION}-macos-arm64.tar.gz" \
+            --clobber
+
+  finalize-manifest:
+    name: Regenerate SHA256SUMS.txt & manifest.json
+    needs: [prepare, build-windows, build-linux, build-cloud, build-macos]
+    if: >-
+      always() &&
+      needs.prepare.result == 'success' &&
+      (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') &&
+      (needs.build-linux.result == 'success' || needs.build-linux.result == 'skipped') &&
+      (needs.build-cloud.result == 'success' || needs.build-cloud.result == 'skipped') &&
+      (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.checkout_ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download release assets and upload SHA256SUMS.txt & manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          COMMIT_SHORT: ${{ needs.prepare.outputs.commit_short }}
+          SUMMARY_LINE: ${{ needs.prepare.outputs.summary_line }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "${TAG}" --dir release-assets
+          rm -f release-assets/SHA256SUMS.txt release-assets/manifest.json
+          python3 scripts/generate-manifest.py release-assets \
+            --version "${VERSION}" \
+            --build-number "${BUILD_NUMBER}" \
+            --commit "${COMMIT_SHORT}" \
+            --release-notes "${SUMMARY_LINE}"
+          gh release upload "${TAG}" \
+            release-assets/SHA256SUMS.txt \
+            release-assets/manifest.json \
+            --clobber

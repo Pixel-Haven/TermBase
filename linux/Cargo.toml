@@ -13,10 +13,21 @@ default = []
 gtk4-ui = ["dep:gtk4", "dep:libadwaita"]
 
 [dependencies]
+serde_json = "1.0"
+tb-account = { path = "../core/crates/tb-account" }
+tb-ai = { path = "../core/crates/tb-ai" }
+tb-cloud-api = { path = "../core/crates/tb-cloud-api" }
 tb-core = { path = "../core/crates/tb-core" }
 tb-pty = { path = "../core/crates/tb-pty" }
 tb-safemode = { path = "../core/crates/tb-safemode" }
+tb-serial = { path = "../core/crates/tb-serial" }
+tb-sftp = { path = "../core/crates/tb-sftp" }
+tb-ssh = { path = "../core/crates/tb-ssh" }
+tb-storage = { path = "../core/crates/tb-storage" }
 tb-term = { path = "../core/crates/tb-term" }
+tb-tunnel = { path = "../core/crates/tb-tunnel" }
+tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time"] }
+zeroize = { version = "1.8", features = ["derive"] }
 gtk4 = { version = "0.9", optional = true }
 libadwaita = { version = "0.7", optional = true }
 
@@ -30,3 +41,4 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 doc_markdown = "allow"
+module_name_repetitions = "allow"

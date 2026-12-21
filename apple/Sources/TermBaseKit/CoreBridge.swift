@@ -1,7 +1,7 @@
 import CTermBaseFFI
 import Foundation
 
-/// Safe Swift 6 bridge over TermBase's compiled Rust Zero-Copy C Terminal Frame ABI (`libtb_ffi.a`).
+/// Safe Swift 6 bridge over TermBase's compiled Rust Zero-Copy C Terminal Frame ABI v2 (`libtb_ffi.a`).
 public enum CoreFFI {
     public static var abiVersion: UInt32 {
         tb_abi_version()
@@ -12,20 +12,16 @@ public enum CoreFFI {
     }
 }
 
-/// Snapshot copied or inspected directly from Rust's zero-copy 16-byte `TbTermCell` grid.
-public struct TerminalCellSnapshot: Sendable {
-    public let codepoint: UInt32
-    public let fgRGB: UInt32
-    public let bgRGB: UInt32
-    public let flags: UInt16
-    public let colorMode: UInt8
+/// Helper converting an owned C string returned by Rust FFI and freeing it via `tb_string_free`.
+private func consumeCString(_ ptr: UnsafeMutablePointer<CChar>?) -> String? {
+    guard let ptr else { return nil }
+    defer { tb_string_free(ptr) }
+    return String(cString: ptr)
+}
 
-    public var scalar: Character {
-        if let s = UnicodeScalar(codepoint) {
-            return Character(s)
-        }
-        return " "
-    }
+private func parseJSONDict(_ raw: String?) -> [String: Any]? {
+    guard let raw, let data = raw.data(using: .utf8) else { return nil }
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
 
 /// Swift wrapper owning a Rust `TbTermHandle` (`tb-term` VT100/truecolor/DEC 2026 emulator).
@@ -109,15 +105,13 @@ public final class NativeLocalPTY: @unchecked Sendable {
         tb_pty_free(handle)
     }
 
-    public func readNonBlocking(maxBytes: Int = 4096) -> Data {
+    public func readNonBlocking(maxBytes: Int = 8192) -> Data {
         var buf = [UInt8](repeating: 0, count: maxBytes)
         let n = buf.withUnsafeMutableBufferPointer { ptr -> Int in
             guard let base = ptr.baseAddress else { return -1 }
             return Int(tb_pty_read(handle, base, maxBytes))
         }
-        if n <= 0 {
-            return Data()
-        }
+        if n <= 0 { return Data() }
         return Data(buf[..<n])
     }
 
@@ -139,7 +133,114 @@ public final class NativeLocalPTY: @unchecked Sendable {
     }
 }
 
-public enum SafeModeLevel: UInt8, CaseIterable, Sendable {
+/// Live interactive SSHv2 PTY shell handle pumped asynchronously by Rust `tb-ssh`.
+public final class NativeSSHSession: @unchecked Sendable {
+    private let handle: OpaquePointer
+
+    public init?(host: String, port: UInt16, username: String, password: String? = nil, keyPem: String? = nil, cols: UInt16 = 120, rows: UInt16 = 36) {
+        let ptr: OpaquePointer? = host.withCString { cHost in
+            username.withCString { cUser in
+                withOptionalCString(password) { cPass in
+                    withOptionalCString(keyPem) { cPem in
+                        tb_ssh_session_open(cHost, port, cUser, cPass, cPem, cols, rows)
+                    }
+                }
+            }
+        }
+        guard let ptr else { return nil }
+        self.handle = ptr
+    }
+
+    deinit {
+        tb_ssh_session_free(handle)
+    }
+
+    public func readNonBlocking(maxBytes: Int = 16_384) -> Data {
+        var buf = [UInt8](repeating: 0, count: maxBytes)
+        let n = buf.withUnsafeMutableBufferPointer { ptr -> Int in
+            guard let base = ptr.baseAddress else { return -1 }
+            return Int(tb_ssh_session_read(handle, base, maxBytes))
+        }
+        if n <= 0 { return Data() }
+        return Data(buf[..<n])
+    }
+
+    @discardableResult
+    public func write(_ data: Data) -> Bool {
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return false }
+            return tb_ssh_session_write(handle, base, rawBuf.count) == 0
+        }
+    }
+
+    @discardableResult
+    public func write(_ utf8: String) -> Bool {
+        write(Data(utf8.utf8))
+    }
+
+    public func resize(cols: UInt16, rows: UInt16) {
+        _ = tb_ssh_session_resize(handle, cols, rows)
+    }
+
+    public var isClosed: Bool {
+        tb_ssh_session_is_closed(handle) != 0
+    }
+
+    public func status() -> (closed: Bool, fingerprint: String?, error: String?) {
+        let dict = parseJSONDict(consumeCString(tb_ssh_session_status_json(handle)))
+        return (
+            closed: (dict?["closed"] as? Bool) ?? isClosed,
+            fingerprint: dict?["fingerprint"] as? String,
+            error: dict?["error"] as? String
+        )
+    }
+}
+
+/// Live background SSH port-forwarding tunnel (`-L` or `-D` SOCKS5) managed by Rust `tb-tunnel`.
+public final class NativeTunnelHandle: @unchecked Sendable {
+    private let handle: OpaquePointer
+
+    public init?(host: String, port: UInt16, username: String, password: String? = nil, keyPem: String? = nil, bindAddr: String, targetHost: String? = nil, targetPort: UInt16 = 0) {
+        let ptr: OpaquePointer? = host.withCString { cHost in
+            username.withCString { cUser in
+                bindAddr.withCString { cBind in
+                    withOptionalCString(password) { cPass in
+                        withOptionalCString(keyPem) { cPem in
+                            withOptionalCString(targetHost) { cTarget in
+                                tb_tunnel_start(cHost, port, cUser, cPass, cPem, cBind, cTarget, targetPort)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard let ptr else { return nil }
+        self.handle = ptr
+    }
+
+    deinit {
+        tb_tunnel_free(handle)
+    }
+
+    public func stats() -> (bytesRx: UInt64, bytesTx: UInt64, activeConnections: Int, error: String?) {
+        let dict = parseJSONDict(consumeCString(tb_tunnel_stats_json(handle)))
+        return (
+            bytesRx: (dict?["bytes_rx"] as? NSNumber)?.uint64Value ?? 0,
+            bytesTx: (dict?["bytes_tx"] as? NSNumber)?.uint64Value ?? 0,
+            activeConnections: (dict?["active_connections"] as? Int) ?? 0,
+            error: dict?["error"] as? String
+        )
+    }
+}
+
+private func withOptionalCString<R>(_ value: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
+    if let value, !value.isEmpty {
+        return value.withCString { body($0) }
+    }
+    return body(nil)
+}
+
+public enum SafeModeLevel: UInt8, CaseIterable, Codable, Sendable {
     case off = 0
     case alert = 1
     case guarded = 2
@@ -167,15 +268,11 @@ public enum NativeSafeMode {
         level: SafeModeLevel,
         biometricPolicy: Bool = true
     ) -> SafeModeChallengeInfo? {
-        let rawPtr = command.withCString { cstr in
-            tb_safemode_evaluate_json(cstr, environment.ffiCode, level.rawValue, biometricPolicy ? 1 : 0)
+        let raw = command.withCString { cstr in
+            consumeCString(tb_safemode_evaluate_json(cstr, environment.ffiCode, level.rawValue, biometricPolicy ? 1 : 0))
         }
-        guard let rawPtr else { return nil }
-        defer { tb_string_free(rawPtr) }
-        let jsonStr = String(cString: rawPtr)
         guard
-            let data = jsonStr.data(using: .utf8),
-            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let obj = parseJSONDict(raw),
             let challenge = obj["Challenge"] as? [String: Any],
             let ruleName = challenge["rule_name"] as? String,
             let cmd = challenge["command"] as? String
@@ -184,5 +281,316 @@ public enum NativeSafeMode {
         }
         let bio = challenge["requires_biometric"] as? Bool ?? false
         return SafeModeChallengeInfo(ruleName: ruleName, command: cmd, requiresBiometric: bio)
+    }
+}
+
+/// Atomic `0600` local vault persistence backed by Rust `tb-storage`.
+public enum NativeStorage {
+    public static func defaultPath() -> String {
+        consumeCString(tb_storage_default_path()) ?? ""
+    }
+
+    public static func loadJSON(path: String? = nil) -> [String: Any]? {
+        let raw = withOptionalCString(path) { consumeCString(tb_storage_load_json($0)) }
+        return parseJSONDict(raw)
+    }
+
+    @discardableResult
+    public static func saveJSON(_ dict: [String: Any], path: String? = nil) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]),
+              let jsonStr = String(data: data, encoding: .utf8)
+        else { return false }
+        let raw = withOptionalCString(path) { cPath in
+            jsonStr.withCString { cJSON in
+                consumeCString(tb_storage_save_json(cPath, cJSON))
+            }
+        }
+        return (parseJSONDict(raw)?["ok"] as? Bool) == true
+    }
+}
+
+/// Cross-platform OS serial port enumeration via Rust `tb-serial`.
+public enum NativeSerial {
+    public static func listPorts() -> [SerialPortItem] {
+        guard let dict = parseJSONDict(consumeCString(tb_serial_list_ports_json())),
+              let arr = dict["ports"] as? [[String: Any]]
+        else { return [] }
+        return arr.compactMap { row in
+            guard let name = row["port_name"] as? String else { return nil }
+            return SerialPortItem(
+                portName: name,
+                portType: (row["port_type"] as? String) ?? "unknown",
+                product: row["product"] as? String
+            )
+        }
+    }
+}
+
+/// Real SFTP operations via Rust `tb-sftp`.
+public enum NativeSFTP {
+    public static func listDir(host: String, port: UInt16, username: String, password: String?, remotePath: String) -> Result<[SftpEntryItem], Error> {
+        let raw = host.withCString { cHost in
+            username.withCString { cUser in
+                withOptionalCString(password) { cPass in
+                    remotePath.withCString { cPath in
+                        consumeCString(tb_sftp_list_json(cHost, port, cUser, cPass, cPath))
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw) else {
+            return .failure(NSError(domain: "TermBase.SFTP", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid SFTP response"]))
+        }
+        if (dict["ok"] as? Bool) != true {
+            return .failure(NSError(domain: "TermBase.SFTP", code: 2, userInfo: [NSLocalizedDescriptionKey: (dict["error"] as? String) ?? "SFTP list failed"]))
+        }
+        let arr = (dict["entries"] as? [[String: Any]]) ?? []
+        let items = arr.map { row in
+            SftpEntryItem(
+                name: (row["name"] as? String) ?? "",
+                path: (row["path"] as? String) ?? remotePath,
+                isDir: (row["is_dir"] as? Bool) ?? false,
+                size: (row["size_bytes"] as? NSNumber)?.uint64Value ?? 0,
+                mode: (row["mode_symbolic"] as? String) ?? (row["mode_octal"] as? String) ?? ""
+            )
+        }
+        return .success(items)
+    }
+
+    public static func mkdir(host: String, port: UInt16, username: String, password: String?, keyPem: String?, remotePath: String) -> Result<Void, Error> {
+        let raw = host.withCString { cHost in
+            username.withCString { cUser in
+                withOptionalCString(password) { cPass in
+                    withOptionalCString(keyPem) { cPem in
+                        remotePath.withCString { cPath in
+                            consumeCString(tb_sftp_mkdir_json(cHost, port, cUser, cPass, cPem, cPath))
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) == true else {
+            let msg = (parseJSONDict(raw)?["error"] as? String) ?? "SFTP mkdir failed"
+            return .failure(NSError(domain: "TermBase.SFTP", code: 3, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        return .success(())
+    }
+
+    public static func remove(host: String, port: UInt16, username: String, password: String?, keyPem: String?, remotePath: String) -> Result<Void, Error> {
+        let raw = host.withCString { cHost in
+            username.withCString { cUser in
+                withOptionalCString(password) { cPass in
+                    withOptionalCString(keyPem) { cPem in
+                        remotePath.withCString { cPath in
+                            consumeCString(tb_sftp_remove_json(cHost, port, cUser, cPass, cPem, cPath))
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) == true else {
+            let msg = (parseJSONDict(raw)?["error"] as? String) ?? "SFTP remove failed"
+            return .failure(NSError(domain: "TermBase.SFTP", code: 4, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        return .success(())
+    }
+}
+
+/// Real AI Shell Composer via Rust `tb-ai` (supports OpenAI, Gemini, Claude, Ollama, Cloudflare Free Relay).
+public enum NativeAI {
+    public static func compose(provider: String, apiKey: String?, baseUrl: String?, prompt: String, environment: EnvironmentTier) -> Result<AiComposeResult, Error> {
+        let raw = provider.withCString { cProv in
+            withOptionalCString(apiKey) { cKey in
+                withOptionalCString(baseUrl) { cBase in
+                    prompt.withCString { cPrompt in
+                        consumeCString(tb_ai_complete_json(cProv, cKey, cBase, cPrompt, environment.ffiCode))
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw) else {
+            return .failure(NSError(domain: "TermBase.AI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid AI response"]))
+        }
+        if let err = dict["error"] as? String, (dict["ok"] as? Bool) == false {
+            return .failure(NSError(domain: "TermBase.AI", code: 2, userInfo: [NSLocalizedDescriptionKey: err]))
+        }
+        return .success(
+            AiComposeResult(
+                command: (dict["command"] as? String) ?? "",
+                explanation: (dict["explanation"] as? String) ?? "",
+                risk: (dict["risk"] as? String) ?? "low",
+                blockedBySafeMode: (dict["blocked_by_safemode"] as? Bool) ?? false
+            )
+        )
+    }
+}
+
+/// Real OAuth2 PKCE, Auth Providers, Orgs/Nested Teams, Invitations, Sync Scopes, and Ed25519 OTA via Rust `tb-cloud-api`.
+public enum NativeCloud {
+    public static func authProviders(origin: String) -> AuthProvidersInfo? {
+        let raw = origin.withCString { consumeCString(tb_cloud_auth_providers_json($0)) }
+        guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) != false else { return nil }
+        return AuthProvidersInfo(
+            google: (dict["google"] as? Bool) ?? false,
+            password: (dict["password"] as? Bool) ?? true
+        )
+    }
+
+    public static func generatePKCE(origin: String, clientId: String, redirectUri: String, provider: String?) -> (authorizeURL: String, state: String, verifier: String)? {
+        let raw = origin.withCString { cOrigin in
+            clientId.withCString { cCid in
+                redirectUri.withCString { cRedir in
+                    withOptionalCString(provider) { cProv in
+                        consumeCString(tb_pkce_generate_json(cOrigin, cCid, cRedir, cProv))
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              let url = dict["authorize_url"] as? String,
+              let state = dict["state"] as? String,
+              let verifier = dict["code_verifier"] as? String
+        else { return nil }
+        return (url, state, verifier)
+    }
+
+    public static func exchangePKCE(origin: String, clientId: String, code: String, redirectUri: String, verifier: String) -> Result<String, Error> {
+        let raw = origin.withCString { cOrigin in
+            clientId.withCString { cCid in
+                code.withCString { cCode in
+                    redirectUri.withCString { cRedir in
+                        verifier.withCString { cVer in
+                            consumeCString(tb_pkce_exchange_json(cOrigin, cCid, cCode, cRedir, cVer))
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), let accessToken = dict["access_token"] as? String else {
+            let err = (parseJSONDict(raw)?["error"] as? String) ?? "OAuth code exchange failed"
+            return .failure(NSError(domain: "TermBase.Cloud", code: 1, userInfo: [NSLocalizedDescriptionKey: err]))
+        }
+        return .success(accessToken)
+    }
+
+    public static func checkUpdates(origin: String, platform: String = "macos", arch: String = "arm64", currentVersion: String) -> OtaUpdateState {
+        let raw = origin.withCString { cOrigin in
+            platform.withCString { cPlat in
+                arch.withCString { cArch in
+                    currentVersion.withCString { cVer in
+                        consumeCString(tb_updates_check_json(cOrigin, cPlat, cArch, cVer))
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw) else {
+            return .error("Could not decode update manifest response")
+        }
+        if (dict["ok"] as? Bool) == false, let err = dict["error"] as? String {
+            return .error(err)
+        }
+        let available = (dict["update_available"] as? Bool) ?? false
+        if available {
+            let artifact = dict["artifact"] as? [String: Any]
+            let ver = (dict["latest_version"] as? String) ?? (artifact?["version"] as? String) ?? currentVersion
+            let notes = (dict["release_notes"] as? String) ?? (artifact?["release_notes"] as? String) ?? "Signed Ed25519 release available."
+            let url = (artifact?["download_url"] as? String) ?? (dict["download_url"] as? String)
+            return .available(version: ver, notes: notes, url: url)
+        }
+        return .upToDate(version: (dict["latest_version"] as? String) ?? currentVersion)
+    }
+
+    public static func getMe(origin: String, token: String) -> CloudAccountInfo? {
+        let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_get_me_json(cO, cT)) } }
+        guard let dict = parseJSONDict(raw), let email = dict["email"] as? String else { return nil }
+        return CloudAccountInfo(
+            id: (dict["id"] as? String) ?? "",
+            email: email,
+            displayName: (dict["display_name"] as? String) ?? email
+        )
+    }
+
+    public static func listOrgs(origin: String, token: String) -> [CloudOrgSummary] {
+        let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_list_orgs_json(cO, cT)) } }
+        guard let dict = parseJSONDict(raw), let arr = dict["orgs"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { row in
+            guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
+            return CloudOrgSummary(
+                id: id,
+                name: name,
+                slug: (row["slug"] as? String) ?? "",
+                role: (row["role"] as? String) ?? "member"
+            )
+        }
+    }
+
+    public static func listTeams(origin: String, token: String, orgId: String) -> [CloudTeamSummary] {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                orgId.withCString { cId in
+                    consumeCString(tb_cloud_get_org_json(cO, cT, cId))
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), let arr = dict["teams"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { row in
+            guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
+            return CloudTeamSummary(id: id, name: name, parentTeamId: row["parent_team_id"] as? String)
+        }
+    }
+
+    public static func listInvitations(origin: String, token: String) -> [CloudIncomingInvitation] {
+        let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_list_invitations_json(cO, cT)) } }
+        guard let dict = parseJSONDict(raw), let arr = dict["invitations"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { row in
+            guard let id = row["id"] as? String else { return nil }
+            return CloudIncomingInvitation(
+                id: id,
+                kind: (row["kind"] as? String) ?? "org",
+                targetName: (row["target_name"] as? String) ?? (row["org_name"] as? String) ?? "Organization",
+                role: (row["role"] as? String) ?? "member",
+                email: (row["email"] as? String) ?? ""
+            )
+        }
+    }
+
+    public static func acceptInvitation(origin: String, token: String, kind: String, id: String) -> Bool {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                kind.withCString { cK in
+                    id.withCString { cI in
+                        consumeCString(tb_cloud_accept_invitation_json(cO, cT, cK, cI))
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw) else { return false }
+        return (dict["ok"] as? Bool) != false
+    }
+
+    public static func declineInvitation(origin: String, token: String, kind: String, id: String) -> Bool {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                kind.withCString { cK in
+                    id.withCString { cI in
+                        consumeCString(tb_cloud_decline_invitation_json(cO, cT, cK, cI))
+                    }
+                }
+            }
+        }
+        return (parseJSONDict(raw)?["ok"] as? Bool) == true
+    }
+
+    public static func listSyncScopes(origin: String, token: String) -> [CloudSyncScopeInfo] {
+        let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_list_sync_scopes_json(cO, cT)) } }
+        guard let dict = parseJSONDict(raw), let arr = dict["scopes"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { row in
+            guard let scope = row["scope"] as? String else { return nil }
+            return CloudSyncScopeInfo(
+                scope: scope,
+                name: (row["name"] as? String) ?? scope,
+                role: (row["role"] as? String) ?? "member"
+            )
+        }
     }
 }

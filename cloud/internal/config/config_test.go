@@ -72,4 +72,26 @@ func TestLoadSaasEnablesBillingAndRejectsInvalidProxyConfig(t *testing.T) {
 	})); err == nil {
 		t.Fatal("expected error for unknown PROFILE")
 	}
+
+	// Enabling magic_link or both MUST require outbound email configuration first.
+	for _, mode := range []string{"magic_link", "both"} {
+		if _, err := Load(mapLookup(map[string]string{
+			"PROFILE":               "selfhosted",
+			"PUBLIC_ORIGIN":         "https://termbase.acme.internal",
+			"AUTH_EMAIL_LOGIN_MODE": mode,
+		})); err == nil {
+			t.Fatalf("expected error for AUTH_EMAIL_LOGIN_MODE=%q without outbound email", mode)
+		}
+		okCfg, err := Load(mapLookup(map[string]string{
+			"PROFILE":               "selfhosted",
+			"PUBLIC_ORIGIN":         "https://termbase.acme.internal",
+			"AUTH_EMAIL_LOGIN_MODE": mode,
+			"MAIL_DRIVER":           "smtp",
+			"MAIL_FROM_ADDRESS":     "auth@acme.internal",
+			"SMTP_HOST":             "smtp.acme.internal",
+		}))
+		if err != nil || !okCfg.MailConfigured() || okCfg.AuthEmailLoginMode != mode {
+			t.Fatalf("expected AUTH_EMAIL_LOGIN_MODE=%q to pass once SMTP configured: err=%v", mode, err)
+		}
+	}
 }

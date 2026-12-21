@@ -74,6 +74,22 @@ type Config struct {
 	SuperadminEmails        []string
 	SuperadminDomains       []string
 	AllowedSignupDomains    []string
+	MailDriver              string
+	MailFromAddress         string
+	MailFromName            string
+	GmailAPIClientID        string
+	GmailAPIClientSecret    string
+	GmailAPIRefreshToken    string
+	GmailAPITokenURL        string
+	GmailAPISendURL         string
+	SMTPHost                string
+	SMTPPort                int
+	SMTPUsername            string
+	SMTPPassword            string
+	SMTPTLS                 bool
+	AuthEmailLoginMode      string
+	WebAuthnRPID            string
+	WebAuthnRPName          string
 	Version                 string
 }
 
@@ -202,6 +218,58 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	}
 	allowedSignupDomains := parseNormalizedList(get("ALLOWED_SIGNUP_DOMAINS", ""), true)
 
+	gmailClientID := get("GMAIL_API_CLIENT_ID", "")
+	gmailClientSecret := get("GMAIL_API_CLIENT_SECRET", "")
+	gmailRefreshToken := get("GMAIL_API_REFRESH_TOKEN", "")
+	gmailTokenURL := get("GMAIL_API_TOKEN_URL", "https://oauth2.googleapis.com/token")
+	gmailSendURL := get("GMAIL_API_SEND_URL", "https://gmail.googleapis.com/gmail/v1/users/me/messages/send")
+	smtpHost := get("SMTP_HOST", "")
+	smtpPort := 587
+	if rawPort := get("SMTP_PORT", ""); rawPort != "" {
+		p, err := strconv.Atoi(rawPort)
+		if err != nil || p < 1 || p > 65535 {
+			return Config{}, fmt.Errorf("invalid SMTP_PORT %q", rawPort)
+		}
+		smtpPort = p
+	}
+	smtpTLS := !strings.EqualFold(get("SMTP_TLS", "true"), "false")
+	mailDriver := strings.ToLower(get("MAIL_DRIVER", ""))
+	if mailDriver == "" {
+		switch {
+		case gmailClientID != "" && gmailClientSecret != "" && gmailRefreshToken != "":
+			mailDriver = "gmail-api"
+		case smtpHost != "":
+			mailDriver = "smtp"
+		default:
+			mailDriver = "disabled"
+		}
+	}
+	if mailDriver != "disabled" && mailDriver != "gmail-api" && mailDriver != "smtp" {
+		return Config{}, fmt.Errorf("invalid MAIL_DRIVER %q: must be disabled, gmail-api, or smtp", mailDriver)
+	}
+	defaultMailFrom := ""
+	if profile == ProfileSaas {
+		defaultMailFrom = "hello@termbase.app"
+	}
+	mailFromAddress := get("MAIL_FROM_ADDRESS", defaultMailFrom)
+	mailFromName := get("MAIL_FROM_NAME", "TermBase")
+
+	authEmailLoginMode := strings.ToLower(get("AUTH_EMAIL_LOGIN_MODE", "password"))
+	switch authEmailLoginMode {
+	case "password", "magic_link", "both":
+	default:
+		return Config{}, fmt.Errorf("invalid AUTH_EMAIL_LOGIN_MODE %q: must be password, magic_link, or both", authEmailLoginMode)
+	}
+
+	defaultRPID := "localhost"
+	if profile == ProfileSaas {
+		defaultRPID = "termbase.app"
+	} else if u, uErr := url.Parse(publicOrigin); uErr == nil && u.Hostname() != "" {
+		defaultRPID = strings.ToLower(u.Hostname())
+	}
+	webAuthnRPID := strings.ToLower(get("WEBAUTHN_RP_ID", defaultRPID))
+	webAuthnRPName := get("WEBAUTHN_RP_NAME", "TermBase")
+
 	cfg := Config{
 		Profile:                 profile,
 		ListenAddr:              get("LISTEN_ADDR", ":8080"),
@@ -236,6 +304,22 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		SuperadminEmails:        superadminEmails,
 		SuperadminDomains:       superadminDomains,
 		AllowedSignupDomains:    allowedSignupDomains,
+		MailDriver:              mailDriver,
+		MailFromAddress:         mailFromAddress,
+		MailFromName:            mailFromName,
+		GmailAPIClientID:        gmailClientID,
+		GmailAPIClientSecret:    gmailClientSecret,
+		GmailAPIRefreshToken:    gmailRefreshToken,
+		GmailAPITokenURL:        gmailTokenURL,
+		GmailAPISendURL:         gmailSendURL,
+		SMTPHost:                smtpHost,
+		SMTPPort:                smtpPort,
+		SMTPUsername:            get("SMTP_USERNAME", ""),
+		SMTPPassword:            get("SMTP_PASSWORD", ""),
+		SMTPTLS:                 smtpTLS,
+		AuthEmailLoginMode:      authEmailLoginMode,
+		WebAuthnRPID:            webAuthnRPID,
+		WebAuthnRPName:          webAuthnRPName,
 		Version:                 DefaultVersion,
 	}
 
@@ -269,7 +353,32 @@ func (c Config) Validate() error {
 	if c.ClientIPMode == ClientIPModeHeader && strings.TrimSpace(c.ClientIPHeader) == "" {
 		return errors.New("CLIENT_IP_MODE=header requires CLIENT_IP_HEADER")
 	}
+	if mode := strings.ToLower(strings.TrimSpace(c.AuthEmailLoginMode)); mode != "" && mode != "password" {
+		if mode != "magic_link" && mode != "both" {
+			return fmt.Errorf("invalid AUTH_EMAIL_LOGIN_MODE %q: must be password, magic_link, or both", mode)
+		}
+		if !c.MailConfigured() {
+			return fmt.Errorf("AUTH_EMAIL_LOGIN_MODE=%q requires outbound email to be configured first (set MAIL_DRIVER=smtp or gmail-api and MAIL_FROM_ADDRESS)", mode)
+		}
+	}
 	return nil
+}
+
+// MailConfigured reports whether an outbound email transport and sender address are configured.
+func (c Config) MailConfigured() bool {
+	switch strings.ToLower(strings.TrimSpace(c.MailDriver)) {
+	case "gmail-api":
+		return c.MailFromAddress != "" && c.GmailAPIClientID != "" && c.GmailAPIClientSecret != "" && c.GmailAPIRefreshToken != ""
+	case "smtp":
+		return c.MailFromAddress != "" && c.SMTPHost != ""
+	default:
+		return false
+	}
+}
+
+// WebAuthnAllowedOrigins returns the browser origins permitted for passkey registration and sign-in.
+func (c Config) WebAuthnAllowedOrigins() []string {
+	return c.RedirectAllowlist()
 }
 
 // RedirectAllowlist returns the exact HTTPS origins allowed as OAuth2 redirect_uri targets

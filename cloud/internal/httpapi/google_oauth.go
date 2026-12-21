@@ -14,17 +14,23 @@ import (
 	tbcrypto "github.com/Pixel-Haven/TermBase/cloud/internal/crypto"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/googleauth"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/identity"
-	"github.com/Pixel-Haven/TermBase/cloud/internal/oauth"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/problem"
 )
 
 const googleTxCookieName = "tb_google_tx"
 
-func handleGetAuthProviders(d *Dependencies, w http.ResponseWriter, _ *http.Request) {
+func handleGetAuthProviders(d *Dependencies, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]bool{
-		"password": true,
-		"google":   d.GoogleAuth != nil,
+	mailOn, pwOn, magicOn, loginMode := effectiveEmailLoginCapabilities(d, r)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"password":         pwOn,
+		"magic_link":       magicOn,
+		"passkey":          true,
+		"mfa_supported":    true,
+		"google":           d.GoogleAuth != nil,
+		"email_otp":        mailOn,
+		"mail_enabled":     mailOn,
+		"email_login_mode": loginMode,
 	})
 }
 
@@ -283,23 +289,11 @@ func handleGoogleOAuthCallback(d *Dependencies, w http.ResponseWriter, r *http.R
 		return
 	}
 
-	_, redirectURL, err := d.OAuth.IssueAuthorizationCodeRedirect(
-		r.Context(),
-		acc.ID,
-		txRow.ClientID,
-		txRow.RedirectURI,
-		txRow.Scope,
-		txRow.ClientState,
-		txRow.CodeChallenge,
-	)
-	if err != nil {
-		if errors.Is(err, oauth.ErrInvalidRedirectURI) || errors.Is(err, oauth.ErrInvalidRequest) {
-			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_request", Detail: err.Error(), Instance: r.URL.Path})
-			return
-		}
-		problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "internal_error", Detail: "failed to issue authorization code", Instance: r.URL.Path})
-		return
-	}
-
-	http.Redirect(w, r, redirectURL, http.StatusFound)
+	completeOAuthLoginOrMFA(d, w, r, acc, oauthFlowParams{
+		ClientID:      txRow.ClientID,
+		RedirectURI:   txRow.RedirectURI,
+		Scope:         txRow.Scope,
+		State:         txRow.ClientState,
+		CodeChallenge: txRow.CodeChallenge,
+	}, false)
 }

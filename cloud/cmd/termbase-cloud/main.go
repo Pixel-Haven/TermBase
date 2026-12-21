@@ -155,6 +155,8 @@ func runServe() error {
 		"swipe_configured", cfg.SwipeConfigured(),
 		"ai_free_relay_enabled", cfg.AIFreeRelayEnabled(),
 		"ota_updates_enabled", cfg.OTAUpdatesEnabled(),
+		"mail_driver", cfg.MailDriver,
+		"mail_from", cfg.MailFromAddress,
 	)
 
 	srv := &http.Server{

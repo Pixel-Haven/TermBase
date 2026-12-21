@@ -99,6 +99,14 @@ func (s *Signer) Issuer() string { return s.issuer }
 // PublicKey returns the raw Ed25519 public key.
 func (s *Signer) PublicKey() ed25519.PublicKey { return s.pub }
 
+// Seed returns a fresh copy of the 32-byte Ed25519 signing seed for HKDF subkey derivation.
+func (s *Signer) Seed() []byte {
+	seed := s.priv.Seed()
+	out := make([]byte, len(seed))
+	copy(out, seed)
+	return out
+}
+
 // JWKS returns the RFC 7517 Ed25519 JWKS document.
 func (s *Signer) JWKS() JWKSResponse {
 	return JWKSResponse{

@@ -23,8 +23,11 @@ import (
 	"github.com/Pixel-Haven/TermBase/cloud/internal/entitlements"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/googleauth"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/identity"
+	"github.com/Pixel-Haven/TermBase/cloud/internal/mailer"
+	"github.com/Pixel-Haven/TermBase/cloud/internal/mfa"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/oauth"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/orgs"
+	"github.com/Pixel-Haven/TermBase/cloud/internal/passkey"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/problem"
 	tbsync "github.com/Pixel-Haven/TermBase/cloud/internal/sync"
 	"github.com/Pixel-Haven/TermBase/cloud/internal/updates"
@@ -49,6 +52,9 @@ type Dependencies struct {
 	Audit       *audit.Store
 	Updates     *updates.Service
 	AI          *ai.Relay
+	Mailer      *mailer.Service
+	MFA         *mfa.Service
+	Passkeys    *passkey.Service
 	Adjustments *billing.AdjustmentStore
 }
 
@@ -63,6 +69,32 @@ func NewDependencies(cfg config.Config, pool *pgxpool.Pool) (*Dependencies, erro
 		ready = pool.Ping
 	}
 	accounts := identity.NewStoreWithConfig(pool, cfg)
+	mailSvc := mailer.New(mailer.Config{
+		Driver:            cfg.MailDriver,
+		FromAddress:       cfg.MailFromAddress,
+		FromName:          cfg.MailFromName,
+		BrandName:         "TermBase",
+		PortalURL:         strings.TrimRight(cfg.AccountOrigin(), "/") + "/",
+		GmailClientID:     cfg.GmailAPIClientID,
+		GmailClientSecret: cfg.GmailAPIClientSecret,
+		GmailRefreshToken: cfg.GmailAPIRefreshToken,
+		GmailTokenURL:     cfg.GmailAPITokenURL,
+		GmailSendURL:      cfg.GmailAPISendURL,
+		SMTPHost:          cfg.SMTPHost,
+		SMTPPort:          cfg.SMTPPort,
+		SMTPUsername:      cfg.SMTPUsername,
+		SMTPPassword:      cfg.SMTPPassword,
+		SMTPTLS:           cfg.SMTPTLS,
+	})
+	mfaSvc, err := mfa.New(pool, "TermBase", signer.Seed())
+	if err != nil {
+		return nil, err
+	}
+	passkeySvc := passkey.New(pool, passkey.Config{
+		RPID:           cfg.WebAuthnRPID,
+		RPName:         cfg.WebAuthnRPName,
+		AllowedOrigins: cfg.WebAuthnAllowedOrigins(),
+	})
 	return &Dependencies{
 		Config:      cfg,
 		Pool:        pool,
@@ -77,6 +109,9 @@ func NewDependencies(cfg config.Config, pool *pgxpool.Pool) (*Dependencies, erro
 		Audit:       audit.NewStore(pool),
 		Updates:     updates.NewService(cfg, signer),
 		AI:          ai.NewRelay(cfg, nil),
+		Mailer:      mailSvc,
+		MFA:         mfaSvc,
+		Passkeys:    passkeySvc,
 		Adjustments: billing.NewAdjustmentStore(pool),
 	}, nil
 }
@@ -147,7 +182,7 @@ func NewServerHandler(d *Dependencies) http.Handler {
 		})
 	})
 
-	// --- Auth Providers & OAuth2 PKCE (S256) + Google Sign-In ---
+	// --- Auth Providers & OAuth2 PKCE (S256) + Google Sign-In + Email OTP ---
 	mux.HandleFunc("GET /v2/auth/providers", func(w http.ResponseWriter, r *http.Request) {
 		handleGetAuthProviders(d, w, r)
 	})
@@ -251,6 +286,24 @@ func NewServerHandler(d *Dependencies) http.Handler {
 		}
 		return d.Devices.FindActiveByDSK(r.Context(), accountID, pub)
 	}
+
+	// --- Email Verification OTP API ---
+	mux.HandleFunc("POST /v2/auth/email-verification/resend", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		handleResendEmailVerification(d, w, r, claims.Sub)
+	})
+	mux.HandleFunc("POST /v2/auth/email-verification/verify", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		handleVerifyEmailOTP(d, w, r, claims.Sub)
+	})
 
 	// --- /v2/me ---
 	mux.HandleFunc("GET /v2/me", func(w http.ResponseWriter, r *http.Request) {
@@ -790,6 +843,23 @@ func NewServerHandler(d *Dependencies) http.Handler {
 			writeOrgError(w, r, err)
 			return
 		}
+		targetName := "a TermBase organization"
+		if det, dErr := d.Orgs.GetDetail(r.Context(), claims.Sub, r.PathValue("org_id")); dErr == nil && det.Name != "" {
+			targetName = det.Name
+			if req.TeamID != nil {
+				for _, t := range det.Teams {
+					if t.ID == *req.TeamID && t.Name != "" {
+						targetName = det.Name + " / " + t.Name
+						break
+					}
+				}
+			}
+		}
+		inviterName := ""
+		if caller, cErr := d.Accounts.GetByID(r.Context(), claims.Sub); cErr == nil {
+			inviterName = caller.DisplayName
+		}
+		dispatchInvitationEmailAsync(d, inv.Email, targetName, inviterName, string(inv.Role))
 		writeJSON(w, http.StatusCreated, inv)
 	})
 
@@ -1136,6 +1206,9 @@ func NewServerHandler(d *Dependencies) http.Handler {
 			writeJSON(w, http.StatusOK, res)
 		})
 	}
+
+	// --- Account Security (TOTP MFA + Passkeys) & Magic Link / Passkey / MFA OAuth Flows ---
+	registerSecurityAndAuthFlowRoutes(mux, d, authenticate)
 
 	// --- Superadmin Governance, Adjusted Plans & Generated Bills (Both SaaS and Self-Hosted) ---
 	registerAdminAndInvoiceRoutes(mux, d, authenticate)

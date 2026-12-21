@@ -91,13 +91,18 @@ func registerAdminAndInvoiceRoutes(
 			SuperadminEmails  []string `json:"superadmin_emails"`
 			SuperadminDomains []string `json:"superadmin_domains"`
 			AllowedDomains    []string `json:"allowed_domains"`
+			EmailLoginMode    *string  `json:"email_login_mode"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_json", Detail: "invalid access settings JSON", Instance: r.URL.Path})
 			return
 		}
-		updated, err := d.Accounts.UpdateAccessSettings(r.Context(), acc.ID, req.SuperadminEmails, req.SuperadminDomains, req.AllowedDomains)
+		updated, err := d.Accounts.UpdateAccessSettings(r.Context(), acc.ID, req.SuperadminEmails, req.SuperadminDomains, req.AllowedDomains, req.EmailLoginMode)
 		if err != nil {
+			if errors.Is(err, identity.ErrEmailConfigRequired) {
+				problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "email_config_required", Detail: err.Error(), Instance: r.URL.Path})
+				return
+			}
 			if errors.Is(err, identity.ErrInvalidInput) {
 				problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: err.Error(), Instance: r.URL.Path})
 				return

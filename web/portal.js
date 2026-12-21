@@ -20,6 +20,7 @@
     devices: "Devices",
     sync: "Sync Vaults",
     audit: "Audit Logs",
+    security: "Security",
     billing: "Billing",
     selfhost: "Self-Host",
     superadmin: "Superadmin",
@@ -474,6 +475,7 @@
         : (PANE_TITLES[target] || "Overview");
     }
     if (target === "audit") loadAudit(false);
+    if (target === "security" && state.session?.access_token) loadSecurityData();
     if (target === "superadmin" && state.isSuperadmin) loadSuperadminData();
     if (persist) {
       try { sessionStorage.setItem(STORAGE_ACTIVE_PANE, target); } catch {}
@@ -1431,6 +1433,100 @@
     if (el("sa-emails-input")) el("sa-emails-input").value = (s.superadmin_emails || []).join(", ");
     if (el("sa-domains-input")) el("sa-domains-input").value = (s.superadmin_domains || []).join(", ");
     if (el("sa-allowed-domains-input")) el("sa-allowed-domains-input").value = (s.allowed_domains || []).join(", ");
+
+    const mailOn = Boolean(s.mail_enabled);
+    const mailPill = el("sa-mail-pill");
+    if (mailPill) {
+      mailPill.textContent = mailOn ? (s.mail_driver || "ON").toUpperCase() : "NOT CONFIGURED";
+      mailPill.className = mailOn ? "pill pill-accent mono" : "pill pill-warn mono";
+    }
+    if (el("sa-mail-status")) {
+      const modeLabel = s.effective_email_login_mode === "magic_link" ? "Magic Link only" : (s.effective_email_login_mode === "both" ? "Password + Magic Link" : "Password only");
+      el("sa-mail-status").textContent = mailOn
+        ? `From ${s.mail_from_address || "configured sender"} · Active login mode: ${modeLabel}`
+        : `Outbound email disabled · Active login mode: ${modeLabel} (configure MAIL_DRIVER + MAIL_FROM_ADDRESS first for Magic Links)`;
+    }
+    const modeSel = el("sa-email-login-mode-select");
+    if (modeSel) {
+      modeSel.value = s.effective_email_login_mode || "password";
+      Array.from(modeSel.options).forEach((opt) => {
+        if (opt.value === "magic_link" || opt.value === "both") opt.disabled = !mailOn;
+      });
+    }
+    if (el("sa-mail-mode-hint")) {
+      el("sa-mail-mode-hint").textContent = mailOn
+        ? `Outbound email is active via ${s.mail_driver} (${s.mail_from_address}). Choose whether email sign-in uses Password, Magic Link, or both.`
+        : "Outbound email is not configured on this server. Set MAIL_DRIVER=smtp or gmail-api and MAIL_FROM_ADDRESS before enabling Magic Link logins.";
+    }
+  }
+
+  // ================= Account Security (Passkeys + TOTP MFA) =================
+  let pendingMfaUri = "";
+  let activeMfaActionMode = "";
+
+  function b64uToArrayBuffer(b64u) {
+    const pad = "=".repeat((4 - (b64u.length % 4)) % 4);
+    const bin = atob((b64u + pad).replace(/-/g, "+").replace(/_/g, "/"));
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return arr.buffer;
+  }
+
+  function arrayBufferToB64u(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  async function loadSecurityData() {
+    if (!state.session?.access_token) return;
+    const res = await apiFetch("/v2/account/security");
+    if (!res.ok) { banner("Failed to load security settings.", "error"); return; }
+    state.security = await res.json();
+    renderSecurityPane();
+  }
+
+  function renderSecurityPane() {
+    const s = state.security;
+    if (!s) return;
+    if (el("sec-rpid-pill") && s.rp_id) el("sec-rpid-pill").textContent = s.rp_id;
+    const mfa = s.mfa || { enabled: false, recovery_codes_remaining: 0 };
+    const pill = el("sec-mfa-pill");
+    if (pill) {
+      pill.textContent = mfa.enabled ? "ENABLED" : "OFF";
+      pill.className = mfa.enabled ? "pill pill-accent mono" : "pill mono";
+    }
+    if (el("sec-mfa-title")) {
+      el("sec-mfa-title").textContent = mfa.enabled ? "Authenticator app MFA is active" : "Authenticator app not enabled";
+    }
+    if (el("sec-mfa-sub")) {
+      el("sec-mfa-sub").textContent = mfa.enabled
+        ? `Enabled ${mfa.enabled_at ? String(mfa.enabled_at).slice(0, 10) : ""} · ${mfa.recovery_codes_remaining || 0} unused recovery codes remaining.`
+        : "Add TOTP 2FA and store 10 single-use recovery codes for emergency access.";
+    }
+    el("btn-mfa-begin")?.classList.toggle("is-hidden", Boolean(mfa.enabled));
+    el("btn-mfa-regen")?.classList.toggle("is-hidden", !mfa.enabled);
+    el("btn-mfa-disable")?.classList.toggle("is-hidden", !mfa.enabled);
+
+    const tbody = el("sec-passkeys-tbody");
+    if (!tbody) return;
+    const list = Array.isArray(s.passkeys) ? s.passkeys : [];
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="4" class="cell-muted" style="text-align:center;padding:24px;">No passkeys registered yet. Register your device above for passwordless sign-in.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = list.map((pk) => `<tr>
+      <td><strong>${esc(pk.name || "Passkey")}</strong><div class="cell-muted mono" style="font-size:11.5px;">${esc((pk.transports || []).join(", ") || "WebAuthn")}</div></td>
+      <td class="mono cell-muted">${esc(String(pk.created_at || "").slice(0, 16).replace("T", " "))}</td>
+      <td class="mono cell-muted">${pk.last_used_at ? esc(String(pk.last_used_at).slice(0, 16).replace("T", " ")) : "Never"}</td>
+      <td class="cell-actions"><button class="btn btn-sm btn-danger" data-del-pk="${esc(pk.id)}" data-del-pk-name="${esc(pk.name || "Passkey")}" type="button">Remove</button></td>
+    </tr>`).join("");
+    tbody.querySelectorAll("[data-del-pk]").forEach((btn) => btn.addEventListener("click", async () => {
+      const res = await apiFetch(`/v2/account/passkeys/${encodeURIComponent(btn.dataset.delPk)}`, { method: "DELETE" });
+      if (res.ok) { banner(`Removed passkey "${btn.dataset.delPkName}".`, "ok"); await loadSecurityData(); }
+      else banner("Could not remove passkey.", "error");
+    }));
   }
 
   function renderBillingPlans() {
@@ -1710,13 +1806,140 @@
           superadmin_emails: parseListInput(el("sa-emails-input")?.value),
           superadmin_domains: parseListInput(el("sa-domains-input")?.value),
           allowed_domains: parseListInput(el("sa-allowed-domains-input")?.value),
+          email_login_mode: el("sa-email-login-mode-select")?.value || "password",
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { banner(data.detail || "Failed to save access policy.", "error"); return; }
       state.adminAccess = data;
       renderSuperadminAccess();
-      banner("Server superadmin & domain access policy saved.", "ok");
+      banner("Server access & mail login policy saved.", "ok");
+    });
+
+    // Security pane handlers (Passkeys + TOTP MFA)
+    el("btn-sec-refresh")?.addEventListener("click", () => loadSecurityData());
+    el("passkey-register-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!window.PublicKeyCredential || !navigator.credentials) {
+        banner("WebAuthn Passkeys are not supported in this browser.", "error");
+        return;
+      }
+      const nameInput = el("passkey-name-input");
+      const submitBtn = el("btn-register-passkey");
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const bRes = await apiFetch("/v2/account/passkeys/begin", { method: "POST" });
+        const beginData = await bRes.json().catch(() => ({}));
+        if (!bRes.ok) throw new Error(beginData.detail || "Could not begin passkey registration.");
+        const pk = beginData.publicKey;
+        pk.challenge = b64uToArrayBuffer(pk.challenge);
+        pk.user.id = b64uToArrayBuffer(pk.user.id);
+        if (Array.isArray(pk.excludeCredentials)) {
+          pk.excludeCredentials = pk.excludeCredentials.map((c) => ({ ...c, id: b64uToArrayBuffer(c.id) }));
+        }
+        const cred = await navigator.credentials.create({ publicKey: pk });
+        if (!cred) throw new Error("Passkey registration was cancelled.");
+        const transports = typeof cred.response.getTransports === "function" ? cred.response.getTransports() : [];
+        const label = (nameInput?.value || "").trim() || "Passkey";
+        const fRes = await apiFetch("/v2/account/passkeys/finish", {
+          method: "POST",
+          body: JSON.stringify({
+            challenge_id: beginData.challenge_id,
+            name: label,
+            id: cred.id,
+            rawId: arrayBufferToB64u(cred.rawId),
+            response: {
+              clientDataJSON: arrayBufferToB64u(cred.response.clientDataJSON),
+              attestationObject: arrayBufferToB64u(cred.response.attestationObject),
+              transports,
+            },
+          }),
+        });
+        const finData = await fRes.json().catch(() => ({}));
+        if (!fRes.ok) throw new Error(finData.detail || "Passkey verification failed.");
+        if (nameInput) nameInput.value = "";
+        banner(`Passkey "${label}" registered.`, "ok");
+        await loadSecurityData();
+      } catch (err) {
+        banner(err?.name === "NotAllowedError" ? "Passkey registration was cancelled." : `Passkey registration failed: ${err.message}`, "error");
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    el("btn-mfa-begin")?.addEventListener("click", async () => {
+      const res = await apiFetch("/v2/account/mfa/totp/setup", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Could not start MFA setup.", "error"); return; }
+      pendingMfaUri = data.otpauth_uri || "";
+      if (el("sec-mfa-secret")) el("sec-mfa-secret").textContent = data.secret || "";
+      el("sec-mfa-setup-box")?.classList.remove("is-hidden");
+      el("sec-recovery-codes-box")?.classList.add("is-hidden");
+      el("sec-mfa-confirm-code")?.focus();
+    });
+    el("btn-mfa-cancel-setup")?.addEventListener("click", () => el("sec-mfa-setup-box")?.classList.add("is-hidden"));
+    el("btn-copy-mfa-secret")?.addEventListener("click", async () => {
+      const s = el("sec-mfa-secret")?.textContent?.trim();
+      if (s) { await navigator.clipboard.writeText(s).catch(() => {}); banner("TOTP secret copied.", "ok"); }
+    });
+    el("btn-copy-mfa-uri")?.addEventListener("click", async () => {
+      if (pendingMfaUri) { await navigator.clipboard.writeText(pendingMfaUri).catch(() => {}); banner("otpauth:// URI copied.", "ok"); }
+    });
+    el("mfa-confirm-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const code = (el("sec-mfa-confirm-code")?.value || "").trim();
+      const res = await apiFetch("/v2/account/mfa/totp/confirm", { method: "POST", body: JSON.stringify({ code }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Invalid 6-digit authenticator code.", "error"); return; }
+      el("sec-mfa-setup-box")?.classList.add("is-hidden");
+      if (el("sec-mfa-confirm-code")) el("sec-mfa-confirm-code").value = "";
+      if (Array.isArray(data.recovery_codes) && data.recovery_codes.length) {
+        if (el("sec-recovery-codes-pre")) el("sec-recovery-codes-pre").textContent = data.recovery_codes.join("\n");
+        el("sec-recovery-codes-box")?.classList.remove("is-hidden");
+      }
+      banner("Authenticator app MFA enabled! Save your recovery codes now.", "ok");
+      await loadSecurityData();
+    });
+    el("btn-mfa-regen")?.addEventListener("click", () => {
+      activeMfaActionMode = "regen";
+      if (el("sec-mfa-action-label")) el("sec-mfa-action-label").textContent = "Enter 6-digit authenticator code to regenerate recovery codes";
+      if (el("btn-mfa-action-submit")) el("btn-mfa-action-submit").textContent = "Regenerate codes";
+      el("sec-mfa-action-box")?.classList.remove("is-hidden");
+      el("sec-mfa-action-code")?.focus();
+    });
+    el("btn-mfa-disable")?.addEventListener("click", () => {
+      activeMfaActionMode = "disable";
+      if (el("sec-mfa-action-label")) el("sec-mfa-action-label").textContent = "Enter authenticator or recovery code to disable MFA";
+      if (el("btn-mfa-action-submit")) el("btn-mfa-action-submit").textContent = "Disable MFA";
+      el("sec-mfa-action-box")?.classList.remove("is-hidden");
+      el("sec-mfa-action-code")?.focus();
+    });
+    el("btn-mfa-action-cancel")?.addEventListener("click", () => {
+      activeMfaActionMode = "";
+      el("sec-mfa-action-box")?.classList.add("is-hidden");
+    });
+    el("mfa-action-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const code = (el("sec-mfa-action-code")?.value || "").trim();
+      const endpoint = activeMfaActionMode === "regen" ? "/v2/account/mfa/recovery-codes/regenerate" : "/v2/account/mfa/totp/disable";
+      const res = await apiFetch(endpoint, { method: "POST", body: JSON.stringify({ code }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Invalid authenticator or recovery code.", "error"); return; }
+      if (activeMfaActionMode === "regen") {
+        if (el("sec-recovery-codes-pre")) el("sec-recovery-codes-pre").textContent = (data.recovery_codes || []).join("\n");
+        el("sec-recovery-codes-box")?.classList.remove("is-hidden");
+        banner("Generated 10 fresh recovery codes. Previous codes are invalidated.", "ok");
+      } else {
+        el("sec-recovery-codes-box")?.classList.add("is-hidden");
+        banner("Authenticator app MFA disabled.", "ok");
+      }
+      if (el("sec-mfa-action-code")) el("sec-mfa-action-code").value = "";
+      el("sec-mfa-action-box")?.classList.add("is-hidden");
+      await loadSecurityData();
+    });
+    el("btn-copy-recovery-codes")?.addEventListener("click", async () => {
+      const txt = el("sec-recovery-codes-pre")?.textContent?.trim();
+      if (txt) { await navigator.clipboard.writeText(txt).catch(() => {}); banner("Recovery codes copied to clipboard.", "ok"); }
     });
 
     document.querySelectorAll("[data-bill-cur]").forEach((b) => b.addEventListener("click", () => {
@@ -1748,6 +1971,7 @@
           { label: "Create organization", hint: "New org", run: () => openModal("modal-create-org") },
           { label: "Overview", hint: "Page", run: () => activatePane("overview") },
           { label: "Sync Vaults", hint: "Suite tb1", run: () => activatePane("sync") },
+          { label: "Security", hint: "Passkeys & TOTP MFA", run: () => activatePane("security") },
           { label: "Plan & Billing", hint: "Swipe USD/MVR", run: () => activatePane("billing") },
           { label: "Self-Host Setup", hint: "OIDC discovery", run: () => activatePane("selfhost") },
           ...(state.isSuperadmin ? [{ label: "Superadmin", hint: "Adjusted plans, bills & domains", run: () => activatePane("superadmin") }] : []),

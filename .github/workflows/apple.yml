@@ -39,13 +39,12 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Verify Rust core tests on macOS
-        run: cargo test --workspace
-
-      - name: Run SwiftPM tests (when apple/Package.swift exists)
+      - name: Verify Rust core tests and build libtb_ffi.a on macOS
         run: |
-          if [ -f "apple/Package.swift" ]; then
-            swift test --package-path apple
-          else
-            echo "apple/Package.swift not yet initialized (scheduled for Milestone 3)."
-          fi
+          cargo test --workspace
+          cargo build -p tb-ffi
+
+      - name: Run SwiftPM tests and build TermBaseMac
+        run: |
+          swift test --package-path apple
+          swift build --package-path apple --product TermBaseMac

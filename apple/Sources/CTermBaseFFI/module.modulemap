@@ -1,0 +1,4 @@
+module CTermBaseFFI [system] {
+    header "../../../core/crates/tb-ffi/include/termbase_ffi.h"
+    export *
+}

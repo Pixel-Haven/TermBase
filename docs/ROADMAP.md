@@ -56,11 +56,11 @@
 
 **Goal:** Ship the daily-driver macOS reference app (`apple/Sources/TermBaseMac`) matching `docs/DESIGN_SYSTEM.md` pixel-for-pixel.
 
-- [ ] Pure-neutral charcoal Dark & Light themes (`#191919`–`#232323` / `#FFFFFF`–`#F5F5F5`) + dynamic environment chrome (`PRODUCTION`, `STAGING`, `LOCAL`).
-- [ ] Native `Metal` / `CoreText` terminal renderer consuming `tb-ffi` zero-copy dirty-row snapshots at 120 FPS.
-- [ ] Horizontal tab strip (`Vaults` launcher + auto-selected session tabs + `⌘W` last-window confirmation), 16-pane split Workspaces, global `⌘K` Command Palette, hierarchical `Vaults → Groups → Hosts`, dedicated Keychain, dual-pane drag-and-drop SFTP (local↔remote & remote↔remote), visual Port Forwarding manager/wizard, Snippets + MultiExec broadcast bar, Production Safe Mode sheet (with Touch ID), and Inline AI Shell Composer (`⌘⇧K`).
-- [ ] Non-blocking async connection/sync loading indicators + visible Ed25519-signed OTA update checker.
-- [ ] Standalone Developer ID signed & notarized `TermBase.app` + DMG bundler pinning `codesign` designated requirement (`Bundle ID + Apple CA + Team OU`) and consistent Keychain access group (`<TEAM_ID>.app.termbase.shared`) so updates never re-prompt for Keychain access.
+- [x] Pure-neutral charcoal Dark & Light themes (`#191919`–`#232323` / `#FFFFFF`–`#F5F5F5`) + dynamic environment chrome (`PRODUCTION`, `STAGING`, `LOCAL`).
+- [x] Native `Metal` / `CoreText` terminal renderer consuming `tb-ffi` zero-copy dirty-row snapshots at 120 FPS.
+- [x] Horizontal tab strip (`Vaults` launcher + auto-selected session tabs + `⌘W` last-window confirmation), 16-pane split Workspaces, global `⌘K` Command Palette, hierarchical `Vaults → Groups → Hosts`, dedicated Keychain, dual-pane drag-and-drop SFTP (local↔remote & remote↔remote), visual Port Forwarding manager/wizard, Snippets + MultiExec broadcast bar, Production Safe Mode sheet (with Touch ID), and Inline AI Shell Composer (`⌘⇧K`).
+- [x] Non-blocking async connection/sync loading indicators + visible Ed25519-signed OTA update checker.
+- [x] Standalone Developer ID signed & notarized `TermBase.app` + DMG bundler pinning `codesign` designated requirement (`Bundle ID + Apple CA + Team OU`) and consistent Keychain access group (`<TEAM_ID>.app.termbase.shared`) so updates never re-prompt for Keychain access.
 
 **Exit Criteria:** `swift test` green; verified zero Keychain re-prompt across consecutive signed DMG updates; cold start `< 250 ms` and idle RSS `< 65 MB` on Apple Silicon.
 

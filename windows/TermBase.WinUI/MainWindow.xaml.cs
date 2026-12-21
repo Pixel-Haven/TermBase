@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using TermBase.WinUI.Interop;
+using Windows.Security.Credentials;
 using Windows.UI;
 
 namespace TermBase.WinUI;
@@ -13,25 +14,61 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
+    private const string VaultResourceName = "app.termbase.cloud";
     private string _serverOrigin = "https://api.termbase.app";
     private string _currentSection = "Hosts";
-    private readonly string? _accessToken = null;
+    private string? _accessToken = null;
+    private string _cachedAccountEmail = "";
     private nint _rdpHandle = nint.Zero;
     private ulong _lastRdpGen = ulong.MaxValue;
     private WriteableBitmap? _rdpBitmap;
     private readonly DispatcherTimer _rdpTimer;
     private readonly List<JsonElement> _hosts = new();
 
+    private sealed record CloudUiCache(string Origin, string Email);
+
     public MainWindow()
     {
+        LoadPersistedCloudSession();
         InitializeComponent();
         _rdpTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _rdpTimer.Tick += OnRdpFrameTick;
         Closed += (_, _) => CloseActiveRdp();
         var abi = NativeBridge.AbiVersion();
-        TerminalStatusText.Text = $"TermBase WinUI 3 · Zero-Copy Terminal ABI v{abi} · Pure-Neutral Charcoal · SSH + RDP";
+        var acctSuffix = string.IsNullOrEmpty(_cachedAccountEmail)
+            ? (_accessToken is not null ? " · Signed in (tb1)" : "")
+            : $" · {_cachedAccountEmail}";
+        TerminalStatusText.Text = $"TermBase WinUI 3 · Zero-Copy Terminal ABI v{abi} · Pure-Neutral Charcoal · SSH + RDP{acctSuffix}";
         LoadVaultHosts();
         RenderSection();
+    }
+
+    private void LoadPersistedCloudSession()
+    {
+        try
+        {
+            var path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "TermBase",
+                "cloud_ui_cache.json");
+            if (File.Exists(path))
+            {
+                var cache = JsonSerializer.Deserialize<CloudUiCache>(File.ReadAllText(path));
+                if (cache is not null)
+                {
+                    if (!string.IsNullOrWhiteSpace(cache.Origin)) _serverOrigin = cache.Origin.Trim();
+                    _cachedAccountEmail = cache.Email ?? "";
+                }
+            }
+            var vault = new PasswordVault();
+            var cred = vault.Retrieve(VaultResourceName, _serverOrigin);
+            cred.RetrievePassword();
+            if (!string.IsNullOrWhiteSpace(cred.Password)) _accessToken = cred.Password;
+        }
+        catch
+        {
+            // No persisted session yet
+        }
     }
 
     private void LoadVaultHosts()
@@ -118,7 +155,11 @@ public sealed partial class MainWindow : Window
             "Snippets" => "Reusable parameterized command templates shared across MultiExec split-pane broadcasts.",
             "Workspaces" => "Saved multi-pane split layouts restored in one click.",
             "Known Hosts" => "Strict TOFU SHA-256 host key fingerprints verified by Rust tb-ssh.",
-            "Org & Team Vaults" => "Sign in via OAuth2 PKCE S256 (Google or Email/Password) to manage Organizations, nested Teams, and incoming Invitations via tb_cloud_*.",
+            "Org & Team Vaults" => !string.IsNullOrEmpty(_cachedAccountEmail)
+                ? $"Signed in as {_cachedAccountEmail} ({_serverOrigin}) · Suite tb1 Organizations, nested Teams & Invitations active."
+                : (_accessToken is not null
+                    ? $"Signed in ({_serverOrigin}) · Syncing Organization & Team vaults via tb_cloud_*."
+                    : "Sign in via OAuth2 PKCE S256 (Google or Email/Password) to manage Organizations, nested Teams, and incoming Invitations via tb_cloud_*."),
             _ => ""
         };
         MainContentPanel.Children.Add(new TextBlock { Text = _currentSection, Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });

@@ -62,8 +62,9 @@ fn launch_gtk_app() -> ExitCode {
             LinuxWorkbenchState::default_vault_path(),
         )));
 
+        let initial_theme = state.borrow().theme;
         let provider = gtk4::CssProvider::new();
-        provider.load_from_data(&theme::build_gtk_css(ThemeVariant::Dark));
+        provider.load_from_data(&theme::build_gtk_css(initial_theme));
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -128,7 +129,14 @@ fn launch_gtk_app() -> ExitCode {
         theme_btn.add_css_class("tb-tab");
         let palette_btn = gtk4::Button::with_label("Ctrl+K");
         palette_btn.add_css_class("tb-tab");
-        let account_btn = gtk4::Button::with_label("Sign In");
+        let initial_account_label = {
+            let st = state.borrow();
+            st.account_email
+                .clone()
+                .or_else(|| st.access_token.as_ref().map(|_| "Account".to_owned()))
+                .unwrap_or_else(|| "Sign In".to_owned())
+        };
+        let account_btn = gtk4::Button::with_label(&initial_account_label);
         account_btn.add_css_class("tb-tab");
         tab_bar.append(&theme_btn);
         tab_bar.append(&palette_btn);
@@ -559,6 +567,7 @@ fn launch_gtk_app() -> ExitCode {
                     } else {
                         ThemeVariant::Dark
                     };
+                    st.persist_theme();
                     st.theme
                 };
                 prov.load_from_data(&theme::build_gtk_css(next));

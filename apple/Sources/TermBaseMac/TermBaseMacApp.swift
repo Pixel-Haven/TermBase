@@ -182,10 +182,10 @@ struct MacWorkspaceRootView: View {
                     .background(p.toolbar.swiftUIColor)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
 
-                Button(state.account?.displayName ?? "Sign In") { state.accountModalVisible = true }
+                Button(state.account?.displayName ?? (state.isSignedIn ? "Account" : "Sign In")) { state.accountModalVisible = true }
                     .buttonStyle(.plain)
                     .font(.system(size: 11))
-                    .foregroundStyle(state.account == nil ? p.muted.swiftUIColor : p.brandEmerald.swiftUIColor)
+                    .foregroundStyle(state.isSignedIn ? p.brandEmerald.swiftUIColor : p.muted.swiftUIColor)
 
                 Text(state.syncStatusText)
                     .font(.system(size: 10, design: .monospaced))

@@ -66,6 +66,7 @@ pub struct LinuxWorkbenchState {
     pub server_origin: String,
     pub active_section: SidebarSection,
     pub access_token: Option<String>,
+    pub account_email: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -123,14 +124,58 @@ impl LinuxWorkbenchState {
                 notes: None,
             });
         }
+        let config_dir = vault_path
+            .parent()
+            .map_or_else(|| PathBuf::from("."), PathBuf::from);
+        let theme = std::fs::read_to_string(config_dir.join("theme")).ok().map_or(
+            ThemeVariant::Dark,
+            |s| {
+                if s.trim().eq_ignore_ascii_case("light") {
+                    ThemeVariant::Light
+                } else {
+                    ThemeVariant::Dark
+                }
+            },
+        );
+        let server_origin = std::fs::read_to_string(config_dir.join("server_origin"))
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_owned())
+            .filter(|s| s.starts_with("https://"))
+            .unwrap_or_else(|| DEFAULT_CLOUD_API_ORIGIN.to_owned());
+        let access_token = std::fs::read_to_string(config_dir.join("cloud_session"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let account_email = if access_token.is_some() {
+            std::fs::read_to_string(config_dir.join("account_email"))
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
         Self {
             vault_path,
             doc,
-            theme: ThemeVariant::Dark,
-            server_origin: DEFAULT_CLOUD_API_ORIGIN.to_owned(),
+            theme,
+            server_origin,
             active_section: SidebarSection::Hosts,
-            access_token: None,
+            access_token,
+            account_email,
         }
+    }
+
+    /// Persists non-secret theme preference (`0600`) so launch never flashes wrong theme.
+    pub fn persist_theme(&self) {
+        let Some(dir) = self.vault_path.parent() else {
+            return;
+        };
+        let label = match self.theme {
+            ThemeVariant::Light => "light",
+            ThemeVariant::Dark => "dark",
+        };
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join("theme"), label);
     }
 
     /// Saves the vault document atomically (`0600`).

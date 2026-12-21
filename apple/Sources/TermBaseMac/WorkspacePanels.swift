@@ -443,13 +443,13 @@ struct OrgsAndTeamsPanel: View {
                 Text("Organizations, Nested Teams & Incoming Invitations")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Button(state.account == nil ? "Sign In…" : "Refresh") {
-                    if state.account == nil { state.accountModalVisible = true }
+                Button(!state.isSignedIn ? "Sign In…" : "Refresh") {
+                    if !state.isSignedIn { state.accountModalVisible = true }
                     else { state.refreshCloudAccount() }
                 }
             }
 
-            if state.account == nil {
+            if !state.isSignedIn {
                 emptyPlaceholder("Sign in with Google or Email/Password to access Organization Vaults, nested Teams, and incoming invitations.")
             } else {
                 if !state.incomingInvitations.isEmpty {

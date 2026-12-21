@@ -591,7 +591,7 @@ public struct SerialPortItem: Identifiable, Hashable, Sendable {
     }
 }
 
-public struct CloudAccountInfo: Equatable, Sendable {
+public struct CloudAccountInfo: Codable, Equatable, Sendable {
     public let id: String
     public let email: String
     public let displayName: String
@@ -603,7 +603,7 @@ public struct CloudAccountInfo: Equatable, Sendable {
     }
 }
 
-public struct CloudOrgSummary: Identifiable, Equatable, Sendable {
+public struct CloudOrgSummary: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let slug: String
@@ -645,7 +645,7 @@ public struct CloudIncomingInvitation: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct CloudSyncScopeInfo: Identifiable, Equatable, Sendable {
+public struct CloudSyncScopeInfo: Codable, Identifiable, Equatable, Sendable {
     public var id: String { scope }
     public let scope: String
     public let name: String
@@ -658,7 +658,7 @@ public struct CloudSyncScopeInfo: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct AuthProvidersInfo: Equatable, Sendable {
+public struct AuthProvidersInfo: Codable, Equatable, Sendable {
     public let google: Bool
     public let password: Bool
 

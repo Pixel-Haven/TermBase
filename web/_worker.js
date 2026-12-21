@@ -34,6 +34,7 @@ export default {
     // 2. Static assets & machine-readable AI docs pass directly through.
     if (
       path === "/styles.css" ||
+      path === "/boot.js" ||
       path === "/site.js" ||
       path === "/portal.js" ||
       path === "/llms.txt" ||

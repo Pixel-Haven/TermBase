@@ -12,7 +12,11 @@ public final class TermBaseAppState {
     public nonisolated static let oauthClientId = "termbase-desktop"
     public nonisolated static let oauthRedirectURI = "app.termbase://oauth/callback"
 
-    public var themeMode: TermBaseThemeMode = .dark
+    public var themeMode: TermBaseThemeMode = .dark {
+        didSet {
+            UserDefaults.standard.set(themeMode.rawValue, forKey: "termbase.themeMode")
+        }
+    }
     public var serverOrigin: String = "https://api.termbase.app"
     public var isSelfHosted: Bool = false
     public var activeVaultName: String = "Personal Vault"
@@ -44,7 +48,7 @@ public final class TermBaseAppState {
     public var serialPorts: [SerialPortItem] = []
 
     // Cloud / Account / Org / Team / Invitations
-    public var authProviders: AuthProvidersInfo = AuthProvidersInfo(google: false, password: true)
+    public var authProviders: AuthProvidersInfo = AuthProvidersInfo(google: true, password: true)
     public var accessToken: String?
     public var account: CloudAccountInfo?
     public var orgs: [CloudOrgSummary] = []
@@ -56,6 +60,11 @@ public final class TermBaseAppState {
     public var cloudError: String?
     public var pendingOAuthState: String?
     public var pendingOAuthVerifier: String?
+
+    public var isSignedIn: Bool {
+        if let tok = accessToken, !tok.isEmpty { return true }
+        return false
+    }
 
     // AI Composer state
     public var aiProvider: String = "cloudflare"
@@ -73,18 +82,62 @@ public final class TermBaseAppState {
         loadVault()
         loadKnownHosts()
         self.serialPorts = NativeSerial.listPorts()
+        if let savedTheme = UserDefaults.standard.string(forKey: "termbase.themeMode"),
+           let parsedTheme = TermBaseThemeMode(rawValue: savedTheme)
+        {
+            self.themeMode = parsedTheme
+        }
         if let savedOrigin = UserDefaults.standard.string(forKey: "termbase.serverOrigin"),
            savedOrigin.hasPrefix("https://")
         {
             self.serverOrigin = savedOrigin
             self.isSelfHosted = savedOrigin != "https://api.termbase.app"
         }
+        // Pre-populate cached/default auth providers before frame 0 so Google button doesn't jump
+        if let provData = UserDefaults.standard.data(forKey: "termbase.authProviders.\(self.serverOrigin)"),
+           let cachedProv = try? JSONDecoder().decode(AuthProvidersInfo.self, from: provData)
+        {
+            self.authProviders = cachedProv
+        } else {
+            self.authProviders = AuthProvidersInfo(google: !self.isSelfHosted, password: true)
+        }
         if let savedToken = KeychainHygiene.loadSecret(account: "oauth-access-token", service: "app.termbase.cloud"),
            !savedToken.isEmpty
         {
             self.accessToken = savedToken
-            self.syncStatusText = "Signed in"
+            self.syncStatusText = "Signed in (tb1)"
+            self.restoreCachedCloudProfile()
         }
+    }
+
+    private struct CachedCloudProfile: Codable {
+        let origin: String
+        let account: CloudAccountInfo
+        let orgs: [CloudOrgSummary]
+        let syncScopes: [CloudSyncScopeInfo]
+    }
+
+    private func restoreCachedCloudProfile() {
+        guard let data = UserDefaults.standard.data(forKey: "termbase.cachedCloudProfile"),
+              let cached = try? JSONDecoder().decode(CachedCloudProfile.self, from: data),
+              cached.origin == serverOrigin
+        else { return }
+        self.account = cached.account
+        self.orgs = cached.orgs
+        self.syncScopes = cached.syncScopes
+        self.syncStatusText = "E2EE Synced (tb1)"
+    }
+
+    private func saveCachedCloudProfile() {
+        guard let acct = account else { return }
+        let payload = CachedCloudProfile(origin: serverOrigin, account: acct, orgs: orgs, syncScopes: syncScopes)
+        if let data = try? JSONEncoder().encode(payload) {
+            UserDefaults.standard.set(data, forKey: "termbase.cachedCloudProfile")
+        }
+    }
+
+    private func clearCachedCloudProfile() {
+        UserDefaults.standard.removeObject(forKey: "termbase.cachedCloudProfile")
     }
 
     public var palette: TermBasePalette {
@@ -462,6 +515,9 @@ public final class TermBaseAppState {
             }.value
             if let providers {
                 self.authProviders = providers
+                if let data = try? JSONEncoder().encode(providers) {
+                    UserDefaults.standard.set(data, forKey: "termbase.authProviders.\(origin)")
+                }
             }
         }
     }
@@ -542,15 +598,18 @@ public final class TermBaseAppState {
                 return (me, orgs, invs, scopes)
             }.value
             self.cloudLoading = false
-            self.account = payload.0
-            self.orgs = payload.1
-            self.incomingInvitations = payload.2
-            self.syncScopes = payload.3
-            if let firstOrg = payload.1.first, self.selectedOrgId == nil {
-                self.selectOrg(firstOrg.id)
-            }
-            if payload.0 != nil {
+            if let acct = payload.0 {
+                self.account = acct
+                self.orgs = payload.1
+                self.incomingInvitations = payload.2
+                self.syncScopes = payload.3
+                self.saveCachedCloudProfile()
+                if let firstOrg = payload.1.first, self.selectedOrgId == nil {
+                    self.selectOrg(firstOrg.id)
+                }
                 self.syncStatusText = "E2EE Synced (tb1)"
+            } else if self.account != nil {
+                self.syncStatusText = "Offline · cached (tb1)"
             }
         }
     }
@@ -605,6 +664,7 @@ public final class TermBaseAppState {
         syncScopes = []
         selectedOrgId = nil
         syncStatusText = "Local (0600)"
+        clearCachedCloudProfile()
         KeychainHygiene.deleteSecret(account: "oauth-access-token", service: "app.termbase.cloud")
     }
 

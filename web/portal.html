@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Sign In — TermBase</title>
+  <script src="/boot.js?v=1"></script>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=3">
+  <link rel="stylesheet" href="/styles.css?v=4">
 </head>
 <body class="portal-page">
   <header class="topbar">
@@ -30,56 +31,124 @@
         <img src="/pixel-haven-logo.svg" alt="" width="15" height="15">
         <strong>Pixel Haven</strong>
       </a>
-      <span id="portal-profile-badge" class="badge badge-neutral mono portal-authed-only" style="display:none;"></span>
+      <span class="portal-breadcrumb" aria-label="Current section">
+        <span class="portal-breadcrumb-sep">/</span>
+        <span id="portal-breadcrumb-label" class="portal-breadcrumb-current">Overview</span>
+      </span>
+      <span id="portal-profile-badge" class="badge badge-neutral mono portal-topbar-authed"></span>
+      <span id="portal-sync-pill" class="badge badge-neutral mono" aria-live="polite"><span class="sync-dot-mini" aria-hidden="true"></span><span>Syncing…</span></span>
     </div>
     <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
       <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
       <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
     </button>
     <nav id="primary-nav" class="nav">
-      <a href="https://termbase.app/">Home</a>
-      <a href="https://termbase.app/#downloads">Download</a>
-      <a href="https://termbase.app/pricing">Pricing</a>
-      <a href="https://docs.termbase.app/">Docs</a>
-      <a href="https://termbase.app/agents">AI Agents</a>
-      <a class="btn btn-sm btn-donate" href="https://termbase.app/donate">Donate</a>
+      <a class="portal-marketing-link" href="https://termbase.app/">Home</a>
+      <a class="portal-marketing-link" href="https://termbase.app/#downloads">Download</a>
+      <a class="portal-marketing-link" href="https://termbase.app/pricing">Pricing</a>
+      <a class="portal-marketing-link" href="https://docs.termbase.app/">Docs</a>
+      <a class="portal-marketing-link" href="https://termbase.app/agents">AI Agents</a>
+      <a class="btn btn-sm btn-donate portal-marketing-link" href="https://termbase.app/donate">Donate</a>
+      <button id="portal-cmdk-btn" class="portal-icon-btn portal-topbar-authed" type="button" title="Quick Jump (⌘K / Ctrl+K)" aria-label="Open command palette">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="mono" style="font-size:11px;">⌘K</span>
+      </button>
+      <a class="portal-icon-btn portal-topbar-authed" href="https://docs.termbase.app/" title="Documentation" aria-label="Documentation">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+      </a>
       <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
-      <span id="portal-user-pill" class="badge mono" style="display:none;"></span>
-      <button id="portal-refresh-btn" class="btn btn-sm" type="button" style="display:none;">Refresh</button>
-      <button id="portal-signout-btn" class="btn btn-sm btn-danger" type="button" style="display:none;">Sign Out</button>
+      <button id="portal-refresh-btn" class="portal-icon-btn portal-topbar-authed" type="button" title="Refresh Session & Sync Data" aria-label="Refresh">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+      </button>
+      <div class="portal-topbar-chip portal-topbar-authed" title="Signed-in account">
+        <span id="portal-topbar-avatar" class="portal-avatar">T</span>
+        <span id="portal-user-pill" class="portal-topbar-email mono"></span>
+      </div>
+      <button id="portal-signout-btn" class="portal-icon-btn portal-icon-btn-danger portal-topbar-authed" type="button" title="Sign Out" aria-label="Sign Out">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
     </nav>
   </header>
 
   <div class="portal-shell">
     <aside id="portal-sidebar" class="portal-sidebar" aria-label="Account navigation">
+      <div class="portal-ws-card">
+        <span id="portal-sidebar-avatar" class="portal-avatar">T</span>
+        <div class="portal-ws-meta">
+          <div id="portal-sidebar-email" class="portal-ws-name">TermBase Account</div>
+          <div class="portal-ws-sub"><span class="portal-live-dot" aria-hidden="true"></span><span id="portal-sidebar-env">TermBase Cloud</span></div>
+        </div>
+      </div>
+
       <div class="portal-nav-label">Account</div>
-      <button class="portal-nav-btn active" data-pane="overview" type="button"><span>Overview</span></button>
-      <button class="portal-nav-btn" data-pane="devices" type="button"><span>Devices</span><span id="nav-device-count" class="badge badge-neutral mono">0</span></button>
-      <button class="portal-nav-btn" data-pane="sync" type="button"><span>E2EE Sync Vaults</span><span id="nav-scope-count" class="badge badge-neutral mono">0</span></button>
+      <button class="portal-nav-btn active" data-pane="overview" type="button">
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>Overview</span></span>
+      </button>
+      <button class="portal-nav-btn" data-pane="devices" type="button">
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg><span>Devices</span></span>
+        <span id="nav-device-count" class="badge badge-neutral mono">0</span>
+      </button>
+      <button class="portal-nav-btn" data-pane="sync" type="button">
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span>Sync Vaults</span></span>
+        <span id="nav-scope-count" class="badge badge-neutral mono">0</span>
+      </button>
 
       <div class="portal-nav-label">Workspace</div>
-      <button class="portal-nav-btn" data-pane="orgs" type="button"><span>Orgs &amp; Teams</span><span id="nav-org-count" class="badge badge-neutral mono">0</span></button>
-      <button class="portal-nav-btn" data-pane="audit" type="button"><span>Audit Logs</span></button>
+      <button class="portal-nav-btn" data-pane="orgs" type="button">
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>Orgs &amp; Teams</span></span>
+        <span id="nav-org-count" class="badge badge-neutral mono">0</span>
+      </button>
+      <button class="portal-nav-btn" data-pane="audit" type="button">
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg><span>Audit Logs</span></span>
+      </button>
 
       <div class="portal-nav-label">Settings</div>
-      <button class="portal-nav-btn" data-pane="billing" type="button"><span>Plan &amp; Swipe Billing</span></button>
-      <button class="portal-nav-btn" data-pane="selfhost" type="button"><span>Self-Host Setup</span></button>
+      <button class="portal-nav-btn" data-pane="billing" type="button">
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg><span>Plan &amp; Billing</span></span>
+      </button>
+      <button class="portal-nav-btn" data-pane="selfhost" type="button">
+        <span class="portal-nav-left"><svg class="portal-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg><span>Self-Host Setup</span></span>
+      </button>
 
-      <div class="portal-sidebar-note">
-        <div style="color:var(--tb-emerald);font-weight:700;margin-bottom:3px;">Suite <code>tb1</code> E2EE</div>
-        SSH private keys, passphrases &amp; vault records are encrypted client-side before leaving your devices.
+      <div class="portal-sidebar-footer">
+        <div class="portal-e2ee-card">
+          <div class="portal-e2ee-head">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>Suite <code>tb1</code> E2EE</span>
+          </div>
+          SSH private keys, RDP credentials &amp; vault items stay encrypted on your devices.
+        </div>
+        <div class="portal-sidebar-links">
+          <a href="https://termbase.app/">termbase.app ↗</a>
+          <a href="https://docs.termbase.app/">Docs ↗</a>
+          <a href="https://termbase.app/donate">Donate ♥</a>
+        </div>
       </div>
     </aside>
 
     <main class="portal-main">
       <div id="portal-banner" class="alert-banner" style="display:none;"></div>
 
+      <!-- PRE-PAINT OAUTH LOADER -->
+      <section id="portal-boot-loader" class="auth-card" aria-live="polite">
+        <div class="boot-spinner" aria-hidden="true"></div>
+        <h2 style="margin:0;font-size:17px;color:var(--tb-text-strong);">Completing sign-in…</h2>
+        <p class="auth-sub" style="margin:0;">Verifying your encrypted Suite <code>tb1</code> session.</p>
+      </section>
+
       <!-- SIGN-IN GATE -->
       <section id="portal-signin-card" class="auth-card">
+        <div class="auth-brand-badge" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+            <rect x="6" y="10" width="52" height="44" rx="10" stroke="currentColor" stroke-width="4.5"/>
+            <path d="M18 26L28 34L18 42" stroke="#22C55E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M33 42H46" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+          </svg>
+        </div>
         <h1>Sign in to TermBase</h1>
         <p class="auth-sub">Manage synced devices, organizations, nested team vaults, and compliance audit logs.</p>
 
-        <div id="portal-google-wrap" style="display:none;">
+        <div id="portal-google-wrap">
           <button id="btn-google-signin" class="btn btn-google" type="button">
             <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
               <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64z"/>
@@ -125,37 +194,115 @@
       <div class="portal-authed-only">
         <!-- 1. OVERVIEW -->
         <section id="pane-overview" class="portal-pane active">
-          <div class="grid" style="margin-bottom:16px;">
-            <div class="card">
-              <div class="wb-field-label">Account</div>
-              <h3 id="ov-email" style="margin:4px 0;">—</h3>
-              <p id="ov-account-id" class="mono" style="font-size:11px;"></p>
+          <div class="portal-hero-banner">
+            <div class="portal-hero-left">
+              <span id="portal-hero-avatar" class="portal-avatar portal-avatar-lg">T</span>
+              <div style="min-width:0;">
+                <div class="portal-hero-eyebrow"><span class="portal-live-dot" aria-hidden="true"></span><span>TermBase Account Workspace</span></div>
+                <h1 id="ov-email" class="portal-hero-title">—</h1>
+                <div class="portal-hero-meta">
+                  <button id="btn-copy-account-id" class="portal-copy-chip" type="button" title="Copy Account ID">
+                    <span id="ov-account-id">—</span>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                  <span id="ov-profile" class="badge badge-neutral mono">—</span>
+                  <span id="ov-server-url" class="mono">https://api.termbase.app</span>
+                </div>
+              </div>
             </div>
-            <div class="card">
-              <div class="wb-field-label">Server Profile</div>
-              <h3 id="ov-profile" class="mono" style="margin:4px 0;">—</h3>
-              <p id="ov-server-url" class="mono" style="font-size:11.5px;"></p>
-            </div>
-            <div class="card">
-              <div class="wb-field-label">Signing Key (JWKS)</div>
-              <h3 id="ov-jwks-count" class="mono" style="margin:4px 0;">—</h3>
-              <p id="ov-jwks-kid" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;"></p>
+            <div class="portal-hero-actions">
+              <button id="ov-copy-token-btn" class="btn btn-sm btn-primary" type="button">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                <span>Copy Desktop Token</span>
+              </button>
+              <button class="btn btn-sm" type="button" data-jump-pane="orgs">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>New Org</span>
+              </button>
+              <button id="btn-reload-all" class="btn btn-sm" type="button">Refresh</button>
             </div>
           </div>
-          <div class="card">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
-              <div>
-                <h3 style="margin:0;">Server Capabilities</h3>
-                <p style="font-size:12.5px;">Modules enabled on your active TermBase Cloud server.</p>
+
+          <!-- 4-Card KPI Strip -->
+          <div class="portal-kpi-grid">
+            <button class="portal-kpi-card" type="button" data-jump-pane="devices">
+              <div class="portal-kpi-top">
+                <span class="portal-kpi-label">Devices</span>
+                <span class="portal-tile-icon sm blue"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg></span>
               </div>
-              <button id="btn-reload-all" class="btn btn-sm" type="button">Refresh Data</button>
+              <div id="kpi-devices" class="portal-kpi-value mono">0</div>
+              <div class="portal-kpi-foot">Linked SSH &amp; RDP clients →</div>
+            </button>
+            <button class="portal-kpi-card" type="button" data-jump-pane="sync">
+              <div class="portal-kpi-top">
+                <span class="portal-kpi-label">Sync Vaults</span>
+                <span class="portal-tile-icon sm emerald"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+              </div>
+              <div id="kpi-scopes" class="portal-kpi-value mono">0</div>
+              <div class="portal-kpi-foot">Suite tb1 zero-knowledge →</div>
+            </button>
+            <button class="portal-kpi-card" type="button" data-jump-pane="orgs">
+              <div class="portal-kpi-top">
+                <span class="portal-kpi-label">Organizations</span>
+                <span class="portal-tile-icon sm violet"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+              </div>
+              <div id="kpi-orgs" class="portal-kpi-value mono">0</div>
+              <div id="kpi-orgs-sub" class="portal-kpi-foot">Nested team vaults →</div>
+            </button>
+            <button class="portal-kpi-card" type="button" data-jump-pane="selfhost">
+              <div class="portal-kpi-top">
+                <span class="portal-kpi-label">Signing Keys</span>
+                <span class="portal-tile-icon sm amber"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg></span>
+              </div>
+              <div id="ov-jwks-count" class="portal-kpi-value mono" style="font-size:18px;">—</div>
+              <div id="ov-jwks-kid" class="portal-kpi-foot mono">Ed25519 JWKS</div>
+            </button>
+          </div>
+
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+              <div>
+                <h3 style="margin:0;font-size:15.5px;">Platform Capabilities &amp; Modules</h3>
+                <p style="margin:3px 0 0;font-size:12.5px;color:var(--tb-muted);">Live services enabled on your active TermBase Cloud server.</p>
+              </div>
+              <button class="btn btn-sm" type="button" data-jump-pane="billing">Plan &amp; Billing →</button>
             </div>
-            <div id="ov-features" class="feature-grid"></div>
+            <div id="ov-features" class="portal-feature-grid"></div>
+
+            <div class="portal-quickstart-grid">
+              <div class="portal-qs-step">
+                <span class="portal-qs-num">01 · NATIVE APP</span>
+                <span class="portal-qs-title">Install TermBase</span>
+                <span class="portal-qs-desc">Native macOS, Linux GTK 4, and Windows WinUI 3 client for SSH, RDP, SFTP &amp; tunnels.</span>
+                <a class="btn btn-sm" href="https://termbase.app/#downloads" style="align-self:flex-start;">Download App ↗</a>
+              </div>
+              <div class="portal-qs-step">
+                <span class="portal-qs-num">02 · PAIR VAULT</span>
+                <span class="portal-qs-title">Sync Hosts &amp; Keys</span>
+                <span class="portal-qs-desc">Sign in from desktop or copy your session token to enable Suite tb1 encrypted sync.</span>
+                <button class="btn btn-sm" type="button" data-jump-pane="sync" style="align-self:flex-start;">Open Sync Vaults →</button>
+              </div>
+              <div class="portal-qs-step">
+                <span class="portal-qs-num">03 · TEAM OPS</span>
+                <span class="portal-qs-title">Organizations &amp; Nested Teams</span>
+                <span class="portal-qs-desc">Create org vaults, nested SRE/Platform teams, and export compliance audit logs.</span>
+                <button class="btn btn-sm" type="button" data-jump-pane="orgs" style="align-self:flex-start;">Manage Orgs →</button>
+              </div>
+            </div>
           </div>
         </section>
 
         <!-- 2. DEVICES -->
         <section id="pane-devices" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Connected Devices</h2>
+                <p class="portal-pane-sub">Inspect linked macOS, Linux, Windows, and mobile devices or revoke lost hardware instantly.</p>
+              </div>
+            </div>
+          </div>
           <div class="card" style="margin-bottom:16px;">
             <h3 style="margin-bottom:10px;">Connected Devices (<span id="devices-count-label">0</span>)</h3>
             <div class="data-table-wrap">
@@ -169,6 +316,15 @@
 
         <!-- 3. E2EE SYNC VAULTS -->
         <section id="pane-sync" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon emerald"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Encrypted Sync Vaults</h2>
+                <p class="portal-pane-sub">Zero-knowledge Suite <code>tb1</code> personal, organization, and nested team vault scopes.</p>
+              </div>
+            </div>
+          </div>
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
               <div>
@@ -191,6 +347,15 @@
 
         <!-- 4. ORGANIZATIONS, NESTED TEAMS & INCOMING INVITATIONS -->
         <section id="pane-orgs" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon violet"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Organizations &amp; Nested Teams</h2>
+                <p class="portal-pane-sub">Organize SSH &amp; RDP hosts into zero-knowledge team vaults with role-based invitations.</p>
+              </div>
+            </div>
+          </div>
           <div id="incoming-invites-card" class="card" style="display:none;margin-bottom:16px;border-color:rgba(34,197,94,0.48);">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
               <h3 style="margin:0;">Pending Invitations for You</h3>
@@ -272,6 +437,15 @@
 
         <!-- 5. AUDIT LOGS -->
         <section id="pane-audit" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon blue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Compliance Audit Logs</h2>
+                <p class="portal-pane-sub">Review immutable membership, vault, and access events or export CSV reports.</p>
+              </div>
+            </div>
+          </div>
           <div class="card">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
               <h3 style="margin:0;">Compliance Audit Log</h3>
@@ -289,6 +463,15 @@
 
         <!-- 6. SWIPE BILLING -->
         <section id="pane-billing" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon emerald"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Plan &amp; Swipe Billing</h2>
+                <p class="portal-pane-sub">Upgrade Pro or Team vaults via Swipe Merchants API in USD or MVR.</p>
+              </div>
+            </div>
+          </div>
           <div class="card" style="margin-bottom:16px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
               <div>
@@ -310,6 +493,15 @@
 
         <!-- 7. SELF-HOST SETUP -->
         <section id="pane-selfhost" class="portal-pane">
+          <div class="portal-pane-header">
+            <div class="portal-pane-title-wrap">
+              <span class="portal-tile-icon amber"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="7" rx="1.5"/><rect x="2" y="14" width="20" height="7" rx="1.5"/><line x1="6" y1="6.5" x2="6.01" y2="6.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg></span>
+              <div>
+                <h2 class="portal-pane-title">Self-Host Setup &amp; Discovery</h2>
+                <p class="portal-pane-sub">Inspect OIDC discovery metadata or run air-gapped <code>termbase-cloud</code> on your own server.</p>
+              </div>
+            </div>
+          </div>
           <div class="card">
             <h3 style="margin-bottom:8px;">Server Discovery &amp; Air-Gap Status</h3>
             <p style="margin-bottom:12px;">Switch API server origins anytime on the Sign In screen, or deploy <code>termbase-cloud</code> with <code>PROFILE=selfhosted</code>.</p>
@@ -320,7 +512,19 @@
     </main>
   </div>
 
-  <script src="/site.js?v=3"></script>
-  <script src="/portal.js?v=3"></script>
+  <!-- Portal Command Palette Modal (Cmd+K / Ctrl+K) -->
+  <div id="portal-cmdk" class="portal-cmdk-backdrop" role="dialog" aria-modal="true" aria-label="Portal Quick Jump">
+    <div class="portal-cmdk-dialog">
+      <div class="portal-cmdk-head">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="portal-cmdk-input" class="portal-cmdk-input" type="text" placeholder="Jump to section or run action…" autocomplete="off">
+        <span class="badge badge-neutral mono" style="font-size:10px;">ESC</span>
+      </div>
+      <div id="portal-cmdk-list" class="portal-cmdk-list"></div>
+    </div>
+  </div>
+
+  <script src="/site.js?v=4"></script>
+  <script src="/portal.js?v=4"></script>
 </body>
 </html>

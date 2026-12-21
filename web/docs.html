@@ -6,10 +6,11 @@
   <title>Documentation — TermBase</title>
   <meta name="description" content="TermBase architecture, Suite tb1 zero-knowledge E2EE, self-hosting with PROFILE=selfhosted, Google Sign-In setup, and CLI/MCP reference.">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <script src="/boot.js?v=1"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=3">
+  <link rel="stylesheet" href="/styles.css?v=4">
 </head>
 <body>
   <header class="topbar">
@@ -39,7 +40,7 @@
       <a href="https://termbase.app/agents">AI Agents</a>
       <a class="btn btn-sm btn-donate" href="https://termbase.app/donate">Donate</a>
       <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
-      <a class="btn btn-sm btn-primary" href="https://account.termbase.app/">Sign In</a>
+      <a class="btn btn-sm btn-primary nav-auth-btn" href="https://account.termbase.app/"><span class="auth-out">Sign In</span><span class="auth-in"><span class="auth-dot" aria-hidden="true"></span>Account</span></a>
     </nav>
   </header>
 
@@ -99,10 +100,10 @@ termbase-cloud bootstrap \
         <a href="https://termbase.app/">Home</a><a href="https://termbase.app/pricing">Pricing</a><a href="https://docs.termbase.app/">Docs</a>
         <a href="https://termbase.app/privacy">Privacy</a><a href="https://termbase.app/terms">Terms</a>
         <a href="https://github.com/Pixel-Haven/TermBase" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://account.termbase.app/">Sign In</a>
+        <a class="footer-auth-link" href="https://account.termbase.app/"><span class="auth-out">Sign In</span><span class="auth-in">Account</span></a>
       </div>
     </div>
   </footer>
-  <script src="/site.js?v=3"></script>
+  <script src="/site.js?v=4"></script>
 </body>
 </html>

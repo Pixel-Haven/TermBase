@@ -5,7 +5,30 @@
   const DEFAULT_API = "https://api.termbase.app";
   const STORAGE_ORIGIN = "tb_api_origin";
   const STORAGE_SESSION = "tb_portal_session";
+  const STORAGE_PROFILE_CACHE = "tb_portal_profile_cache";
+  const STORAGE_PROVIDERS_CACHE = "tb_providers_cache";
+  const STORAGE_ACTIVE_PANE = "tb_portal_active_pane";
   const STORAGE_PKCE = "tb_pkce_tx";
+  const AUTH_HINT_COOKIE = "tb_authed";
+
+  const PANE_TITLES = {
+    overview: "Overview",
+    devices: "Connected Devices",
+    sync: "Encrypted Sync Vaults",
+    orgs: "Orgs & Teams",
+    audit: "Compliance Audit Logs",
+    billing: "Plan & Swipe Billing",
+    selfhost: "Self-Host Setup",
+  };
+
+  const CAPABILITY_META = {
+    ai_free_relay_enabled: { title: "Cloudflare AI Relay", desc: "Daily free AI shell synthesis quota", color: "violet" },
+    billing_enabled: { title: "Swipe Billing", desc: "USD & MVR Pro/Team subscriptions", color: "emerald" },
+    donations_enabled: { title: "Open-Source Donations", desc: "Account-free Swipe supporter gifts", color: "amber" },
+    google_oauth_enabled: { title: "Google Sign-In", desc: "One-click Google OIDC authentication", color: "blue" },
+    oidc_sso_enabled: { title: "Enterprise OIDC SSO", desc: "Custom identity provider federation", color: "violet" },
+    ota_updates_enabled: { title: "Signed OTA Updates", desc: "Ed25519-verified desktop updates", color: "emerald" },
+  };
 
   const state = {
     origin: loadOrigin(),
@@ -17,6 +40,22 @@
     plans: [],
     checkoutReady: false,
   };
+
+  function setAuthHintCookie(signedIn) {
+    try {
+      const host = (location.hostname || "").toLowerCase();
+      const secure = location.protocol === "https:" ? "; Secure" : "";
+      const isTBHost = host === "termbase.app" || host.endsWith(".termbase.app");
+      const domainAttr = isTBHost ? "; Domain=.termbase.app" : "";
+      if (signedIn) {
+        document.cookie = `${AUTH_HINT_COOKIE}=1${domainAttr}; Path=/; Max-Age=2592000${secure}; SameSite=Lax`;
+      } else {
+        document.cookie = `${AUTH_HINT_COOKIE}=${domainAttr}; Path=/; Max-Age=0${secure}; SameSite=Lax`;
+        if (domainAttr) document.cookie = `${AUTH_HINT_COOKIE}=; Path=/; Max-Age=0${secure}; SameSite=Lax`;
+      }
+      document.documentElement.classList.toggle("is-signed-in", Boolean(signedIn));
+    } catch {}
+  }
 
   function loadOrigin() {
     try {
@@ -31,16 +70,76 @@
   }
   function loadSession() {
     try {
-      const raw = sessionStorage.getItem(STORAGE_SESSION);
+      const raw = localStorage.getItem(STORAGE_SESSION) || sessionStorage.getItem(STORAGE_SESSION);
       return raw ? JSON.parse(raw) : null;
     } catch { return null; }
   }
   function saveSession(tok) {
     state.session = tok;
     try {
-      if (tok) sessionStorage.setItem(STORAGE_SESSION, JSON.stringify(tok));
-      else sessionStorage.removeItem(STORAGE_SESSION);
+      if (tok) {
+        localStorage.setItem(STORAGE_SESSION, JSON.stringify(tok));
+        sessionStorage.removeItem(STORAGE_SESSION);
+        setAuthHintCookie(true);
+      } else {
+        localStorage.removeItem(STORAGE_SESSION);
+        sessionStorage.removeItem(STORAGE_SESSION);
+        localStorage.removeItem(STORAGE_PROFILE_CACHE);
+        setAuthHintCookie(false);
+      }
     } catch {}
+  }
+  function loadCachedProfile() {
+    try {
+      const raw = localStorage.getItem(STORAGE_PROFILE_CACHE);
+      if (!raw) return null;
+      const p = JSON.parse(raw);
+      return p && p.origin === state.origin && p.email ? p : null;
+    } catch { return null; }
+  }
+  function saveCachedProfile(me) {
+    if (!me || !me.email) return;
+    try {
+      localStorage.setItem(STORAGE_PROFILE_CACHE, JSON.stringify({
+        origin: state.origin,
+        email: me.email,
+        display_name: me.display_name || "",
+        account_id: me.account_id || "",
+        profile: me.capabilities?.profile || "",
+      }));
+    } catch {}
+  }
+  function computeInitials(email, displayName) {
+    const src = (displayName || email || "T").trim();
+    const parts = src.split(/[\s@._-]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return src.slice(0, 2).toUpperCase() || "T";
+  }
+  function syncIdentityChrome(email, displayName, profile) {
+    const initials = computeInitials(email, displayName);
+    ["portal-topbar-avatar", "portal-sidebar-avatar", "portal-hero-avatar"].forEach((id) => {
+      const node = el(id);
+      if (node) node.textContent = initials;
+    });
+    const se = el("portal-sidebar-email");
+    if (se) se.textContent = displayName || email || "TermBase Account";
+    const senv = el("portal-sidebar-env");
+    if (senv) senv.textContent = profile === "selfhosted" ? "Self-Hosted Server" : "TermBase Cloud";
+  }
+  function setSyncing(syncing) {
+    document.documentElement.classList.toggle("portal-syncing", Boolean(syncing));
+  }
+  function activatePane(name, persist = true) {
+    const target = el(`pane-${name}`) ? name : "overview";
+    document.querySelectorAll(".portal-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.pane === target));
+    document.querySelectorAll(".portal-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${target}`));
+    const crumb = el("portal-breadcrumb-label");
+    if (crumb) crumb.textContent = PANE_TITLES[target] || "Overview";
+    if (target === "audit") loadAudit(false);
+    if (persist) {
+      try { sessionStorage.setItem(STORAGE_ACTIVE_PANE, target); } catch {}
+    }
+    el("portal-sidebar")?.classList.remove("open");
   }
 
   function el(id) { return document.getElementById(id); }
@@ -174,7 +273,6 @@
 
   async function checkServerAndProviders() {
     const pill = el("server-health-pill");
-    const googleWrap = el("portal-google-wrap");
     if (pill) { pill.textContent = "Checking…"; pill.className = "badge badge-neutral mono"; }
     try {
       const [hz, prov] = await Promise.all([
@@ -184,51 +282,100 @@
       if (!hz.ok) throw new Error(`HTTP ${hz.status}`);
       const h = await hz.json();
       if (pill) { pill.textContent = `OK · ${h.profile}`; pill.className = "badge mono"; }
-      if (prov && prov.ok && googleWrap) {
-        const p = await prov.json();
-        googleWrap.style.display = p.google ? "block" : "none";
-      } else if (googleWrap) {
-        googleWrap.style.display = "none";
-      }
-    } catch (e) {
+      const googleOn = Boolean(prov && prov.ok && (await prov.json()).google);
+      document.documentElement.classList.toggle("portal-google-ready", googleOn);
+      try { localStorage.setItem(STORAGE_PROVIDERS_CACHE, JSON.stringify({ origin: state.origin, google: googleOn })); } catch {}
+    } catch {
       if (pill) { pill.textContent = "Unreachable"; pill.className = "badge badge-danger mono"; }
-      if (googleWrap) googleWrap.style.display = "none";
+      document.documentElement.classList.remove("portal-google-ready");
     }
   }
 
   function setAuthedUI(authed) {
+    document.documentElement.classList.remove("portal-booting");
+    document.documentElement.classList.toggle("portal-authed", authed);
     document.body.classList.toggle("portal-authed", authed);
-    el("portal-user-pill").style.display = authed ? "inline-flex" : "none";
-    el("portal-refresh-btn").style.display = authed ? "inline-flex" : "none";
-    el("portal-signout-btn").style.display = authed ? "inline-flex" : "none";
-    el("portal-profile-badge").style.display = authed ? "inline-flex" : "none";
+    document.title = authed ? "Account Portal — TermBase" : "Sign In — TermBase";
+    if (!authed) syncIdentityChrome("", "", "");
+  }
+
+  function preHydrateFromCache() {
+    if (!state.session?.access_token) return false;
+    setAuthedUI(true);
+    setAuthHintCookie(true);
+    const cached = loadCachedProfile();
+    if (cached) {
+      el("portal-user-pill").textContent = cached.email;
+      el("portal-profile-badge").textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "Cloud";
+      el("ov-email").textContent = cached.display_name ? `${cached.display_name} (${cached.email})` : cached.email;
+      const accEl = el("ov-account-id");
+      if (accEl && cached.account_id) { accEl.textContent = cached.account_id; accEl.dataset.rawId = cached.account_id; }
+      el("ov-profile").textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "TermBase Cloud";
+      el("ov-server-url").textContent = state.origin;
+      syncIdentityChrome(cached.email, cached.display_name, cached.profile);
+    }
+    const hashPane = (location.hash || "").replace(/^#/, "").toLowerCase();
+    const savedPane = (() => { try { return sessionStorage.getItem(STORAGE_ACTIVE_PANE); } catch { return null; } })();
+    const initial = (hashPane === "teams" || hashPane === "orgs")
+      ? "orgs"
+      : (hashPane && el(`pane-${hashPane}`) ? hashPane : (savedPane || "overview"));
+    activatePane(initial, false);
+    return true;
   }
 
   async function loadAll() {
-    if (!state.session?.access_token) { setAuthedUI(false); return; }
-    const meRes = await apiFetch("/v2/me");
-    if (!meRes.ok) {
-      saveSession(null);
-      setAuthedUI(false);
-      banner("Session expired. Please sign in again.", "error");
-      return;
+    if (!state.session?.access_token) { setSyncing(false); setAuthedUI(false); return; }
+    setSyncing(true);
+    try {
+      const meRes = await apiFetch("/v2/me");
+      if (!meRes.ok) {
+        if (meRes.status === 401) {
+          saveSession(null);
+          setAuthedUI(false);
+          banner("Session expired. Please sign in again.", "error");
+        } else {
+          banner(`Server returned HTTP ${meRes.status} while loading account.`, "error");
+        }
+        return;
+      }
+      state.me = await meRes.json();
+      saveCachedProfile(state.me);
+      setAuthedUI(true);
+      const prof = state.me.capabilities?.profile || "saas";
+      const profLabel = prof === "selfhosted" ? "Self-Hosted" : "TermBase Cloud";
+      el("portal-user-pill").textContent = state.me.email;
+      el("portal-profile-badge").textContent = prof === "selfhosted" ? "Self-Hosted" : "Cloud";
+      el("ov-email").textContent = state.me.display_name ? `${state.me.display_name} (${state.me.email})` : state.me.email;
+      const accEl = el("ov-account-id");
+      accEl.textContent = state.me.account_id;
+      accEl.dataset.rawId = state.me.account_id;
+      el("ov-profile").textContent = profLabel;
+      el("ov-server-url").textContent = state.origin;
+      syncIdentityChrome(state.me.email, state.me.display_name, prof);
+
+      const featEl = el("ov-features");
+      featEl.innerHTML = Object.entries(state.me.capabilities || {}).filter(([k]) => k !== "profile").map(([k, v]) => {
+        const meta = CAPABILITY_META[k] || { title: k.replace(/_/g, " "), desc: k, color: "emerald" };
+        const iconStyle = v ? "" : 'style="background:var(--tb-hover);color:var(--tb-muted);border-color:var(--tb-border);"';
+        const svg = v
+          ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>'
+          : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="16" y2="12"/></svg>';
+        return `<div class="portal-feature-card">
+          <div class="portal-feature-left">
+            <span class="portal-tile-icon sm ${v ? meta.color : ""}" style="width:28px;height:28px;" ${iconStyle}>${svg}</span>
+            <div style="min-width:0;">
+              <div class="portal-feature-name">${esc(meta.title)}</div>
+              <div class="portal-feature-desc">${esc(meta.desc)}</div>
+            </div>
+          </div>
+          <span class="portal-status-pill ${v ? "on" : "off"}"><span class="portal-status-dot"></span><span>${v ? "Active" : "Off"}</span></span>
+        </div>`;
+      }).join("");
+
+      await Promise.all([loadJWKS(), loadDevices(), loadSync(), loadOrgs(), loadIncomingInvitations(), loadDiscovery(), loadBilling()]);
+    } finally {
+      setSyncing(false);
     }
-    state.me = await meRes.json();
-    setAuthedUI(true);
-    document.title = "Account Portal — TermBase";
-    el("portal-user-pill").textContent = state.me.email;
-    el("portal-profile-badge").textContent = state.me.capabilities.profile;
-    el("ov-email").textContent = state.me.email;
-    el("ov-account-id").textContent = state.me.account_id;
-    el("ov-profile").textContent = state.me.capabilities.profile;
-    el("ov-server-url").textContent = state.origin;
-
-    const featEl = el("ov-features");
-    featEl.innerHTML = Object.entries(state.me.capabilities).filter(([k]) => k !== "profile").map(([k, v]) =>
-      `<div class="feature-chip"><span>${esc(k.replace(/_/g, " "))}</span><span class="badge ${v ? "" : "badge-neutral"} mono">${v ? "ON" : "OFF"}</span></div>`
-    ).join("");
-
-    await Promise.all([loadJWKS(), loadDevices(), loadSync(), loadOrgs(), loadIncomingInvitations(), loadDiscovery(), loadBilling()]);
   }
 
   async function loadJWKS() {
@@ -245,6 +392,7 @@
     const d = (await r.json()).devices || [];
     el("nav-device-count").textContent = String(d.length);
     el("devices-count-label").textContent = String(d.length);
+    if (el("kpi-devices")) el("kpi-devices").textContent = String(d.length);
     const tb = el("devices-tbody");
     if (!d.length) { tb.innerHTML = '<tr><td colspan="6" class="null">No devices registered yet. Sign in from macOS, Linux, or Windows to link this account.</td></tr>'; return; }
     tb.innerHTML = d.map((dev) => `<tr>
@@ -269,6 +417,7 @@
     el("sync-etag-badge").textContent = r.headers.get("ETag") || "ETag";
     const scopes = (await r.json()).scopes || [];
     el("nav-scope-count").textContent = String(scopes.length);
+    if (el("kpi-scopes")) el("kpi-scopes").textContent = String(scopes.length);
     el("sync-tbody").innerHTML = scopes.length ? scopes.map((s) => `<tr>
       <td class="mono"><strong>${esc(s.scope)}</strong></td>
       <td class="mono">${esc(s.role)}</td>
@@ -285,6 +434,11 @@
     const card = el("incoming-invites-card");
     card.style.display = invs.length ? "block" : "none";
     el("incoming-invites-badge").textContent = `${invs.length} pending`;
+    const kpiOrgSub = el("kpi-orgs-sub");
+    if (kpiOrgSub) {
+      kpiOrgSub.textContent = invs.length ? `${invs.length} pending invite(s) →` : "Nested team vaults →";
+      kpiOrgSub.style.color = invs.length ? "var(--tb-emerald)" : "";
+    }
     const tb = el("incoming-invites-tbody");
     tb.innerHTML = invs.map((i) => `<tr>
       <td class="mono">${esc(i.kind.toUpperCase())}</td>
@@ -312,6 +466,7 @@
     if (!r.ok) return;
     state.orgs = (await r.json()).organizations || [];
     el("nav-org-count").textContent = String(state.orgs.length);
+    if (el("kpi-orgs")) el("kpi-orgs").textContent = String(state.orgs.length);
     const auditSel = el("audit-org-select");
     auditSel.innerHTML = state.orgs.map((o) => `<option value="${esc(o.id)}">${esc(o.name)} (${esc(o.slug)})</option>`).join("");
 
@@ -456,11 +611,14 @@
   document.addEventListener("DOMContentLoaded", async () => {
     el("portal-origin").value = state.origin;
     document.querySelectorAll(".portal-nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => activatePane(btn.dataset.pane));
+    });
+    document.querySelectorAll("[data-jump-pane]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll(".portal-nav-btn").forEach((b) => b.classList.toggle("active", b === btn));
-        document.querySelectorAll(".portal-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${btn.dataset.pane}`));
-        if (btn.dataset.pane === "audit") loadAudit(false);
-        el("portal-sidebar")?.classList.remove("open");
+        activatePane(btn.dataset.jumpPane);
+        if (btn.dataset.jumpPane === "orgs" && btn.textContent.includes("New Org")) {
+          setTimeout(() => el("org-name")?.focus(), 60);
+        }
       });
     });
 
@@ -470,18 +628,107 @@
     el("signin-form").addEventListener("submit", (e) => { e.preventDefault(); startOAuth("password", el("signin-email").value.trim()); });
     el("portal-refresh-btn").addEventListener("click", loadAll);
     el("btn-reload-all").addEventListener("click", loadAll);
-    el("portal-signout-btn").addEventListener("click", async () => {
+    const doSignOut = async () => {
       if (state.session?.refresh_token) {
         fetch(`${state.origin}/oauth/revoke`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: state.session.refresh_token }).toString() }).catch(() => {});
       }
       saveSession(null);
       setAuthedUI(false);
       banner("Signed out cleanly.", "ok");
-    });
-    el("btn-copy-token").addEventListener("click", async () => {
+    };
+    el("portal-signout-btn").addEventListener("click", doSignOut);
+    const copyDesktopToken = async () => {
       if (state.session?.access_token) {
         await navigator.clipboard.writeText(state.session.access_token);
         banner("Access token copied to clipboard for desktop app pairing.", "ok");
+      }
+    };
+    el("btn-copy-token").addEventListener("click", copyDesktopToken);
+    el("ov-copy-token-btn")?.addEventListener("click", copyDesktopToken);
+    el("btn-copy-account-id")?.addEventListener("click", async () => {
+      const raw = el("ov-account-id")?.dataset.rawId || el("ov-account-id")?.textContent || "";
+      if (!raw || raw === "—") return;
+      try {
+        await navigator.clipboard.writeText(raw.trim());
+        banner("Account ID copied to clipboard.", "ok");
+      } catch {
+        banner("Could not copy Account ID.", "error");
+      }
+    });
+
+    // Portal Cmd+K Command Palette
+    (function initPortalCmdK() {
+      const backdrop = el("portal-cmdk");
+      const input = el("portal-cmdk-input");
+      const list = el("portal-cmdk-list");
+      const trigger = el("portal-cmdk-btn");
+      if (!backdrop || !input || !list) return;
+      const actions = [
+        { label: "Overview", hint: "Account summary", run: () => activatePane("overview") },
+        { label: "Connected Devices", hint: "Manage & revoke devices", run: () => activatePane("devices") },
+        { label: "Encrypted Sync Vaults", hint: "Suite tb1 scopes", run: () => activatePane("sync") },
+        { label: "Organizations & Teams", hint: "Nested team vaults & invites", run: () => activatePane("orgs") },
+        { label: "Compliance Audit Logs", hint: "Inspect & export CSV", run: () => activatePane("audit") },
+        { label: "Plan & Swipe Billing", hint: "USD / MVR subscriptions", run: () => activatePane("billing") },
+        { label: "Self-Host Setup & Discovery", hint: "OIDC & air-gap", run: () => activatePane("selfhost") },
+        { label: "Copy Desktop App Token", hint: "Pair macOS / Linux / Windows", run: copyDesktopToken },
+        { label: "Refresh Portal Data", hint: "Sync now", run: loadAll },
+        { label: "Toggle Dark / Light Theme", hint: "Appearance", run: () => el("theme-toggle")?.click() },
+        { label: "Open Documentation", hint: "docs.termbase.app", run: () => window.open("https://docs.termbase.app/", "_blank", "noopener") },
+        { label: "Sign Out", hint: "Revoke session", run: doSignOut },
+      ];
+      let activeIdx = 0;
+      let filtered = actions;
+      function render() {
+        const q = (input.value || "").trim().toLowerCase();
+        filtered = q ? actions.filter((a) => (a.label + " " + a.hint).toLowerCase().includes(q)) : actions;
+        if (activeIdx >= filtered.length) activeIdx = 0;
+        list.innerHTML = filtered.length
+          ? filtered.map((a, idx) => `<button type="button" class="portal-cmdk-item${idx === activeIdx ? " active" : ""}" data-cmdk-idx="${idx}"><span>${esc(a.label)}</span><span class="portal-cmdk-item-hint">${esc(a.hint)}</span></button>`).join("")
+          : '<div style="padding:14px 12px;font-size:12.5px;color:var(--tb-muted);">No matching commands.</div>';
+        list.querySelectorAll("[data-cmdk-idx]").forEach((btn) => {
+          btn.addEventListener("click", () => { const fn = filtered[Number(btn.dataset.cmdkIdx)]?.run; close(); fn?.(); });
+        });
+      }
+      function open() {
+        if (!state.session?.access_token) return;
+        backdrop.classList.add("open");
+        input.value = "";
+        activeIdx = 0;
+        render();
+        setTimeout(() => input.focus(), 10);
+      }
+      function close() { backdrop.classList.remove("open"); }
+      trigger?.addEventListener("click", open);
+      backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+      input.addEventListener("input", () => { activeIdx = 0; render(); });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = (activeIdx + 1) % Math.max(1, filtered.length); render(); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = (activeIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
+        else if (e.key === "Enter" && filtered[activeIdx]) { e.preventDefault(); const fn = filtered[activeIdx].run; close(); fn(); }
+        else if (e.key === "Escape") { close(); }
+      });
+      document.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && state.session?.access_token) {
+          e.preventDefault();
+          if (backdrop.classList.contains("open")) close(); else open();
+        } else if (e.key === "Escape" && backdrop.classList.contains("open")) {
+          close();
+        }
+      });
+    })();
+
+    // Cross-tab sign-out / sign-in sync
+    window.addEventListener("storage", (ev) => {
+      if (ev.key === STORAGE_SESSION) {
+        state.session = loadSession();
+        if (!state.session?.access_token) {
+          setAuthedUI(false);
+          banner("Signed out in another tab.", "ok");
+        } else {
+          preHydrateFromCache();
+          loadAll();
+        }
       }
     });
     el("create-org-form").addEventListener("submit", async (e) => {
@@ -527,11 +774,15 @@
       renderBillingPlans();
     }));
 
-    await checkServerAndProviders();
+    // Zero-flash boot: pre-hydrate from local cache before any network await, then run health & session sync in parallel
+    const hasCallback = new URLSearchParams(location.search).has("code") || new URLSearchParams(location.search).has("error");
+    if (!hasCallback) preHydrateFromCache();
     await maybeHandleCallback();
-    await loadAll();
+    if (hasCallback) preHydrateFromCache();
+    await Promise.all([checkServerAndProviders(), loadAll()]);
+    document.documentElement.classList.remove("portal-booting");
     if (location.hash === "#teams" || location.hash === "#orgs") {
-      document.querySelector('[data-pane="orgs"]')?.click();
+      activatePane("orgs", false);
     }
   });
 })();

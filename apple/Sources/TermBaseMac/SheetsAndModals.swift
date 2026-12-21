@@ -401,6 +401,18 @@ struct AccountModalSheet: View {
                 .padding(12)
                 .background(p.canvas.swiftUIColor)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else if state.isSignedIn {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Restoring encrypted TermBase session…")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    Spacer()
+                    Button("Sign Out", role: .destructive) { state.signOut() }
+                }
+                .padding(12)
+                .background(p.canvas.swiftUIColor)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Sign in via OAuth2 PKCE S256 to sync zero-knowledge Suite tb1 vaults, organizations, and nested teams.")

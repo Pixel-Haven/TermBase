@@ -1,0 +1,20 @@
+[package]
+name = "tb-cli"
+description = "TermBase command-line interface (ssh, sftp, tunnel, import, sync, mcp)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "termbase"
+path = "src/main.rs"
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

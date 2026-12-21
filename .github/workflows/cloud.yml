@@ -1,0 +1,79 @@
+name: Cloud (Go + PostgreSQL 18)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cloud/**"
+      - "core/openapi/**"
+      - ".github/workflows/cloud.yml"
+  pull_request:
+    paths:
+      - "cloud/**"
+      - "core/openapi/**"
+      - ".github/workflows/cloud.yml"
+
+concurrency:
+  group: cloud-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go-checks:
+    name: gofmt, vet, golangci-lint & race tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: termbase
+          POSTGRES_PASSWORD: termbase_ci_password
+          POSTGRES_DB: termbase_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U termbase -d termbase_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go from cloud/go.mod
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: cloud/go.mod
+          cache-dependency-path: cloud/go.mod
+
+      - name: Check gofmt
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.1
+          working-directory: cloud
+
+      - name: Run Go tests with race detector
+        env:
+          TEST_DATABASE_URL: postgres://termbase:termbase_ci_password@127.0.0.1:5432/termbase_test?sslmode=disable
+        run: go test -race -v ./...
+
+      - name: Build termbase-cloud binary
+        run: |
+          go build -o ./bin/termbase-cloud ./cmd/termbase-cloud
+          ./bin/termbase-cloud version

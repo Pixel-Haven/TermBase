@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none">
+  <title>TermBase Tray Monochrome Template</title>
+  <desc>16x16 monochrome template icon using currentColor for macOS menu bar, Linux symbolic tray, and Windows notification area.</desc>
+  <!-- Stacked vault crown -->
+  <rect x="4.5" y="1.5" width="7" height="1.5" rx="0.75" fill="currentColor"/>
+  <!-- Outer terminal vault frame -->
+  <rect x="1.75" y="3.75" width="12.5" height="10.5" rx="2.25" stroke="currentColor" stroke-width="1.5"/>
+  <!-- Crisp prompt chevron (>) -->
+  <path d="M4.75 7L7.25 9L4.75 11" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Crisp underscore cursor (_) -->
+  <path d="M8.75 11H11.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,51 @@
+name: Apple (macOS & iOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apple/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/apple.yml"
+  pull_request:
+    paths:
+      - "apple/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/apple.yml"
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos-core-and-swift:
+    name: macOS Core & SwiftPM Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Rust core tests on macOS
+        run: cargo test --workspace
+
+      - name: Run SwiftPM tests (when apple/Package.swift exists)
+        run: |
+          if [ -f "apple/Package.swift" ]; then
+            swift test --package-path apple
+          else
+            echo "apple/Package.swift not yet initialized (scheduled for Milestone 3)."
+          fi

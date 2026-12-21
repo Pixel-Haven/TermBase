@@ -1,0 +1,17 @@
+[package]
+name = "tb-ffi"
+description = "UniFFI async bindings and zero-copy C Terminal Frame ABI bridge for native Apple and Windows shells."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+tb-term.workspace = true
+
+[lints]
+workspace = true

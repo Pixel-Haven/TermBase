@@ -1,0 +1,56 @@
+name: Linux (GTK 4 + libadwaita)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "linux/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/linux.yml"
+  pull_request:
+    paths:
+      - "linux/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/linux.yml"
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux-native:
+    name: Linux Core & GTK 4 App Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Rust core tests on Linux
+        run: cargo test --workspace
+
+      - name: Build and test Linux GTK 4 shell (when linux/Cargo.toml exists)
+        run: |
+          if [ -f "linux/Cargo.toml" ]; then
+            sudo apt-get update
+            sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+            cargo clippy --manifest-path linux/Cargo.toml --all-targets -- -D warnings
+            cargo test --manifest-path linux/Cargo.toml
+          else
+            echo "linux/Cargo.toml not yet initialized (scheduled for Milestone 4)."
+          fi

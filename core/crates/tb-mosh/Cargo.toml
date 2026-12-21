@@ -1,0 +1,16 @@
+[package]
+name = "tb-mosh"
+description = "Clean-room Mosh SSP/UDP roaming transport with SSH bootstrap for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

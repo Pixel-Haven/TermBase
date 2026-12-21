@@ -1,0 +1,16 @@
+[package]
+name = "tb-keys"
+description = "Zero-I/O Suite v1 (tb1) zero-knowledge E2EE cryptography primitives for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "tb-jump"
+description = "Multi-hop ProxyJump chains, SOCKS5/HTTP proxies, AWS SSM, and kubectl exec adapters for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

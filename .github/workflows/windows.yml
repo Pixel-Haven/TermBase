@@ -1,0 +1,54 @@
+name: Windows (WinUI 3 Native AOT)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "windows/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/windows.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/windows.yml"
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native:
+    name: Windows Core & WinUI 3 Checks
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Rust core tests on Windows
+        run: cargo test --workspace
+
+      - name: Build Windows WinUI 3 solution (when present)
+        shell: pwsh
+        run: |
+          if (Test-Path "windows/TermBase.slnx") {
+            dotnet build windows/TermBase.slnx --configuration Release
+          } elseif (Test-Path "windows/TermBase.sln") {
+            dotnet build windows/TermBase.sln --configuration Release
+          } else {
+            Write-Host "windows/ solution not yet initialized (scheduled for Milestone 4)."
+          }

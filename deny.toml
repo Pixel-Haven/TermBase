@@ -1,0 +1,50 @@
+# TermBase cargo-deny configuration
+# Enforces Apache-2.0 compatible licensing, security advisories, single crypto provider
+# (aws-lc-rs, banning OpenSSL/ring duplication), and clean crate dependency hygiene.
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "BSL-1.0",
+    "CC0-1.0",
+    "MPL-2.0",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+deny = [
+    # Enforce single crypto provider (aws-lc-rs); never pull OpenSSL or ring alongside aws-lc-rs.
+    { crate = "openssl", reason = "Use aws-lc-rs + rustls across TermBase (no OpenSSL)." },
+    { crate = "openssl-sys", reason = "Use aws-lc-rs + rustls across TermBase (no OpenSSL)." },
+    { crate = "native-tls", reason = "Use rustls + aws-lc-rs + rustls-native-certs." },
+    { crate = "ring", reason = "Use aws-lc-rs as the single unified crypto provider." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

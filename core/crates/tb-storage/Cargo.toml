@@ -1,0 +1,16 @@
+[package]
+name = "tb-storage"
+description = "Atomic 0600 local configuration storage and SQLite WAL session history for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,69 @@
+[workspace]
+resolver = "3"
+members = [
+    "core/crates/tb-core",
+    "core/crates/tb-term",
+    "core/crates/tb-ssh",
+    "core/crates/tb-sftp",
+    "core/crates/tb-mosh",
+    "core/crates/tb-telnet",
+    "core/crates/tb-serial",
+    "core/crates/tb-pty",
+    "core/crates/tb-jump",
+    "core/crates/tb-tunnel",
+    "core/crates/tb-hooks",
+    "core/crates/tb-snippets",
+    "core/crates/tb-safemode",
+    "core/crates/tb-import",
+    "core/crates/tb-storage",
+    "core/crates/tb-records",
+    "core/crates/tb-keys",
+    "core/crates/tb-cloud-api",
+    "core/crates/tb-account",
+    "core/crates/tb-sync",
+    "core/crates/tb-ai",
+    "core/crates/tb-mcp",
+    "core/crates/tb-cli",
+    "core/crates/tb-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+authors = ["PixelHaven Engineering <engineering@pixelhaven.mv>"]
+repository = "https://github.com/Pixel-Haven/TermBase"
+homepage = "https://termbase.app"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+# Workspace crates currently referenced across the workspace
+tb-core = { path = "core/crates/tb-core" }
+tb-term = { path = "core/crates/tb-term" }
+tb-safemode = { path = "core/crates/tb-safemode" }
+tb-records = { path = "core/crates/tb-records" }
+tb-keys = { path = "core/crates/tb-keys" }
+tb-cloud-api = { path = "core/crates/tb-cloud-api" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "warn"
+unimplemented = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+doc_markdown = "allow"

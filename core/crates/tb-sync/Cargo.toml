@@ -1,0 +1,19 @@
+[package]
+name = "tb-sync"
+description = "Offline-first Personal, Organization, and Team Vault Suite v1 E2EE sync state machine for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-cloud-api.workspace = true
+tb-core.workspace = true
+tb-keys.workspace = true
+tb-records.workspace = true
+
+[lints]
+workspace = true

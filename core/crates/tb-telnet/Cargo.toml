@@ -1,0 +1,16 @@
+[package]
+name = "tb-telnet"
+description = "Clean-room RFC 854/855/1073/1091 Telnet transport for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

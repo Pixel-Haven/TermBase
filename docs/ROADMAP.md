@@ -10,10 +10,10 @@
 **Goal:** Lock repository structure, CI guardrails, brand assets, and canonical `/v2` API schema before writing application code.
 
 - [x] Initialize `/Users/ncodex/Development/PixelHaven/TermBase` (`git init -b main`), Apache-2.0 `LICENSE`, `AGENTS.md`, `README.md`, and complete `docs/` specification suite.
-- [ ] Design & export TermBase brand icon masters (`brand/icons/`: pure-neutral anodized carbon + emerald glyph → `.icns`, `.ico`, Xcode `AppIcon.appiconset`, Linux hicolor SVGs/PNGs).
-- [ ] Author canonical `core/openapi/v2.openapi.json` shared by `cloud/` (Go server) and `core/crates/tb-cloud-api` (Rust client).
-- [ ] Scaffold root Cargo workspace (`Cargo.toml`, `rust-toolchain.toml`, `deny.toml`, workspace `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`) and Go module (`cloud/go.mod`).
-- [ ] Configure GitHub Actions CI workflows across `core`, `cloud`, `apple`, `linux`, `windows`, and `web`.
+- [x] Design TermBase pure-neutral anodized carbon + emerald SVG brand icon masters (`brand/icons/`; platform `.icns`, `.ico`, Xcode `AppIcon.appiconset`, and Linux hicolor raster exports generated in M3/M4 packaging).
+- [x] Author canonical `core/openapi/v2.openapi.json` shared by `cloud/` (Go server) and `core/crates/tb-cloud-api` (Rust client).
+- [x] Scaffold root Cargo workspace (`Cargo.toml`, `rust-toolchain.toml`, `deny.toml`, workspace `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`) and Go module (`cloud/go.mod`).
+- [x] Configure GitHub Actions CI workflows across `core`, `cloud`, `apple`, `linux`, `windows`, and `web`.
 
 **Exit Criteria:** Empty Rust workspace and Go module pass `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `go test -race ./...`, and OpenAPI validation cleanly in CI.
 

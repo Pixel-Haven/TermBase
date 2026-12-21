@@ -1,0 +1,20 @@
+[package]
+name = "tb-cloud-api"
+description = "Typed /v2 HTTP API wire models, RFC 9457 Problem Details, and OpenAPI contract validation for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+serde.workspace = true
+tb-core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

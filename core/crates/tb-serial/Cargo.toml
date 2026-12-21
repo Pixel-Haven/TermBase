@@ -1,0 +1,16 @@
+[package]
+name = "tb-serial"
+description = "Cross-platform RS-232 and USB-UART serial port transport for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

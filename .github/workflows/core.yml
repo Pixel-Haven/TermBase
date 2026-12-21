@@ -1,0 +1,106 @@
+name: Core (Rust)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "deny.toml"
+      - "clippy.toml"
+      - "core/**"
+      - ".github/workflows/core.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "deny.toml"
+      - "clippy.toml"
+      - "core/**"
+      - ".github/workflows/core.yml"
+
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust-checks:
+    name: Format, Clippy, Tests & Crate Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests (including OpenAPI v2 contract)
+        run: cargo test --workspace
+
+      - name: Verify CLI smoke check
+        run: cargo run -p tb-cli -- --version
+
+      - name: Enforce workspace crate dependency invariants
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, sys
+
+          meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps"]))
+          workspace_ids = set(meta["workspace_members"])
+          pkgs = {p["name"]: p for p in meta["packages"] if p["id"] in workspace_ids}
+          ws_names = set(pkgs.keys())
+
+          def ws_deps(name):
+              return sorted({d["name"] for d in pkgs[name]["dependencies"] if d["name"] in ws_names and d.get("kind") in (None, "normal")})
+
+          def all_normal_deps(name):
+              return sorted({d["name"] for d in pkgs[name]["dependencies"] if d.get("kind") in (None, "normal")})
+
+          errors = []
+          if ws_deps("tb-core"):
+              errors.append(f"tb-core must have zero workspace deps, found: {ws_deps('tb-core')}")
+          if ws_deps("tb-term") != ["tb-core"]:
+              errors.append(f"tb-term must depend ONLY on tb-core within workspace, found: {ws_deps('tb-term')}")
+          if "tokio" in all_normal_deps("tb-term"):
+              errors.append("tb-term must not depend on tokio")
+          if ws_deps("tb-keys") != ["tb-core"]:
+              errors.append(f"tb-keys must depend ONLY on tb-core within workspace, found: {ws_deps('tb-keys')}")
+          if "tokio" in all_normal_deps("tb-keys"):
+              errors.append("tb-keys must perform ZERO I/O (must not depend on tokio)")
+
+          forbidden_for_proto = {"tb-sync", "tb-account", "tb-cloud-api", "tb-ffi", "tb-mcp", "tb-ai"}
+          for proto in ("tb-ssh", "tb-sftp", "tb-mosh", "tb-telnet", "tb-serial", "tb-pty"):
+              bad = set(ws_deps(proto)) & forbidden_for_proto
+              if bad:
+                  errors.append(f"{proto} must not depend on sync/cloud/UI crates: {sorted(bad)}")
+
+          if errors:
+              for err in errors:
+                  print(f"INVARIANT VIOLATION: {err}", file=sys.stderr)
+              sys.exit(1)
+          print("All TermBase Rust crate dependency invariants verified.")
+          PY
+
+  cargo-deny:
+    name: Dependency Licenses, Advisories & Crypto Bans
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check --hide-inclusion-graph

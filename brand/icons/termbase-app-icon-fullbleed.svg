@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none">
+  <title>TermBase App Icon (Full-Bleed Master)</title>
+  <desc>Full-bleed 1024x1024 pure-neutral anodized carbon and emerald master for OS-masked targets (iOS/iPadOS AppIcon, MSIX tiles).</desc>
+  <defs>
+    <linearGradient id="tb-fb-carbon" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#242424"/>
+      <stop offset="40%" stop-color="#1A1A1A"/>
+      <stop offset="100%" stop-color="#121212"/>
+    </linearGradient>
+    <linearGradient id="tb-fb-shelf" x1="512" y1="168" x2="512" y2="292" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#323232"/>
+      <stop offset="100%" stop-color="#222222"/>
+    </linearGradient>
+    <linearGradient id="tb-fb-face" x1="512" y1="244" x2="512" y2="844" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#202020"/>
+      <stop offset="100%" stop-color="#151515"/>
+    </linearGradient>
+    <linearGradient id="tb-fb-emerald" x1="280" y1="400" x2="500" y2="700" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4ADE80"/>
+      <stop offset="45%" stop-color="#22C55E"/>
+      <stop offset="100%" stop-color="#16A34A"/>
+    </linearGradient>
+    <linearGradient id="tb-fb-silver" x1="528" y1="664" x2="758" y2="726" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F2F2F2"/>
+      <stop offset="100%" stop-color="#CCCCCC"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-Bleed Anodized Carbon Field -->
+  <rect x="0" y="0" width="1024" height="1024" fill="url(#tb-fb-carbon)"/>
+  <!-- Subtle Brushed Silver-White Inset Border -->
+  <rect x="28" y="28" width="968" height="968" rx="184" stroke="#F2F2F2" stroke-width="14" opacity="0.88"/>
+
+  <!-- Stacked Vault Rear Plate -->
+  <rect x="220" y="168" width="584" height="140" rx="48" fill="url(#tb-fb-shelf)" stroke="#424242" stroke-width="5"/>
+  <rect x="434" y="198" width="156" height="16" rx="8" fill="#5A5A5A"/>
+
+  <!-- Primary Terminal Vault Chassis -->
+  <rect x="160" y="244" width="704" height="600" rx="76" fill="url(#tb-fb-face)" stroke="#3A3A3A" stroke-width="7"/>
+  <path d="M167 352H857" stroke="#2E2E2E" stroke-width="5"/>
+
+  <!-- Status Dots & Vault Pill -->
+  <circle cx="234" cy="298" r="13" fill="#22C55E"/>
+  <circle cx="282" cy="298" r="13" fill="#464646"/>
+  <circle cx="330" cy="298" r="13" fill="#353535"/>
+  <rect x="694" y="285" width="106" height="26" rx="13" fill="#262626" stroke="#3D3D3D" stroke-width="3"/>
+  <rect x="706" y="293" width="44" height="10" rx="5" fill="#22C55E"/>
+
+  <!-- Terminal Prompt Chevron (>) & Cursor (_) -->
+  <path d="M294 452L468 572L294 692" stroke="url(#tb-fb-emerald)" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="530" y="656" width="228" height="60" rx="26" fill="url(#tb-fb-silver)"/>
+</svg>

@@ -1,0 +1,16 @@
+[package]
+name = "tb-hooks"
+description = "Pre-connect and post-disconnect hook runner with crash-safe PID/PGID teardown ledger for TermBase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+tb-core.workspace = true
+
+[lints]
+workspace = true

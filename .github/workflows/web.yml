@@ -1,0 +1,64 @@
+name: Web, Brand & OpenAPI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "brand/**"
+      - "core/openapi/**"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "web/**"
+      - "brand/**"
+      - "core/openapi/**"
+      - ".github/workflows/web.yml"
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate-assets-and-web:
+    name: OpenAPI, Brand SVGs & Static Web Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate canonical OpenAPI JSON and Brand SVG compliance
+        run: |
+          python3 - <<'PY'
+          import glob, json, re, sys
+          import xml.etree.ElementTree as ET
+
+          with open("core/openapi/v2.openapi.json", "r", encoding="utf-8") as f:
+              spec = json.load(f)
+          assert spec.get("openapi") == "3.1.0", f"unexpected openapi version: {spec.get('openapi')}"
+          assert spec.get("paths"), "OpenAPI paths must not be empty"
+
+          forbidden_blue_greys = {
+              "#0b0f17", "#0f172a", "#1e293b", "#334155", "#475569", "#64748b", "#94a3b8"
+          }
+          svgs = sorted(glob.glob("brand/icons/*.svg"))
+          assert svgs, "expected brand/icons/*.svg masters"
+          for svg in svgs:
+              ET.parse(svg)
+              content = open(svg, "r", encoding="utf-8").read().lower()
+              for bad in forbidden_blue_greys:
+                  if bad in content:
+                      print(f"DESIGN VIOLATION: {svg} contains forbidden blue-grey {bad}", file=sys.stderr)
+                      sys.exit(1)
+          print(f"Validated OpenAPI 3.1.0 spec and {len(svgs)} pure-neutral brand SVG masters.")
+          PY
+
+      - name: Validate static web scripts (when web/ exists)
+        run: |
+          if [ -d "web" ]; then
+            find web -name '*.js' -print0 | xargs -0 -r -n1 node --check
+          else
+            echo "web/ site not yet initialized (scheduled for Milestone 6)."
+          fi

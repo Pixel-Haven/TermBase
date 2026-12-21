@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 80" width="360" height="80" fill="none">
+  <title>TermBase Wordmark (Light Surface)</title>
+  <desc>Horizontal TermBase brand lockup for light pure-neutral surfaces (#FFFFFF–#F5F5F5).</desc>
+  <rect x="8" y="8" width="64" height="64" rx="16" fill="#1A1A1A" stroke="#1A1A1A" stroke-width="2.5"/>
+  <rect x="24" y="18" width="32" height="5" rx="2.5" fill="#3A3A3A"/>
+  <rect x="16" y="25" width="48" height="36" rx="8" fill="#151515" stroke="#363636" stroke-width="2"/>
+  <path d="M25 36L36 43L25 50" stroke="#22C55E" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="41" y="47.5" width="14" height="4.5" rx="2.25" fill="#F2F2F2"/>
+  <text x="90" y="51" fill="#1A1A1A" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', sans-serif" font-size="36" font-weight="700" letter-spacing="-0.8">Term<tspan fill="#16A34A">Base</tspan></text>
+</svg>

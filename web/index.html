@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TermBase — Connect at native speed. Own the vault.</title>
+  <meta name="description" content="Open-source (Apache-2.0), clean-room native SSH, SFTP, Mosh, Telnet, Serial, and Zero-Knowledge E2EE Vault platform by PixelHaven. Zero Electron." />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/">
+        <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+          <rect x="3" y="3" width="58" height="58" rx="14" fill="#1A1A1A" stroke="#F2F2F2" stroke-width="2.5"/>
+          <rect x="18" y="12" width="28" height="5" rx="2.5" fill="#3A3A3A"/>
+          <rect x="11" y="18" width="42" height="34" rx="7" fill="#161616" stroke="#383838" stroke-width="2"/>
+          <path d="M19 28L29 35L19 42" stroke="#22C55E" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <rect x="33" y="39" width="13" height="4.5" rx="2.25" fill="#F2F2F2"/>
+        </svg>
+        <span>Term<span class="brand-accent">Base</span></span>
+      </a>
+      <nav class="nav-links">
+        <a class="active" href="/">Overview</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="/docs.html">Docs &amp; Self-Host</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/portal.html">Account Portal</a>
+        <a href="/agents.html">AI &amp; MCP</a>
+        <a href="/donate.html">Donate</a>
+      </nav>
+      <a class="btn btn-primary" href="/downloads/latest">Download v1.0</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="badge">Apache-2.0 Open Source · Zero Electron · Rust Core + Native OS UI · PixelHaven</div>
+        <h1>Connect at native speed.<br />Own the vault.</h1>
+        <p>
+          TermBase is a clean-room native SSH, dual-pane SFTP, Mosh, Telnet, Serial, AWS SSM, and Kubernetes terminal workbench across macOS, iOS, Linux, and Windows—with Zero-Knowledge Suite <code>tb1</code> E2EE Personal &amp; Org/Team Vaults you can use on TermBase Cloud or self-host completely air-gapped.
+        </p>
+        <div style="display:flex; flex-wrap:wrap; gap:10px;">
+          <a class="btn btn-primary" href="/downloads/TermBase-macos-arm64.dmg">Download for macOS</a>
+          <a class="btn" href="/downloads/TermBase-linux.flatpak">Linux (GTK 4 / Flatpak)</a>
+          <a class="btn" href="/downloads/TermBase-win-x64.msix">Windows (WinUI 3 AOT)</a>
+          <a class="btn" href="/docs.html#selfhost">Self-Host (Docker / Helm)</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Workbench Demo -->
+    <section class="section" id="demo">
+      <div class="container">
+        <h2>Interactive Native Workbench Preview</h2>
+        <p class="section-sub">Test TermBase's Production Safe Mode command guard, Remote ⇄ Remote zero-disk SFTP streaming, and visual 3-node Port Forwarding right in your browser.</p>
+
+        <div class="card" style="padding:0; overflow:hidden;">
+          <div style="background:var(--tb-rail); border-bottom:1px solid var(--tb-border); padding:8px 12px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <div class="tabs-row" style="margin:0;">
+              <button class="tab-pill active" onclick="showDemoTab('term', this)">prod-api-01 (PROD)</button>
+              <button class="tab-pill" onclick="showDemoTab('sftp', this)">Dual-Pane SFTP</button>
+              <button class="tab-pill" onclick="showDemoTab('tunnels', this)">Port Forwarding (3)</button>
+            </div>
+            <span class="mono" style="font-size:11px; color:var(--tb-emerald);">Suite tb1 E2EE · 48 MB RSS</span>
+          </div>
+
+          <div id="demo-term">
+            <div style="background:var(--tb-prod-bg); border-bottom:1px solid #B91C1C; padding:6px 12px; font-size:11px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;" class="mono">
+              <span><span class="pill-prod">PRODUCTION</span> SSHv2 (Ed25519) · deploy@prod-api-01 (via bastion-sg) · Safe Mode: Guarded</span>
+              <span>DEC 2026 · 120 FPS</span>
+            </div>
+            <div style="background:var(--tb-canvas); padding:16px; font-size:12px;" class="mono">
+              <div style="color:var(--tb-muted);">deploy@prod-api-01:/srv/termbase$ systemctl is-active termbase-cloud</div>
+              <div style="color:var(--tb-emerald); margin-bottom:10px;">active</div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <span style="color:var(--tb-emerald);">deploy@prod-api-01$</span>
+                <input id="demo-cmd" type="text" value="sudo rm -rf /var/lib/postgresql/data/*" style="flex:1; min-width:240px;" />
+                <button class="btn btn-danger" onclick="evalDemoSafeMode()">Run Command</button>
+              </div>
+              <div id="demo-safemode-out" style="margin-top:12px; padding:10px; border-radius:6px; border:1px solid var(--tb-border); background:var(--tb-panel); color:var(--tb-muted);">
+                Click <strong>Run Command</strong> to test TermBase's <code>tb-safemode</code> pre-PTY destructive command interceptor.
+              </div>
+            </div>
+          </div>
+
+          <div id="demo-sftp" style="display:none; padding:16px; background:var(--tb-canvas);">
+            <div style="display:flex; justify-content:space-between; margin-bottom:10px; font-size:12px;">
+              <strong>Direct Remote ⇄ Remote Streaming (Zero Local /tmp Staging)</strong>
+              <span class="mono" style="color:var(--tb-emerald);">62.4 MB/s · 4 MiB in-memory ring</span>
+            </div>
+            <div class="grid-2">
+              <div class="card">
+                <div class="mono" style="font-size:12px; margin-bottom:8px;">Source: prod-api-01 (/srv/backups)</div>
+                <div class="mono" style="font-size:12px; color:var(--tb-emerald);">pg-snapshot-2026-12-21.zst · 1.42 GiB · 0600</div>
+              </div>
+              <div class="card">
+                <div class="mono" style="font-size:12px; margin-bottom:8px;">Destination: db-backup-eu (/mnt/archive)</div>
+                <div class="mono" style="font-size:12px; color:var(--tb-muted);">Streamed directly via pipelined SFTP channels</div>
+              </div>
+            </div>
+          </div>
+
+          <div id="demo-tunnels" style="display:none; padding:16px; background:var(--tb-canvas);">
+            <div class="mono" style="font-size:12px; display:grid; gap:10px;">
+              <div class="card">[ Local 127.0.0.1:5432 ] ──▶ [ SSH bastion-sg ] ──▶ [ db-primary.internal:5432 ] · <span style="color:var(--tb-emerald);">Active (-L)</span></div>
+              <div class="card">[ Local SOCKS5 :1080 ] ──▶ [ SSH bastion-sg ] ──▶ [ Dynamic Corporate VPC ] · <span style="color:var(--tb-emerald);">Active (-D)</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Honest Multi-OS Benchmarks -->
+    <section class="section" id="benchmarks">
+      <div class="container">
+        <h2>Honest Multi-OS Benchmarks</h2>
+        <p class="section-sub">
+          Reproducible open-source benchmark suite (<a href="/docs.html#benchmarks"><code>benchmarks/run_benchmarks.sh</code></a>). We report real numbers honestly—including where proprietary native C++/Swift tools tie on cold start or idle RAM—while highlighting open-source Apache-2.0 licensing, cross-OS native parity, and zero-knowledge E2EE vault sync.
+        </p>
+
+        <div class="tabs-row">
+          <button class="tab-pill active" onclick="renderBench('macos', this)">macOS (Apple Silicon)</button>
+          <button class="tab-pill" onclick="renderBench('linux', this)">Linux (x64 / Wayland)</button>
+          <button class="tab-pill" onclick="renderBench('windows', this)">Windows 11 (x64)</button>
+        </div>
+
+        <div style="overflow-x:auto; border:1px solid var(--tb-border); border-radius:8px;">
+          <table>
+            <thead>
+              <tr>
+                <th>Client</th>
+                <th>Stack</th>
+                <th>Cold Start</th>
+                <th>Idle RAM (1 sess)</th>
+                <th>Idle RAM (10 sess)</th>
+                <th>SFTP Remote⇄Remote</th>
+                <th>Self-Host E2EE</th>
+                <th>License &amp; Cost</th>
+              </tr>
+            </thead>
+            <tbody id="bench-tbody" class="mono"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Key Pillars -->
+    <section class="section">
+      <div class="container">
+        <h2>Built for SREs, Platform Teams &amp; Air-Gapped Enterprises</h2>
+        <div class="grid-3">
+          <div class="card">
+            <h3>Zero-Knowledge Suite <code>tb1</code></h3>
+            <p>HPKE X25519 + AES-256-GCM + Ed25519 over <code>aws-lc-rs</code>. Destination-bound secret envelopes refuse credential release if a tampered server redirects host, port, or jump chain.</p>
+          </div>
+          <div class="card">
+            <h3>Personal + Org/Team Vaults</h3>
+            <p>4-tier RBAC (<code>owner</code>, <code>admin</code>, <code>member</code>, <code>readonly</code>), automatic Vault Key rotation on member removal, SAS device verification, and CSV/JSON compliance audit logs.</p>
+          </div>
+          <div class="card">
+            <h3>Dual-Mode Air-Gapped Cloud</h3>
+            <p>Connect to managed <code>api.termbase.app</code> or switch at runtime to your own Go + PostgreSQL 18 <code>termbase-cloud</code> (<code>PROFILE=selfhosted</code>) with zero external egress.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px;">
+      <div>TermBase by PixelHaven · Apache License 2.0 · <code>https://termbase.app</code></div>
+      <div style="display:flex; gap:16px;">
+        <a href="/docs.html">Docs</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/portal.html">Account Portal</a>
+        <a href="/agents.html">AI &amp; MCP</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href="/donate.html">Donate</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/site.js"></script>
+</body>
+</html>

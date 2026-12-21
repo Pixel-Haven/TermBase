@@ -1,0 +1,16 @@
+# TermBase — Complete Machine-Readable Architecture & Operations Reference
+
+## Overview
+TermBase is an Apache-2.0 open-source, strictly clean-room native SSH, SFTP, Mosh, Telnet, Serial, AWS SSM, kubectl exec, and Zero-Knowledge E2EE Vault platform built by PixelHaven (https://termbase.app).
+
+## Core Architecture
+- Shared Rust Core (`core/crates/*`): `tb-core`, `tb-term` (VT100/xterm-256color/truecolor, DEC 2026, OSC 7/8/52/133), `tb-ssh` (TOFU SHA-256 pinning), `tb-sftp` (pipelined local<->remote & zero-disk 4 MiB remote<->remote streaming), `tb-mosh`, `tb-telnet`, `tb-serial`, `tb-pty`, `tb-jump` (ProxyJump/AWS SSM/kubectl exec), `tb-tunnel` (-L/-R/-D), `tb-hooks` (0600 crash-safe teardown ledger), `tb-snippets` (MultiExec), `tb-safemode`, `tb-import` (~/.ssh/config, Termius JSON/CSV, PuTTY), `tb-storage`, `tb-records`, `tb-keys` (Zero-I/O Suite tb1 over aws-lc-rs), `tb-cloud-api`, `tb-account`, `tb-sync`, `tb-ai`, `tb-mcp`, `tb-cli`, `tb-ffi` (16-byte Zero-Copy C Terminal Frame ABI).
+- Native OS Shells: Swift 6 AppKit/SwiftUI + CoreText (`apple/`), Rust GTK 4 + libadwaita (`linux/`), C# WinUI 3 Native AOT (`windows/`). Zero Electron or WebView terminals.
+
+## Dual-Mode Cloud (`termbase-cloud` — Go 1.26 + PostgreSQL 18)
+- `PROFILE=saas`: PixelHaven managed cloud at `https://api.termbase.app` with Swipe USD/MVR billing and optional Cloudflare Workers AI free daily relay.
+- `PROFILE=selfhosted`: 100% air-gapped open-source deployment with zero outbound calls to `*.termbase.app`, billing unmounted (404), native PostgreSQL 18 `uuidv7()` schema, OAuth2 PKCE S256 + RFC 9207 `iss`, Ed25519 JWKS entitlements, 4-tier RBAC (`owner`/`admin`/`member`/`readonly`), DPoP + OCC + Idempotency-Key E2EE sync, and CSV/JSON compliance audit logs.
+
+## Local MCP Server (`termbase mcp serve`)
+- Tools: `list_hosts` (never exposes credentials/keys), `check_safemode` (Production Safe Mode evaluation).
+- Destructive and mutating commands require local interactive user approval.

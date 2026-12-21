@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Donate — Support Open-Source TermBase</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/"><span>Term<span class="brand-accent">Base</span></span></a>
+      <nav class="nav-links">
+        <a href="/">Overview</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/portal.html">Account Portal</a>
+        <a href="/agents.html">AI &amp; MCP</a>
+        <a class="active" href="/donate.html">Donate</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container" style="max-width:640px;">
+      <div class="badge">Account-Free One-Time Donation · Powered by Swipe Merchants API</div>
+      <h2 style="margin-top:10px;">Support Apache-2.0 Native Engineering</h2>
+      <p class="section-sub">Fund independent clean-room native macOS, Linux, Windows, and iOS development by PixelHaven. No account required.</p>
+
+      <div class="card" style="display:grid; gap:12px;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+          <label style="display:grid; gap:4px; font-size:12px;">Currency
+            <select id="don-currency">
+              <option value="MVR">MVR (Maldivian Rufiyaa)</option>
+              <option value="USD">USD (US Dollar)</option>
+            </select>
+          </label>
+          <label style="display:grid; gap:4px; font-size:12px;">Amount
+            <input id="don-amount" type="number" min="5" value="150" />
+          </label>
+        </div>
+        <label style="display:grid; gap:4px; font-size:12px;">Swipe Payment Method
+          <select id="don-type">
+            <option value="LINK">Swipe Payment Link (LINK)</option>
+            <option value="QR">Scan Swipe QR (QR)</option>
+            <option value="CONTACT">Swipe Contact VPA (CONTACT)</option>
+          </select>
+        </label>
+        <label style="display:grid; gap:4px; font-size:12px;">Supporter Name (Optional)
+          <input id="don-name" type="text" placeholder="Optional display name" />
+        </label>
+        <label style="display:grid; gap:4px; font-size:12px;">Message (Optional)
+          <textarea id="don-message" rows="2" placeholder="Keep building native open-source tools!"></textarea>
+        </label>
+        <button class="btn btn-primary" onclick="submitDonationPreview()">Continue to Swipe Checkout</button>
+        <div id="don-status" class="mono" style="font-size:12px; color:var(--tb-muted);"></div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/site.js"></script>
+</body>
+</html>

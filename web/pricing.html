@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pricing (USD / MVR) — TermBase by PixelHaven</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/"><span>Term<span class="brand-accent">Base</span></span></a>
+      <nav class="nav-links">
+        <a href="/">Overview</a>
+        <a href="/docs.html">Docs &amp; Self-Host</a>
+        <a class="active" href="/pricing.html">Pricing</a>
+        <a href="/portal.html">Account Portal</a>
+        <a href="/agents.html">AI &amp; MCP</a>
+        <a href="/donate.html">Donate</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container">
+      <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:16px; margin-bottom:24px;">
+        <div>
+          <div class="badge">Payments by Swipe Merchants API · USD &amp; MVR · LINK / QR / CONTACT VPA</div>
+          <h2 style="margin-top:10px;">Free forever locally &amp; self-hosted. Affordable managed cloud.</h2>
+          <p class="section-sub" style="margin-bottom:0;">100% of local protocols, importers, Safe Mode, BYOK AI, CLI, MCP, and air-gapped self-hosting (<code>PROFILE=selfhosted</code>) are Apache-2.0 open source.</p>
+        </div>
+        <div class="tabs-row" style="margin:0;">
+          <button id="cur-usd" class="tab-pill active" onclick="setPricingCurrency('USD')">USD ($)</button>
+          <button id="cur-mvr" class="tab-pill" onclick="setPricingCurrency('MVR')">MVR (Rf)</button>
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>Local &amp; Self-Hosted</h3>
+          <div class="mono" style="font-size:28px; font-weight:700; margin:12px 0; color:var(--tb-emerald);">Free Forever</div>
+          <p style="margin-bottom:14px;">All protocols (SSH, SFTP, Mosh, Telnet, Serial, SSM, kubectl), unlimited local vaults, BYOK AI, MCP, plus full open-source air-gapped <code>termbase-cloud</code>.</p>
+          <a class="btn" href="/docs.html#selfhost">Self-Host Guide</a>
+        </div>
+
+        <div class="card" style="border-color:var(--tb-emerald);">
+          <h3>TermBase Cloud Pro</h3>
+          <div id="price-pro" class="mono" style="font-size:28px; font-weight:700; margin:12px 0;">$5 <span style="font-size:13px; color:var(--tb-muted);">/ month ($48/yr)</span></div>
+          <p style="margin-bottom:14px;">Managed Zero-Knowledge Suite <code>tb1</code> Personal E2EE Sync across unlimited macOS, iOS, Linux, and Windows devices + session log metadata sync.</p>
+          <a class="btn btn-primary" href="/portal.html#billing">Subscribe with Swipe</a>
+        </div>
+
+        <div class="card">
+          <h3>TermBase Cloud Team / Org</h3>
+          <div id="price-team" class="mono" style="font-size:28px; font-weight:700; margin:12px 0;">$8 <span style="font-size:13px; color:var(--tb-muted);">/ seat / mo ($78/yr)</span></div>
+          <p style="margin-bottom:14px;">Unlimited Org &amp; Team E2EE Vaults, 4-tier RBAC, automatic Vault Key rotation, SAS teammate verification, compliance audit logs (CSV/JSON), and SSO.</p>
+          <a class="btn" href="/portal.html#billing">Create Team Org</a>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/site.js"></script>
+</body>
+</html>

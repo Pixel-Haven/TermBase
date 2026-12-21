@@ -94,10 +94,10 @@
 
 **Goal:** Launch `https://termbase.app` on Cloudflare Pages and `https://api.termbase.app` on Coolify, backed by transparent benchmarks and third-party crypto review.
 
-- [ ] Static Cloudflare Pages site (`web/`):
+- [x] Static Cloudflare Pages site (`web/`):
   - Pure-neutral marketing home with **interactive terminal / SFTP / port-forwarding demo workbench**.
   - **Honest multi-OS (`macOS | Linux | Windows`) benchmarks** vs. Termius, Tabby, SecureCRT, and Royal TSX (open benchmark harness script in `benchmarks/`, transparent reporting including ties).
   - Docs (`docs.html`), USD/MVR Pricing (`pricing.html`), Account & Org/Team Portal (`portal.html`), account-free Swipe Donate (`donate.html`), and AI Agents / MCP Guide (`agents.html`, `llms.txt`, `llms-full.txt`).
   - `_worker.js` routing `/downloads/*` to GitHub Releases `v*` + Ed25519-signed `manifest.json`.
-- [ ] Production Coolify deployment (`termbase-cloud` + `termbase-postgres` on PixelHaven Coolify + Cloudflare DNS for `termbase.app`).
+- [ ] Production Coolify deployment (`termbase-cloud` + `termbase-postgres` on PixelHaven Coolify + Cloudflare DNS for `termbase.app`) — ready in `docs/PROD_READINESS.md`, awaiting operator go-live confirmation.
 - [ ] External cryptographic review of Suite `v1` (`tb1`) E2EE (`tb-keys`), SBOM + signed release provenance before v1.0 GA.

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Documentation &amp; Self-Hosting — TermBase</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/"><span>Term<span class="brand-accent">Base</span></span></a>
+      <nav class="nav-links">
+        <a href="/">Overview</a>
+        <a class="active" href="/docs.html">Docs &amp; Self-Host</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/portal.html">Account Portal</a>
+        <a href="/agents.html">AI &amp; MCP</a>
+        <a href="/donate.html">Donate</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container" style="display:grid; gap:28px;">
+      <section id="selfhost">
+        <h2>Air-Gapped Self-Hosting (`PROFILE=selfhosted`)</h2>
+        <p class="section-sub">Deploy the single open-source Go 1.26 + PostgreSQL 18 container with zero outbound network calls to <code>*.termbase.app</code>, zero telemetry, and billing strictly unmounted.</p>
+        <pre class="code-block"><code># 1. Start PostgreSQL 18 + termbase-cloud locally
+docker compose -f cloud/deploy/docker-compose.yml up -d
+
+# 2. Bootstrap initial self-hosted Owner &amp; Organization
+docker compose -f cloud/deploy/docker-compose.yml exec termbase-cloud \
+  /termbase-cloud bootstrap --email owner@acme.internal --org "Acme Corp" --slug acme</code></pre>
+      </section>
+
+      <section id="crypto">
+        <h2>Suite <code>v1</code> (<code>tb1</code>) Zero-Knowledge E2EE</h2>
+        <p class="section-sub">100% standard RFC primitives over <code>aws-lc-rs</code>: X25519 + HKDF-SHA256 + AES-256-GCM + Ed25519. Every SSH private key and host password is encrypted in a destination-bound <code>secret_envelope</code> binding protocol, hostname, port, username, and jump-chain hash.</p>
+      </section>
+
+      <section id="importers">
+        <h2>One-Click Importers &amp; CLI</h2>
+        <pre class="code-block"><code>termbase import ssh-config ~/.ssh/config
+termbase import termius-json ./termius-export.json
+termbase safemode check "sudo rm -rf /var/lib/postgresql"
+termbase keygen recovery</code></pre>
+      </section>
+
+      <section id="benchmarks">
+        <h2>Reproducing Multi-OS Benchmarks</h2>
+        <pre class="code-block"><code>./benchmarks/run_benchmarks.sh</code></pre>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

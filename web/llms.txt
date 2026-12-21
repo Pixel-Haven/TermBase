@@ -1,0 +1,9 @@
+# TermBase by PixelHaven
+> Clean-room, Apache-2.0 open-source native SSH, SFTP, Mosh, Telnet, Serial, AWS SSM, kubectl exec, and Zero-Knowledge E2EE Vault client (macOS, iOS, Linux, Windows). Zero Electron.
+
+- Homepage: https://termbase.app
+- Documentation & Self-Hosting: https://docs.termbase.app
+- Full LLM Reference: https://termbase.app/llms-full.txt
+- Canonical OpenAPI v2: https://github.com/Pixel-Haven/TermBase/blob/main/core/openapi/v2.openapi.json
+- CLI & MCP Server: `termbase mcp serve` (local JSON-RPC 2.0, Safe Mode gated, zero secret exposure)
+- Cloud Backend: Go 1.26 + PostgreSQL 18 (`PROFILE=saas|selfhosted`, air-gappable with zero external egress)

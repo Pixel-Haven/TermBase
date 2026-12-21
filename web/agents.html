@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Shell Composer &amp; Local MCP Server — TermBase</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/"><span>Term<span class="brand-accent">Base</span></span></a>
+      <nav class="nav-links">
+        <a href="/">Overview</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/pricing.html">Pricing</a>
+        <a href="/portal.html">Account Portal</a>
+        <a class="active" href="/agents.html">AI &amp; MCP</a>
+        <a href="/donate.html">Donate</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container" style="display:grid; gap:24px;">
+      <div>
+        <div class="badge">Safe-Mode Gated Local MCP · Zero Private Key Exposure</div>
+        <h2 style="margin-top:10px;">AI Agents &amp; Local MCP Integration</h2>
+        <p class="section-sub">Connect Claude Code, Cursor, Codex, or Antigravity to your approved TermBase inventory over local JSON-RPC 2.0 stdio without ever exposing SSH private keys, passphrases, or unguarded production shells.</p>
+      </div>
+
+      <div class="card">
+        <h3>MCP Server Configuration</h3>
+        <pre class="code-block"><code>{
+  "mcpServers": {
+    "termbase": {
+      "command": "termbase",
+      "args": ["mcp", "serve"]
+    }
+  }
+}</code></pre>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Available MCP Tools</h3>
+          <p><code>list_hosts</code> returns non-secret host metadata, environment tiers, and Safe Mode policies. <code>check_safemode</code> classifies risk (<code>read_only</code>, <code>mutating</code>, <code>destructive</code>) and requires local interactive approval on state-changing commands.</p>
+        </div>
+        <div class="card">
+          <h3>LLM Machine-Readable Docs</h3>
+          <p>Consume concise index at <a href="/llms.txt"><code>/llms.txt</code></a> or complete specification at <a href="/llms-full.txt"><code>/llms-full.txt</code></a>.</p>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

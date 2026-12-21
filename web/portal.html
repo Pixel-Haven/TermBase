@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Account &amp; Org/Team Vault Portal — TermBase</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand-link" href="/"><span>Term<span class="brand-accent">Base</span></span></a>
+      <nav class="nav-links">
+        <a href="/">Overview</a>
+        <a href="/docs.html">Docs</a>
+        <a href="/pricing.html">Pricing</a>
+        <a class="active" href="/portal.html">Account Portal</a>
+        <a href="/agents.html">AI &amp; MCP</a>
+        <a href="/donate.html">Donate</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container">
+      <h2>Account, Devices &amp; Org/Team Vault Portal</h2>
+      <p class="section-sub">Connect to managed <code>https://api.termbase.app</code> or point the portal at any self-hosted <code>termbase-cloud</code> HTTPS origin.</p>
+
+      <div class="card" style="margin-bottom:18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+        <label class="mono" style="font-size:12px; color:var(--tb-muted);">Server Origin:</label>
+        <input id="portal-origin" type="url" value="https://api.termbase.app" style="flex:1; min-width:260px;" />
+        <button class="btn btn-primary" onclick="probePortalServer()">Check Server Health</button>
+        <span id="portal-health" class="mono" style="font-size:12px; color:var(--tb-muted);">Not checked</span>
+      </div>
+
+      <div class="grid-3">
+        <div class="card">
+          <h3>Devices &amp; Ed25519 Entitlements</h3>
+          <p>Inspect approved devices, verify Suite <code>tb1</code> SAS codes, revoke lost hardware remotely, and audit active <code>termbase-entitlement+jwt</code> grants.</p>
+        </div>
+        <div class="card">
+          <h3>Org &amp; Team Vault RBAC</h3>
+          <p>Manage <code>owner</code>, <code>admin</code>, <code>member</code>, and <code>readonly</code> roles. Removing a member requires step-up auth (<code>max_age=0</code>) and triggers automatic E2EE Vault Key rotation.</p>
+        </div>
+        <div class="card" id="billing">
+          <h3>Audit Logs &amp; Swipe Billing</h3>
+          <p>Filter compliance audit logs by actor/action with 1-click CSV export, and manage USD/MVR Swipe subscriptions (hidden automatically on self-hosted origins).</p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/site.js"></script>
+</body>
+</html>

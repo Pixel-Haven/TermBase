@@ -31,6 +31,7 @@ public final class TermBaseAppState {
     public var commandPaletteVisible: Bool = false
     public var accountModalVisible: Bool = false
     public var newHostSheetVisible: Bool = false
+    public var importSheetVisible: Bool = false
     public var editingHost: SavedHost?
     public var pendingSafeModeChallenge: SafeModeChallengeInfo?
     public var pendingSafeModeAction: (@MainActor () -> Void)?
@@ -258,6 +259,60 @@ public final class TermBaseAppState {
 
     public func hostKeyPem(for hostID: String) -> String? {
         KeychainHygiene.loadSecret(account: "host:\(hostID):key")
+    }
+
+    @discardableResult
+    public func commitImport(_ preview: ImportPreviewResult) -> (hostsAdded: Int, tunnelsAdded: Int) {
+        var hostsAdded = 0
+        var tunnelsAdded = 0
+        var idRemap: [String: String] = [:]
+
+        for incoming in preview.hosts {
+            if let existing = hosts.first(where: {
+                $0.id == incoming.id
+                    || ($0.protocolKind == incoming.protocolKind
+                        && $0.address.caseInsensitiveCompare(incoming.address) == .orderedSame
+                        && $0.port == incoming.port
+                        && $0.username == incoming.username)
+            }) {
+                idRemap[incoming.id] = existing.id
+                continue
+            }
+            var host = incoming
+            host.vaultId = activeVaultScope
+            hosts.append(host)
+            hostsAdded += 1
+        }
+
+        for incomingTunnel in preview.tunnels {
+            var rule = incomingTunnel
+            rule.vaultId = activeVaultScope
+            if let mappedHostId = idRemap[rule.hostId] {
+                rule.hostId = mappedHostId
+            }
+            let duplicate = tunnels.contains {
+                $0.id == rule.id
+                    || ($0.hostId == rule.hostId
+                        && $0.direction == rule.direction
+                        && $0.bindAddress == rule.bindAddress
+                        && $0.bindPort == rule.bindPort)
+            }
+            if !duplicate {
+                tunnels.append(rule)
+                tunnelsAdded += 1
+            }
+        }
+
+        if hostsAdded > 0 || tunnelsAdded > 0 {
+            if let first = preview.hosts.first {
+                selectedHostID = idRemap[first.id] ?? first.id
+            }
+            saveVault()
+            showToast("Imported \(hostsAdded) host(s) & \(tunnelsAdded) tunnel(s) from \(preview.detectedFormatName)")
+        } else {
+            showToast("All parsed connections already exist in your vault")
+        }
+        return (hostsAdded, tunnelsAdded)
     }
 
     public func addTunnel(_ rule: PortForwardRule) {

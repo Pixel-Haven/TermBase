@@ -109,3 +109,45 @@ import Testing
     #expect(roundTripped?.rdpConfig?.domain == "CORP")
     #expect(roundTripped?.rdpConfig?.width == 1920)
 }
+
+@MainActor
+@Test func rustMultiCompetitorImportRoundTrip() throws {
+    let formats = NativeImport.supportedFormats()
+    #expect(formats.count >= 12)
+    #expect(formats.contains(where: { $0.id == "termius-json" }))
+    #expect(formats.contains(where: { $0.id == "putty" }))
+    #expect(formats.contains(where: { $0.id == "mobaxterm" }))
+    #expect(formats.contains(where: { $0.id == "tabby" }))
+    #expect(formats.contains(where: { $0.id == "securecrt" }))
+    #expect(formats.contains(where: { $0.id == "royaltsx" }))
+    #expect(formats.contains(where: { $0.id == "mremoteng" }))
+
+    let termiusPayload = """
+    {
+      "groups": [{"id": "g1", "label": "Singapore Prod"}],
+      "hosts": [{"id": "h1", "label": "prod-sg-01", "address": "10.0.10.5", "port": 2222, "username": "ops", "group": "g1"}],
+      "port_forwardings": [{"label": "DB", "type": "local", "host_id": "h1", "local_port": 15432, "destination_address": "127.0.0.1", "destination_port": 5432}]
+    }
+    """
+    let preview = try NativeImport.parse(format: "auto", content: termiusPayload, filename: "termius.json").get()
+    #expect(preview.detectedFormatId == "termius-json")
+    #expect(preview.hosts.count == 1)
+    #expect(preview.hosts[0].groupName == "Singapore Prod")
+    #expect(preview.tunnels.count == 1)
+
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tb-import-\(UUID().uuidString).json").path
+    defer { try? FileManager.default.removeItem(atPath: tmp) }
+    let state = TermBaseAppState(vaultPath: tmp)
+    let firstCommit = state.commitImport(preview)
+    #expect(firstCommit.hostsAdded == 1)
+    #expect(firstCommit.tunnelsAdded == 1)
+    // Second commit should dedupe cleanly
+    let secondCommit = state.commitImport(preview)
+    #expect(secondCommit.hostsAdded == 0)
+    #expect(secondCommit.tunnelsAdded == 0)
+
+    let moba = "[Bookmarks_1]\nSubRep=Windows\nImgNum=41\nwin-dc=#91#4%10.5.5.9%3389%Administrator%0%-1%\n"
+    let mobaPreview = try NativeImport.parse(format: "auto", content: moba, filename: "sessions.mxtsessions").get()
+    #expect(mobaPreview.detectedFormatId == "mobaxterm")
+    #expect(mobaPreview.hosts.first?.protocolKind == .rdp)
+}

@@ -181,6 +181,10 @@ struct CommandPaletteSheet: View {
                         state.newHostSheetVisible = true
                         dismiss()
                     }
+                    paletteRow("Import Connections from Competitors…", detail: "⌘⇧I · Termius, PuTTY, MobaXterm…") {
+                        state.importSheetVisible = true
+                        dismiss()
+                    }
                     paletteRow("Open Inline AI Composer", detail: "⌘⇧K") {
                         state.aiComposerVisible = true
                         dismiss()
@@ -475,6 +479,337 @@ struct AccountModalSheet: View {
         .onAppear {
             originDraft = state.serverOrigin
             state.refreshAuthProviders()
+        }
+    }
+}
+
+struct ImportConnectionsSheet: View {
+    @Bindable var state: TermBaseAppState
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var formats: [ImportFormatOption] = []
+    @State private var localSources: [LocalImportSource] = []
+    @State private var selectedFormatId: String = "auto"
+    @State private var rawContent: String = ""
+    @State private var filenameHint: String?
+    @State private var preview: ImportPreviewResult?
+    @State private var errorMessage: String?
+
+    private var selectedFormat: ImportFormatOption? {
+        formats.first(where: { $0.id == selectedFormatId })
+    }
+
+    var body: some View {
+        let p = state.palette
+        VStack(alignment: .leading, spacing: 14) {
+            // Header
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Import Connections")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("Migrate hosts, groups, and tunnels from Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, or .rdp.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+                Button("Close") { dismiss() }
+            }
+
+            // Source Format Picker + Export Hint
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Text("Source Client")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    Picker("Source Client", selection: $selectedFormatId) {
+                        ForEach(formats) { fmt in
+                            Text(fmt.name).tag(fmt.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 280)
+                    .onChange(of: selectedFormatId) { _, _ in
+                        runPreview()
+                    }
+
+                    Spacer()
+
+                    Button("Choose File…") {
+                        pickImportFile()
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button("Paste Clipboard") {
+                        if let clip = NSPasteboard.general.string(forType: .string), !clip.isEmpty {
+                            filenameHint = nil
+                            rawContent = clip
+                            runPreview()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                if let hint = selectedFormat?.exportHint, !hint.isEmpty {
+                    Text(hint)
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+            }
+            .padding(10)
+            .background(p.toolbar.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+            // Auto-discovered local configs (one-click import)
+            if !localSources.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("DETECTED ON THIS MAC")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(localSources) { src in
+                                Button {
+                                    loadFromPath(URL(fileURLWithPath: src.path), formatOverride: src.formatId)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "doc.text")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                                        Text(src.label)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(p.text.swiftUIColor)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(p.canvas.swiftUIColor)
+                                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                }
+                                .buttonStyle(.plain)
+                                .help(src.path)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Paste / Loaded Payload Editor
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(filenameHint.map { "Loaded: \($0)" } ?? "Paste Export Text (JSON, CSV, ~/.ssh/config, .reg, .mxtsessions, YAML, XML, .rdp)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    Spacer()
+                    if !rawContent.isEmpty {
+                        Button("Clear") {
+                            rawContent = ""
+                            filenameHint = nil
+                            preview = nil
+                            errorMessage = nil
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    }
+                }
+                TextEditor(text: $rawContent)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(height: 112)
+                    .background(p.canvas.swiftUIColor)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .onChange(of: rawContent) { _, _ in
+                        runPreview()
+                    }
+            }
+
+            // Preview Results or Error
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: 12))
+                    .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.canvas.swiftUIColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            } else if let preview {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text(preview.detectedFormatName)
+                            .font(.system(size: 10.5, weight: .bold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(p.brandEmerald.swiftUIColor.opacity(0.18))
+                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                            .clipShape(Capsule())
+                        Text("\(preview.hosts.count) host(s) · \(preview.tunnels.count) tunnel(s)")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.text.swiftUIColor)
+                        Spacer()
+                        if !preview.warnings.isEmpty {
+                            Text("\(preview.warnings.count) warning(s)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(EnvironmentTier.staging.accentHex.swiftUIColor)
+                        }
+                    }
+
+                    if preview.hosts.isEmpty {
+                        Text("No importable hosts found in this payload. Try selecting a specific source format above.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(p.canvas.swiftUIColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 4) {
+                                ForEach(preview.hosts.prefix(100)) { host in
+                                    HStack(spacing: 8) {
+                                        Text(host.protocolKind.rawValue)
+                                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                            .frame(width: 44)
+                                            .padding(.vertical, 2)
+                                            .background(p.toolbar.swiftUIColor)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(host.label)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .foregroundStyle(p.text.swiftUIColor)
+                                            Text("\(host.username.isEmpty ? "default" : host.username)@\(host.address)\(host.port > 0 ? ":\(host.port)" : "")")
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(p.muted.swiftUIColor)
+                                        }
+                                        Spacer()
+                                        if !host.groupName.isEmpty {
+                                            Text(host.groupName)
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(p.muted.swiftUIColor)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(p.toolbar.swiftUIColor)
+                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        }
+                                        Text(host.environment.badgeTitle)
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(host.environment.bannerHex.swiftUIColor)
+                                            .foregroundStyle(.white)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(p.canvas.swiftUIColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 170)
+                    }
+                }
+            }
+
+            // Footer CTA
+            HStack {
+                Text("Credentials & private keys stay local (`0600`) and are never sent unencrypted.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button(importButtonTitle) {
+                    if let preview, !preview.hosts.isEmpty {
+                        state.commitImport(preview)
+                        dismiss()
+                    }
+                }
+                .disabled((preview?.hosts.isEmpty ?? true))
+                .buttonStyle(.borderedProminent)
+                .tint(p.brandEmerald.swiftUIColor)
+            }
+        }
+        .padding(18)
+        .frame(width: 680)
+        .background(p.panel.swiftUIColor)
+        .onAppear {
+            formats = NativeImport.supportedFormats()
+            localSources = NativeImport.discoverLocalSources()
+        }
+    }
+
+    private var importButtonTitle: String {
+        guard let count = preview?.hosts.count, count > 0 else {
+            return "Import Hosts"
+        }
+        return count == 1 ? "Import 1 Host" : "Import \(count) Hosts"
+    }
+
+    private func pickImportFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Select Export"
+        if panel.runModal() == .OK, let url = panel.url {
+            loadFromPath(url, formatOverride: nil)
+        }
+    }
+
+    private func loadFromPath(_ url: URL, formatOverride: String?) {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            errorMessage = "File not found: \(url.path)"
+            return
+        }
+        if isDir.boolValue {
+            // Support Unix session directories such as ~/.putty/sessions
+            var combined = ""
+            if let files = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) {
+                for file in files {
+                    if let text = try? String(contentsOf: file, encoding: .utf8) {
+                        combined += "[\(file.lastPathComponent)]\n\(text)\n"
+                    }
+                }
+            }
+            filenameHint = url.lastPathComponent
+            if let formatOverride { selectedFormatId = formatOverride }
+            rawContent = combined
+            runPreview()
+            return
+        }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            errorMessage = "Could not read UTF-8 text from \(url.lastPathComponent)"
+            return
+        }
+        filenameHint = url.lastPathComponent
+        if let formatOverride { selectedFormatId = formatOverride }
+        rawContent = text
+        runPreview()
+    }
+
+    private func runPreview() {
+        let trimmed = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            preview = nil
+            errorMessage = nil
+            return
+        }
+        switch NativeImport.parse(
+            format: selectedFormatId,
+            content: rawContent,
+            filename: filenameHint,
+            vaultId: state.activeVaultScope
+        ) {
+        case let .success(res):
+            preview = res
+            errorMessage = nil
+        case let .failure(err):
+            preview = nil
+            errorMessage = err.localizedDescription
         }
     }
 }

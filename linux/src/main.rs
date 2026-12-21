@@ -157,9 +157,11 @@ fn launch_gtk_app() -> ExitCode {
         let filter_entry = gtk4::SearchEntry::new();
         filter_entry.set_hexpand(true);
         filter_entry.set_placeholder_text(Some("Filter hosts, groups, tags…"));
+        let import_btn = gtk4::Button::with_label("Import…");
         let new_host_btn = gtk4::Button::with_label("+ New Host");
         let new_rdp_btn = gtk4::Button::with_label("+ RDP Host");
         hosts_toolbar.append(&filter_entry);
+        hosts_toolbar.append(&import_btn);
         hosts_toolbar.append(&new_host_btn);
         hosts_toolbar.append(&new_rdp_btn);
         hosts_box.append(&hosts_toolbar);
@@ -675,6 +677,39 @@ fn launch_gtk_app() -> ExitCode {
             .default_height(760)
             .content(&root)
             .build();
+
+        // Wire Import… button (auto-detects Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, .rdp)
+        {
+            let state_imp = Rc::clone(&state);
+            let render = render_hosts.clone();
+            let win_ref = window.clone();
+            let status_lbl = ota_status.clone();
+            import_btn.connect_clicked(move |_| {
+                let dialog = gtk4::FileDialog::builder()
+                    .title("Import Connections (Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, RDP)")
+                    .build();
+                let st_c = Rc::clone(&state_imp);
+                let render_c = render.clone();
+                let lbl_c = status_lbl.clone();
+                dialog.open(Some(&win_ref), gtk4::gio::Cancellable::NONE, move |res| {
+                    if let Ok(file) = res
+                        && let Some(path) = file.path()
+                    {
+                        let outcome = st_c.borrow_mut().import_from_path("auto", &path);
+                        match outcome {
+                            Ok((fmt_name, h_cnt, t_cnt)) => {
+                                lbl_c.set_text(&format!("Imported {h_cnt} host(s), {t_cnt} tunnel(s) [{fmt_name}]"));
+                                render_c("");
+                            }
+                            Err(e) => {
+                                lbl_c.set_text(&format!("Import failed: {e}"));
+                            }
+                        }
+                    }
+                });
+            });
+        }
+
         window.present();
     });
 
@@ -714,6 +749,18 @@ mod tests {
         );
         let reloaded = LinuxWorkbenchState::load(tmp.clone());
         assert_eq!(reloaded.doc.snippets.len(), 1);
+
+        let termius_json = r#"{"groups":[{"id":"g1","label":"Prod"}],"hosts":[{"id":"h1","label":"prod-sg","address":"10.1.0.5","port":22,"username":"ops","group":"g1"}]}"#;
+        let (fmt, added_h, _) = wb
+            .import_from_str("auto", termius_json, Some("termius.json"))
+            .unwrap();
+        assert_eq!(fmt, "Termius (JSON)");
+        assert_eq!(added_h, 1);
+        let (_, dup_h, _) = wb
+            .import_from_str("auto", termius_json, Some("termius.json"))
+            .unwrap();
+        assert_eq!(dup_h, 0);
+
         let _ = std::fs::remove_file(&tmp);
     }
 }

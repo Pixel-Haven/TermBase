@@ -19,6 +19,7 @@ use tb_account::{PkceRequest, exchange_code};
 use tb_ai::{AiProvider, AiRequestConfig, ShellComposeRequest, compose_shell_command};
 use tb_cloud_api::CloudApiClient;
 use tb_core::{AiPolicy, CORE_VERSION, EnvironmentTier, RdpConfig, SafeModeLevel};
+use tb_import::{ImportSourceFormat, discover_local_sources, parse_import, supported_importers};
 use tb_rdp::{RdpConnectParams, RdpFramebuffer, RdpInputEvent, RdpMouseButton, RdpSession};
 use tb_safemode::SafeModeGuard;
 use tb_serial::list_ports;
@@ -294,6 +295,60 @@ pub unsafe extern "C" fn tb_storage_save_json(
     match save_vault_atomic(&path, &doc) {
         Ok(()) => {
             rust_to_c_string(json!({ "ok": true, "path": path.to_string_lossy() }).to_string())
+        }
+        Err(e) => err_json(e),
+    }
+}
+
+/// Returns the catalog of all supported competitor importers (Termius, PuTTY, MobaXterm, OpenSSH, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, RDP).
+#[unsafe(no_mangle)]
+pub extern "C" fn tb_import_formats_json() -> *mut c_char {
+    serde_json::to_string(&json!({ "ok": true, "formats": supported_importers() }))
+        .map_or_else(err_json, rust_to_c_string)
+}
+
+/// Discovers well-known local config files (`~/.ssh/config`, Tabby, PuTTY, iTerm2) for one-click import.
+#[unsafe(no_mangle)]
+pub extern "C" fn tb_import_discover_local_json() -> *mut c_char {
+    serde_json::to_string(&json!({ "ok": true, "sources": discover_local_sources() }))
+        .map_or_else(err_json, rust_to_c_string)
+}
+
+/// Parses a competitor connection export payload into clean-room TermBase `Host` and `TunnelRule` JSON.
+///
+/// # Safety
+/// `content_utf8` must be a valid NUL-terminated UTF-8 C string. `format_utf8`, `filename_utf8`, and `vault_id_utf8` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_import_parse_json(
+    format_utf8: *const c_char,
+    content_utf8: *const c_char,
+    filename_utf8: *const c_char,
+    vault_id_utf8: *const c_char,
+) -> *mut c_char {
+    let Some(content) = c_str_to_rust(content_utf8) else {
+        return err_json("content is required");
+    };
+    let fmt_slug = c_str_to_rust(format_utf8).unwrap_or_else(|| "auto".to_owned());
+    let Some(fmt) = ImportSourceFormat::from_slug(&fmt_slug) else {
+        return err_json(format!("unsupported import format `{fmt_slug}`"));
+    };
+    let filename = c_str_to_rust(filename_utf8).filter(|s| !s.trim().is_empty());
+    let vault_id = c_str_to_rust(vault_id_utf8)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "personal".to_owned());
+
+    match parse_import(fmt, &content, filename.as_deref(), &vault_id) {
+        Ok(summary) => {
+            let detected = summary.detected_format.unwrap_or(fmt);
+            serde_json::to_string(&json!({
+                "ok": true,
+                "detected_format": detected.id(),
+                "detected_format_name": detected.display_name(),
+                "hosts": summary.hosts,
+                "tunnels": summary.tunnels,
+                "warnings": summary.warnings
+            }))
+            .map_or_else(err_json, rust_to_c_string)
         }
         Err(e) => err_json(e),
     }
@@ -1799,6 +1854,34 @@ mod tests {
             let verdict_json = CStr::from_ptr(raw_ptr).to_str().unwrap().to_owned();
             tb_string_free(raw_ptr);
             assert!(verdict_json.contains("Recursive Force Delete"));
+        }
+    }
+
+    #[test]
+    fn ffi_import_competitors_roundtrip() {
+        unsafe {
+            let fmts_ptr = tb_import_formats_json();
+            assert!(!fmts_ptr.is_null());
+            let fmts_json = CStr::from_ptr(fmts_ptr).to_str().unwrap().to_owned();
+            tb_string_free(fmts_ptr);
+            assert!(fmts_json.contains("\"termius-json\""));
+            assert!(fmts_json.contains("\"putty\""));
+            assert!(fmts_json.contains("\"mobaxterm\""));
+
+            let fmt = CString::new("auto").unwrap();
+            let body = CString::new(
+                r#"{"hosts":[{"label":"prod-sg","address":"10.0.1.5","port":22,"username":"ops"}]}"#,
+            )
+            .unwrap();
+            let fname = CString::new("termius-export.json").unwrap();
+            let vid = CString::new("personal").unwrap();
+            let parsed_ptr =
+                tb_import_parse_json(fmt.as_ptr(), body.as_ptr(), fname.as_ptr(), vid.as_ptr());
+            assert!(!parsed_ptr.is_null());
+            let parsed_json = CStr::from_ptr(parsed_ptr).to_str().unwrap().to_owned();
+            tb_string_free(parsed_ptr);
+            assert!(parsed_json.contains("\"detected_format\":\"termius-json\""));
+            assert!(parsed_json.contains("prod-sg"));
         }
     }
 }

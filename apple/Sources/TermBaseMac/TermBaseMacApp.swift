@@ -67,6 +67,10 @@ struct TermBaseMacApp: App {
                     appState.newHostSheetVisible = true
                 }
                 .keyboardShortcut("n", modifiers: .command)
+                Button("Import Connections…") {
+                    appState.importSheetVisible = true
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("Split Active Terminal") { appState.toggleSplitOnActiveTab() }
                     .keyboardShortcut("d", modifiers: .command)
                 Button("Vaults Launcher") { appState.activeTabID = "vaults" }
@@ -213,6 +217,9 @@ struct MacWorkspaceRootView: View {
         .foregroundStyle(p.text.swiftUIColor)
         .sheet(isPresented: $state.newHostSheetVisible) {
             HostEditorSheet(state: state, existing: state.editingHost)
+        }
+        .sheet(isPresented: $state.importSheetVisible) {
+            ImportConnectionsSheet(state: state)
         }
         .sheet(isPresented: $state.commandPaletteVisible) {
             CommandPaletteSheet(state: state)
@@ -510,6 +517,11 @@ struct MacWorkspaceRootView: View {
                     .padding(8)
                     .background(p.canvas.swiftUIColor)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
+                Button("Import…") {
+                    state.importSheetVisible = true
+                }
+                .buttonStyle(.bordered)
+                .help("Import hosts & tunnels from Termius, PuTTY, MobaXterm, OpenSSH, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, or .rdp (⌘⇧I)")
                 Button("+ New Host") {
                     state.editingHost = nil
                     state.newHostSheetVisible = true

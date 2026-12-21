@@ -3932,6 +3932,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tb-import"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tb-core",
+]
+
+[[package]]
 name = "tb-keys"
 version = "0.1.0"
 dependencies = [
@@ -4048,6 +4057,7 @@ dependencies = [
  "tb-ai",
  "tb-cloud-api",
  "tb-core",
+ "tb-import",
  "tb-pty",
  "tb-rdp",
  "tb-safemode",

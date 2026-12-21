@@ -82,6 +82,15 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_storage_save_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint StorageSaveJson(string? pathUtf8, string jsonUtf8);
 
+    [LibraryImport(LibName, EntryPoint = "tb_import_formats_json")]
+    public static partial nint ImportFormatsJson();
+
+    [LibraryImport(LibName, EntryPoint = "tb_import_discover_local_json")]
+    public static partial nint ImportDiscoverLocalJson();
+
+    [LibraryImport(LibName, EntryPoint = "tb_import_parse_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint ImportParseJson(string formatUtf8, string contentUtf8, string? filenameUtf8, string? vaultIdUtf8);
+
     [LibraryImport(LibName, EntryPoint = "tb_serial_list_ports_json")]
     public static partial nint SerialListPortsJson();
 

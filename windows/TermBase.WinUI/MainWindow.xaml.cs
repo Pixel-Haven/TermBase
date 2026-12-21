@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -289,6 +290,191 @@ public sealed partial class MainWindow : Window
     {
         _currentSection = "Hosts";
         MainContentPanel.Children.Insert(0, MakeMutedText("New host dialog opens host creation backed by atomic tb_storage_save_json (0600 / user profile ACL)."));
+    }
+
+    private async void OnImportHostsClick(object sender, RoutedEventArgs e)
+    {
+        var formatCombo = new ComboBox
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            SelectedIndex = 0
+        };
+        var formatIds = new List<string>();
+        var rawFormats = NativeBridge.ConsumeString(NativeBridge.ImportFormatsJson());
+        if (!string.IsNullOrWhiteSpace(rawFormats))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(rawFormats);
+                if (doc.RootElement.TryGetProperty("formats", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in arr.EnumerateArray())
+                    {
+                        var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                        var name = item.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                        if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name))
+                        {
+                            formatIds.Add(id);
+                            formatCombo.Items.Add(name);
+                        }
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Fall back to default Auto-Detect option below
+            }
+        }
+        if (formatIds.Count == 0)
+        {
+            formatIds.Add("auto");
+            formatCombo.Items.Add("Auto-Detect");
+        }
+        formatCombo.SelectedIndex = 0;
+
+        var pathBox = new TextBox
+        {
+            Header = "Export File Path (optional)",
+            PlaceholderText = @"C:\path\to\termius.json, putty.reg, sessions.mxtsessions, confCons.xml, config.yaml, or .rdp"
+        };
+        var pasteBox = new TextBox
+        {
+            Header = "Or Paste Export Contents",
+            PlaceholderText = "Paste Termius JSON/CSV, PuTTY .reg, MobaXterm .mxtsessions, OpenSSH config, Tabby YAML, SecureCRT XML, Royal TSX, mRemoteNG, Electerm, iTerm2, or .rdp…",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Height = 140
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Import hosts, groups, and tunnels from Termius, PuTTY, MobaXterm, OpenSSH, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, or Microsoft .rdp.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Solid("#8E8E8E"),
+            FontSize = 12
+        });
+        panel.Children.Add(formatCombo);
+        panel.Children.Add(pathBox);
+        panel.Children.Add(pasteBox);
+
+        var dialog = new ContentDialog
+        {
+            Title = "Import Connections",
+            Content = panel,
+            PrimaryButtonText = "Import",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var fmtId = formatCombo.SelectedIndex >= 0 && formatCombo.SelectedIndex < formatIds.Count
+            ? formatIds[formatCombo.SelectedIndex]
+            : "auto";
+        string payload;
+        string? filename = null;
+        var filePath = pathBox.Text?.Trim();
+        if (!string.IsNullOrEmpty(filePath) && File.Exists(filePath))
+        {
+            payload = await File.ReadAllTextAsync(filePath);
+            filename = Path.GetFileName(filePath);
+        }
+        else
+        {
+            payload = pasteBox.Text ?? string.Empty;
+        }
+        if (string.IsNullOrWhiteSpace(payload))
+        {
+            TerminalStatusText.Text = "Import skipped: provide a file path or paste export text.";
+            return;
+        }
+
+        var parsedRaw = NativeBridge.ConsumeString(NativeBridge.ImportParseJson(fmtId, payload, filename, "personal"));
+        if (string.IsNullOrWhiteSpace(parsedRaw))
+        {
+            TerminalStatusText.Text = "Import failed: empty parser response.";
+            return;
+        }
+
+        try
+        {
+            var parsedNode = JsonNode.Parse(parsedRaw)?.AsObject();
+            if (parsedNode is null || parsedNode["ok"]?.GetValue<bool>() != true)
+            {
+                var err = parsedNode?["error"]?.GetValue<string>() ?? "invalid export payload";
+                TerminalStatusText.Text = $"Import failed: {err}";
+                return;
+            }
+            var detectedName = parsedNode["detected_format_name"]?.GetValue<string>() ?? fmtId;
+            var newHosts = parsedNode["hosts"] as JsonArray ?? new JsonArray();
+            var newTunnels = parsedNode["tunnels"] as JsonArray ?? new JsonArray();
+
+            var existingRaw = NativeBridge.ConsumeString(NativeBridge.StorageLoadJson(null));
+            var vaultObj = (!string.IsNullOrWhiteSpace(existingRaw) ? JsonNode.Parse(existingRaw)?.AsObject() : null)
+                ?? new JsonObject
+                {
+                    ["schema_version"] = 1,
+                    ["core_version"] = AppVersion,
+                    ["vaults"] = new JsonArray(),
+                    ["groups"] = new JsonArray(),
+                    ["hosts"] = new JsonArray(),
+                    ["keychain_items"] = new JsonArray(),
+                    ["tunnels"] = new JsonArray(),
+                    ["snippets"] = new JsonArray(),
+                    ["workspaces"] = new JsonArray()
+                };
+
+            var hostsArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
+            vaultObj["hosts"] = hostsArr;
+            var tunnelsArr = vaultObj["tunnels"] as JsonArray ?? new JsonArray();
+            vaultObj["tunnels"] = tunnelsArr;
+
+            var existingIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var h in hostsArr)
+            {
+                var id = h?["id"]?.GetValue<string>();
+                if (!string.IsNullOrEmpty(id)) existingIds.Add(id);
+            }
+            var hostsAdded = 0;
+            foreach (var h in newHosts)
+            {
+                var id = h?["id"]?.GetValue<string>() ?? "";
+                if (!string.IsNullOrEmpty(id) && existingIds.Add(id))
+                {
+                    hostsArr.Add(h!.DeepClone());
+                    hostsAdded++;
+                }
+            }
+
+            var existingTunIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var t in tunnelsArr)
+            {
+                var id = t?["id"]?.GetValue<string>();
+                if (!string.IsNullOrEmpty(id)) existingTunIds.Add(id);
+            }
+            var tunnelsAdded = 0;
+            foreach (var t in newTunnels)
+            {
+                var id = t?["id"]?.GetValue<string>() ?? "";
+                if (!string.IsNullOrEmpty(id) && existingTunIds.Add(id))
+                {
+                    tunnelsArr.Add(t!.DeepClone());
+                    tunnelsAdded++;
+                }
+            }
+
+            _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            LoadVaultHosts();
+            _currentSection = "Hosts";
+            RenderSection();
+            TerminalStatusText.Text = $"Imported {hostsAdded} host(s) & {tunnelsAdded} tunnel(s) from {detectedName}.";
+        }
+        catch (Exception ex)
+        {
+            TerminalStatusText.Text = $"Import error: {ex.Message}";
+        }
     }
 
     private void OnRunCommandClick(object sender, RoutedEventArgs e)

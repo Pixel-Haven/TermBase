@@ -712,3 +712,65 @@ public struct AiComposeResult: Equatable, Sendable {
         self.blockedBySafeMode = blockedBySafeMode
     }
 }
+
+public struct ImportFormatOption: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let name: String
+    public let category: String
+    public let extensions: [String]
+    public let description: String
+    public let exportHint: String
+
+    public init(
+        id: String,
+        name: String,
+        category: String,
+        extensions: [String],
+        description: String,
+        exportHint: String
+    ) {
+        self.id = id
+        self.name = name
+        self.category = category
+        self.extensions = extensions
+        self.description = description
+        self.exportHint = exportHint
+    }
+}
+
+public struct LocalImportSource: Identifiable, Hashable, Sendable {
+    public var id: String { path }
+    public let formatId: String
+    public let formatName: String
+    public let path: String
+    public let label: String
+
+    public init(formatId: String, formatName: String, path: String, label: String) {
+        self.formatId = formatId
+        self.formatName = formatName
+        self.path = path
+        self.label = label
+    }
+}
+
+public struct ImportPreviewResult: Equatable, Sendable {
+    public let detectedFormatId: String
+    public let detectedFormatName: String
+    public let hosts: [SavedHost]
+    public let tunnels: [PortForwardRule]
+    public let warnings: [String]
+
+    public init(
+        detectedFormatId: String,
+        detectedFormatName: String,
+        hosts: [SavedHost],
+        tunnels: [PortForwardRule],
+        warnings: [String]
+    ) {
+        self.detectedFormatId = detectedFormatId
+        self.detectedFormatName = detectedFormatName
+        self.hosts = hosts
+        self.tunnels = tunnels
+        self.warnings = warnings
+    }
+}

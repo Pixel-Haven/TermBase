@@ -1,6 +1,6 @@
 [package]
 name = "tb-import"
-description = "Clean-room ~/.ssh/config, Termius JSON/CSV, and PuTTY session/.ppk importers for TermBase."
+description = "Clean-room importers for Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, and RDP."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ homepage.workspace = true
 
 publish = false
 [dependencies]
+serde.workspace = true
 serde_json.workspace = true
 tb-core.workspace = true
 

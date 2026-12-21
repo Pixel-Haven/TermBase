@@ -400,6 +400,83 @@ public enum NativeStorage {
     }
 }
 
+/// Clean-room multi-competitor connection importer backed by Rust `tb-import`.
+public enum NativeImport {
+    public static func supportedFormats() -> [ImportFormatOption] {
+        guard let dict = parseJSONDict(consumeCString(tb_import_formats_json())),
+              let arr = dict["formats"] as? [[String: Any]]
+        else { return [] }
+        return arr.compactMap { row in
+            guard let id = row["id"] as? String,
+                  let name = row["name"] as? String
+            else { return nil }
+            return ImportFormatOption(
+                id: id,
+                name: name,
+                category: (row["category"] as? String) ?? "Other",
+                extensions: (row["extensions"] as? [String]) ?? [],
+                description: (row["description"] as? String) ?? "",
+                exportHint: (row["export_hint"] as? String) ?? ""
+            )
+        }
+    }
+
+    public static func discoverLocalSources() -> [LocalImportSource] {
+        guard let dict = parseJSONDict(consumeCString(tb_import_discover_local_json())),
+              let arr = dict["sources"] as? [[String: Any]]
+        else { return [] }
+        return arr.compactMap { row in
+            guard let formatId = row["format_id"] as? String,
+                  let path = row["path"] as? String
+            else { return nil }
+            return LocalImportSource(
+                formatId: formatId,
+                formatName: (row["format_name"] as? String) ?? formatId,
+                path: path,
+                label: (row["label"] as? String) ?? path
+            )
+        }
+    }
+
+    public static func parse(
+        format: String = "auto",
+        content: String,
+        filename: String? = nil,
+        vaultId: String = "personal"
+    ) -> Result<ImportPreviewResult, Error> {
+        let raw = format.withCString { cFmt in
+            content.withCString { cBody in
+                withOptionalCString(filename) { cFile in
+                    vaultId.withCString { cVault in
+                        consumeCString(tb_import_parse_json(cFmt, cBody, cFile, cVault))
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw) else {
+            return .failure(NSError(domain: "TermBase.Import", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid import parser response"]))
+        }
+        if (dict["ok"] as? Bool) != true {
+            let err = (dict["error"] as? String) ?? "Import failed"
+            return .failure(NSError(domain: "TermBase.Import", code: 2, userInfo: [NSLocalizedDescriptionKey: err]))
+        }
+        let hosts = ((dict["hosts"] as? [[String: Any]]) ?? []).compactMap(SavedHost.fromRustDict)
+        let tunnels = ((dict["tunnels"] as? [[String: Any]]) ?? []).compactMap { PortForwardRule.fromRustDict($0, hosts: hosts) }
+        let warnings = (dict["warnings"] as? [String]) ?? []
+        let detectedId = (dict["detected_format"] as? String) ?? format
+        let detectedName = (dict["detected_format_name"] as? String) ?? detectedId
+        return .success(
+            ImportPreviewResult(
+                detectedFormatId: detectedId,
+                detectedFormatName: detectedName,
+                hosts: hosts,
+                tunnels: tunnels,
+                warnings: warnings
+            )
+        )
+    }
+}
+
 /// Cross-platform OS serial port enumeration via Rust `tb-serial`.
 public enum NativeSerial {
     public static func listPorts() -> [SerialPortItem] {

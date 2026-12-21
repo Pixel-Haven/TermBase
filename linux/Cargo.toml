@@ -18,6 +18,7 @@ tb-account = { path = "../core/crates/tb-account" }
 tb-ai = { path = "../core/crates/tb-ai" }
 tb-cloud-api = { path = "../core/crates/tb-cloud-api" }
 tb-core = { path = "../core/crates/tb-core" }
+tb-import = { path = "../core/crates/tb-import" }
 tb-pty = { path = "../core/crates/tb-pty" }
 tb-rdp = { path = "../core/crates/tb-rdp" }
 tb-safemode = { path = "../core/crates/tb-safemode" }

@@ -56,6 +56,9 @@ char *tb_safemode_evaluate_json(const char *command_utf8, uint8_t env_tier, uint
 char *tb_storage_default_path(void);
 char *tb_storage_load_json(const char *path_utf8);
 char *tb_storage_save_json(const char *path_utf8, const char *json_utf8);
+char *tb_import_formats_json(void);
+char *tb_import_discover_local_json(void);
+char *tb_import_parse_json(const char *format_utf8, const char *content_utf8, const char *filename_utf8, const char *vault_id_utf8);
 char *tb_serial_list_ports_json(void);
 char *tb_ssh_exec_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *command_utf8);
 char *tb_sftp_list_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *remote_path_utf8);

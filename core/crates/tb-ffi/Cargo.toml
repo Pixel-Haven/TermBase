@@ -19,6 +19,7 @@ tb-account.workspace = true
 tb-ai.workspace = true
 tb-cloud-api.workspace = true
 tb-core.workspace = true
+tb-import.workspace = true
 tb-pty.workspace = true
 tb-rdp.workspace = true
 tb-safemode.workspace = true

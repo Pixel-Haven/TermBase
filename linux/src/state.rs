@@ -10,6 +10,7 @@ use tb_core::{
     Snippet, ThemeVariant, TunnelDirection, TunnelRule, Vault, VaultRole, VaultScope,
     VaultSyncPolicy,
 };
+use tb_import::{ImportSourceFormat, parse_import};
 use tb_safemode::{SafeModeGuard, SafeModeVerdict};
 use tb_sftp::{RemoteEntry, SftpClient};
 use tb_ssh::{KnownHostsStore, SshAuth, SshClient, SshConnectParams};
@@ -186,6 +187,88 @@ impl LinuxWorkbenchState {
     pub fn add_host(&mut self, host: Host) -> tb_core::Result<()> {
         self.doc.hosts.push(host);
         self.save()
+    }
+
+    /// Parses and merges hosts & tunnels from any supported competitor export string
+    /// (Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG,
+    /// Electerm, iTerm2, or `.rdp`) and persists atomically.
+    pub fn import_from_str(
+        &mut self,
+        format_slug: &str,
+        content: &str,
+        filename_hint: Option<&str>,
+    ) -> tb_core::Result<(String, usize, usize)> {
+        let fmt = ImportSourceFormat::from_slug(format_slug).ok_or_else(|| {
+            tb_core::TermBaseError::invalid_input(format!("unsupported format: {format_slug}"))
+        })?;
+        let summary = parse_import(fmt, content, filename_hint, "personal")?;
+        let detected = summary
+            .detected_format
+            .unwrap_or(fmt)
+            .display_name()
+            .to_owned();
+        let mut hosts_added = 0;
+        let mut tunnels_added = 0;
+        for h in summary.hosts {
+            let dup = self.doc.hosts.iter().any(|existing| {
+                existing.id == h.id
+                    || (existing.protocol == h.protocol
+                        && existing.address.eq_ignore_ascii_case(&h.address)
+                        && existing.port == h.port
+                        && existing.username == h.username)
+            });
+            if !dup {
+                self.doc.hosts.push(h);
+                hosts_added += 1;
+            }
+        }
+        for t in summary.tunnels {
+            if !self.doc.tunnels.iter().any(|existing| existing.id == t.id) {
+                self.doc.tunnels.push(t);
+                tunnels_added += 1;
+            }
+        }
+        if hosts_added > 0 || tunnels_added > 0 {
+            self.save()?;
+        }
+        Ok((detected, hosts_added, tunnels_added))
+    }
+
+    /// Imports from a local file or session directory (e.g. `~/.putty/sessions`) and persists atomically.
+    pub fn import_from_path(
+        &mut self,
+        format_slug: &str,
+        path: &std::path::Path,
+    ) -> tb_core::Result<(String, usize, usize)> {
+        let content = if path.is_dir() {
+            let mut combined = String::new();
+            let entries = std::fs::read_dir(path).map_err(|e| {
+                tb_core::TermBaseError::new(tb_core::ErrorCode::StorageError, e.to_string())
+            })?;
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && let Ok(body) = std::fs::read_to_string(&p)
+                {
+                    let name = p.file_name().map_or_else(
+                        || "session".to_owned(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    combined.push('[');
+                    combined.push_str(&name);
+                    combined.push_str("]\n");
+                    combined.push_str(&body);
+                    combined.push('\n');
+                }
+            }
+            combined
+        } else {
+            std::fs::read_to_string(path).map_err(|e| {
+                tb_core::TermBaseError::new(tb_core::ErrorCode::StorageError, e.to_string())
+            })?
+        };
+        let fname = path.file_name().and_then(|n| n.to_str());
+        self.import_from_str(format_slug, &content, fname)
     }
 
     /// Adds a port forwarding rule and persists atomically.

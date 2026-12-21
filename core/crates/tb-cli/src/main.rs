@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use tb_cloud_api::CloudApiClient;
 use tb_core::{CORE_VERSION, EnvironmentTier, SafeModeLevel};
-use tb_import::{parse_rdp_file, parse_ssh_config, parse_termius_json};
+use tb_import::{ImportSourceFormat, discover_local_sources, parse_import, supported_importers};
 use tb_keys::{encode_recovery_key, generate_random_key_32};
 use tb_mcp::handle_jsonrpc_request;
 use tb_rdp::{DEFAULT_RDP_PORT, probe_tcp as rdp_probe_tcp};
@@ -61,7 +61,10 @@ fn main() -> ExitCode {
             println!("Usage:");
             println!("  termbase version");
             println!("  termbase hosts list");
-            println!("  termbase import <ssh-config|termius-json|rdp> <path> [--save]");
+            println!("  termbase import list");
+            println!(
+                "  termbase import <auto|termius|termius-csv|ssh-config|putty|mobaxterm|tabby|securecrt|royaltsx|mremoteng|electerm|iterm2|rdp> <path> [--save]"
+            );
             println!("  termbase ssh <user@host> [--port N] [--cmd CMD]");
             println!("  termbase rdp probe <host> [--port 3389]");
             println!("  termbase sftp ls <user@host> <remote_path> [--port N]");
@@ -152,63 +155,117 @@ fn run_safemode(args: &[String]) -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run_import(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) == Some("list") {
+        println!("Supported TermBase competitor import formats:");
+        for d in supported_importers() {
+            println!("  {:<14} {:<32} {}", d.id, d.name, d.export_hint);
+        }
+        let local = discover_local_sources();
+        if !local.is_empty() {
+            println!("\nDiscovered local configs:");
+            for s in local {
+                println!("  {:<14} {}", s.format_id, s.path);
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
     let (Some(kind), Some(path)) = (args.first().map(String::as_str), args.get(1)) else {
-        eprintln!("usage: termbase import <ssh-config|termius-json> <path> [--save]");
+        eprintln!(
+            "usage: termbase import list | termbase import <auto|termius|termius-csv|ssh-config|putty|mobaxterm|tabby|securecrt|royaltsx|mremoteng|electerm|iterm2|rdp> <path> [--save]"
+        );
+        return ExitCode::FAILURE;
+    };
+    let Some(fmt) = ImportSourceFormat::from_slug(kind) else {
+        eprintln!(
+            "unsupported import format: {kind} (run `termbase import list` to see all supported formats)"
+        );
         return ExitCode::FAILURE;
     };
     let should_save = args.iter().any(|a| a == "--save");
-    let Ok(raw) = fs::read_to_string(path) else {
-        eprintln!("failed to read {path}");
-        return ExitCode::FAILURE;
-    };
-    let (hosts, tunnels) = match kind {
-        "ssh-config" => {
-            let res = parse_ssh_config(&raw, "personal");
-            (res.hosts, res.tunnels)
+    let target_path = PathBuf::from(path);
+    let raw = if target_path.is_dir() {
+        // Combine Unix session directory (e.g. ~/.putty/sessions/*) cleanly into INI sections
+        let mut combined = String::new();
+        let Ok(entries) = fs::read_dir(&target_path) else {
+            eprintln!("failed to read directory {path}");
+            return ExitCode::FAILURE;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && let Ok(body) = fs::read_to_string(&p)
+            {
+                let name = p.file_name().map_or_else(
+                    || "session".to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                combined.push('[');
+                combined.push_str(&name);
+                combined.push_str("]\n");
+                combined.push_str(&body);
+                combined.push('\n');
+            }
         }
-        "termius-json" => match parse_termius_json(&raw, "personal") {
-            Ok(res) => (res.hosts, res.tunnels),
-            Err(e) => {
-                eprintln!("import failed: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
-        "rdp" => match parse_rdp_file(&raw, "", "personal") {
-            Ok(res) => (res.hosts, res.tunnels),
-            Err(e) => {
-                eprintln!("import failed: {e}");
-                return ExitCode::FAILURE;
-            }
-        },
-        _ => {
-            eprintln!("unsupported import format: {kind}");
+        combined
+    } else {
+        let Ok(file_str) = fs::read_to_string(&target_path) else {
+            eprintln!("failed to read {path}");
+            return ExitCode::FAILURE;
+        };
+        file_str
+    };
+
+    let summary = match parse_import(fmt, &raw, Some(path), "personal") {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("import failed: {e}");
             return ExitCode::FAILURE;
         }
     };
+    let detected_name = summary.detected_format.unwrap_or(fmt).display_name();
     println!(
-        "Parsed {} host(s) and {} tunnel(s) from {path}",
-        hosts.len(),
-        tunnels.len()
+        "[{detected_name}] Parsed {} host(s) and {} tunnel(s) from {path}",
+        summary.hosts.len(),
+        summary.tunnels.len()
     );
+    for w in &summary.warnings {
+        eprintln!("  warning: {w}");
+    }
     if should_save {
         let vault_path = default_vault_path();
         let mut doc = load_vault(&vault_path).unwrap_or_default();
-        for h in hosts {
-            if !doc.hosts.iter().any(|existing| existing.id == h.id) {
+        let mut added_hosts: usize = 0;
+        let mut added_tunnels: usize = 0;
+        for h in summary.hosts {
+            let duplicate = doc.hosts.iter().any(|existing| {
+                existing.id == h.id
+                    || (existing.protocol == h.protocol
+                        && existing.address.eq_ignore_ascii_case(&h.address)
+                        && existing.port == h.port
+                        && existing.username == h.username)
+            });
+            if !duplicate {
                 doc.hosts.push(h);
+                added_hosts += 1;
             }
         }
-        for t in tunnels {
+        for t in summary.tunnels {
             if !doc.tunnels.iter().any(|existing| existing.id == t.id) {
                 doc.tunnels.push(t);
+                added_tunnels += 1;
             }
         }
         if let Err(e) = save_vault_atomic(&vault_path, &doc) {
             eprintln!("failed to save vault: {e}");
             return ExitCode::FAILURE;
         }
-        println!("Saved to {} (0600 atomic write).", vault_path.display());
+        println!(
+            "Saved {added_hosts} new host(s) and {added_tunnels} new tunnel(s) to {} (0600 atomic write).",
+            vault_path.display()
+        );
     }
     ExitCode::SUCCESS
 }

@@ -36,19 +36,20 @@ type ReadinessCheck func(ctx context.Context) error
 
 // Dependencies holds live stores and crypto signers backing the /v2 API.
 type Dependencies struct {
-	Config     config.Config
-	Pool       *pgxpool.Pool
-	Ready      ReadinessCheck
-	Signer     *entitlements.Signer
-	Accounts   *identity.Store
-	OAuth      *oauth.Service
-	GoogleAuth *googleauth.Client
-	Devices    *devices.Store
-	Orgs       *orgs.Store
-	Sync       *tbsync.Engine
-	Audit      *audit.Store
-	Updates    *updates.Service
-	AI         *ai.Relay
+	Config      config.Config
+	Pool        *pgxpool.Pool
+	Ready       ReadinessCheck
+	Signer      *entitlements.Signer
+	Accounts    *identity.Store
+	OAuth       *oauth.Service
+	GoogleAuth  *googleauth.Client
+	Devices     *devices.Store
+	Orgs        *orgs.Store
+	Sync        *tbsync.Engine
+	Audit       *audit.Store
+	Updates     *updates.Service
+	AI          *ai.Relay
+	Adjustments *billing.AdjustmentStore
 }
 
 // NewDependencies constructs all M1 service modules backed by PostgreSQL 18 pool.
@@ -61,21 +62,22 @@ func NewDependencies(cfg config.Config, pool *pgxpool.Pool) (*Dependencies, erro
 	if pool != nil {
 		ready = pool.Ping
 	}
-	accounts := identity.NewStore(pool)
+	accounts := identity.NewStoreWithConfig(pool, cfg)
 	return &Dependencies{
-		Config:     cfg,
-		Pool:       pool,
-		Ready:      ready,
-		Signer:     signer,
-		Accounts:   accounts,
-		OAuth:      oauth.NewService(pool, signer, accounts, cfg.RedirectAllowlist()...),
-		GoogleAuth: googleauth.New(cfg),
-		Devices:    devices.NewStore(pool),
-		Orgs:       orgs.NewStore(pool),
-		Sync:       tbsync.NewEngine(pool),
-		Audit:      audit.NewStore(pool),
-		Updates:    updates.NewService(cfg, signer),
-		AI:         ai.NewRelay(cfg, nil),
+		Config:      cfg,
+		Pool:        pool,
+		Ready:       ready,
+		Signer:      signer,
+		Accounts:    accounts,
+		OAuth:       oauth.NewService(pool, signer, accounts, cfg.RedirectAllowlist()...),
+		GoogleAuth:  googleauth.New(cfg),
+		Devices:     devices.NewStore(pool),
+		Orgs:        orgs.NewStore(pool),
+		Sync:        tbsync.NewEngine(pool),
+		Audit:       audit.NewStore(pool),
+		Updates:     updates.NewService(cfg, signer),
+		AI:          ai.NewRelay(cfg, nil),
+		Adjustments: billing.NewAdjustmentStore(pool),
 	}, nil
 }
 
@@ -286,6 +288,7 @@ func NewServerHandler(d *Dependencies) http.Handler {
 			"email":          acc.Email,
 			"display_name":   acc.DisplayName,
 			"email_verified": acc.EmailVerified,
+			"is_superadmin":  d.Accounts.IsSuperadmin(r.Context(), acc),
 			"capabilities": map[string]any{
 				"profile":               cfg.Profile,
 				"billing_enabled":       cfg.BillingEnabled(),
@@ -410,6 +413,14 @@ func NewServerHandler(d *Dependencies) http.Handler {
 		features := []string{"personal_sync", "org_vaults", "team_vaults", "audit_logs"}
 		if cfg.Profile == config.ProfileSelfhosted {
 			plan = "selfhosted"
+		} else if d.Adjustments != nil {
+			if adj, adjErr := d.Adjustments.ResolveEffectiveAdjustment(r.Context(), claims.Sub); adjErr == nil && adj != nil {
+				if strings.HasPrefix(strings.ToLower(adj.PlanCode), "team") {
+					plan = "team"
+				} else if strings.HasPrefix(strings.ToLower(adj.PlanCode), "pro") {
+					plan = "pro"
+				}
+			}
 		}
 		res, err := d.Signer.IssueEntitlement(claims.Sub, dev.ID, req.MachineIDHash, plan, features, req.OfflineGraceRequested, time.Now())
 		if err != nil {
@@ -1125,6 +1136,9 @@ func NewServerHandler(d *Dependencies) http.Handler {
 			writeJSON(w, http.StatusOK, res)
 		})
 	}
+
+	// --- Superadmin Governance, Adjusted Plans & Generated Bills (Both SaaS and Self-Hosted) ---
+	registerAdminAndInvoiceRoutes(mux, d, authenticate)
 
 	// --- Swipe Billing & Account-Free Donations (Strictly PROFILE=saas ONLY; 404 in PROFILE=selfhosted) ---
 	if cfg.BillingEnabled() {

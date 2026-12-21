@@ -22,6 +22,7 @@
     audit: "Audit Logs",
     billing: "Billing",
     selfhost: "Self-Host",
+    superadmin: "Superadmin",
   };
 
   const CAPABILITY_META = {
@@ -49,6 +50,14 @@
     plans: [],
     subscription: null,
     checkoutReady: false,
+    userInvoices: [],
+    isSuperadmin: false,
+    activeSuperadminTab: "adjustments",
+    adminAdjustments: [],
+    adminInvoices: [],
+    adminAccounts: [],
+    adminOrgs: [],
+    adminAccess: null,
   };
 
   function el(id) { return document.getElementById(id); }
@@ -68,6 +77,27 @@
     const parts = src.split(/[\s@._-]+/).filter(Boolean);
     if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
     return src.slice(0, 2).toUpperCase() || fallback;
+  }
+  function formatCents(cents, currency) {
+    const val = Number(cents || 0) / 100;
+    const formatted = val.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return currency === "MVR" ? `MVR ${formatted}` : `$${formatted} USD`;
+  }
+  function parseListInput(raw) {
+    return String(raw || "")
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  function formatPlanNameTB(code) {
+    switch (code) {
+      case "team_annual": return "TermBase Team (Annual)";
+      case "team_monthly": return "TermBase Team (Monthly)";
+      case "pro_annual": return "TermBase Pro (Annual)";
+      case "pro_monthly": return "TermBase Pro (Monthly)";
+      case "free": return "Free Local / Personal";
+      default: return code || "Plan";
+    }
   }
 
   function setAuthHintCookie(signedIn) {
@@ -135,6 +165,7 @@
         display_name: me.display_name || "",
         account_id: me.account_id || "",
         profile: me.capabilities?.profile || "",
+        is_superadmin: Boolean(me.is_superadmin),
       }));
     } catch {}
   }
@@ -443,6 +474,7 @@
         : (PANE_TITLES[target] || "Overview");
     }
     if (target === "audit") loadAudit(false);
+    if (target === "superadmin" && state.isSuperadmin) loadSuperadminData();
     if (persist) {
       try { sessionStorage.setItem(STORAGE_ACTIVE_PANE, target); } catch {}
     }
@@ -592,6 +624,7 @@
       if (accEl && cached.account_id) { accEl.textContent = cached.account_id; accEl.dataset.rawId = cached.account_id; }
       if (el("ov-profile")) el("ov-profile").textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "TermBase Cloud";
       if (el("ov-server-url")) el("ov-server-url").textContent = state.origin;
+      updateSuperadminChrome(Boolean(cached.is_superadmin));
     }
     updateWorkspaceChrome();
     const hashPane = (location.hash || "").replace(/^#/, "").toLowerCase();
@@ -633,7 +666,10 @@
       if (el("ov-server-url")) el("ov-server-url").textContent = state.origin;
 
       renderCapabilities();
-      await Promise.all([loadJWKS(), loadDevices(), loadSync(), loadOrgs(), loadIncomingInvitations(), loadDiscovery(), loadBilling()]);
+      updateSuperadminChrome(Boolean(state.me.is_superadmin));
+      const tasks = [loadJWKS(), loadDevices(), loadSync(), loadOrgs(), loadIncomingInvitations(), loadDiscovery(), loadBilling()];
+      if (state.isSuperadmin && state.activePane === "superadmin") tasks.push(loadSuperadminData());
+      await Promise.all(tasks);
       validateWorkspaceSelection();
       updateWorkspaceChrome();
       renderMembersPane();
@@ -1092,6 +1128,10 @@
       if (el("sub-meta-line")) el("sub-meta-line").textContent = "Billing routes are strictly disabled on PROFILE=selfhosted.";
       if (el("sub-gw-pill")) el("sub-gw-pill").textContent = "Self-Hosted";
       if (el("billing-plans-grid")) el("billing-plans-grid").innerHTML = "";
+      renderActiveAdjustmentSummary(null);
+      const ir = await apiFetch("/v2/billing/invoices");
+      state.userInvoices = ir.ok ? ((await ir.json()).invoices || []) : [];
+      renderUserInvoices();
       return;
     }
     const [pr, sr] = await Promise.all([apiFetch("/v2/pricing"), apiFetch("/v2/billing/subscription")]);
@@ -1103,11 +1143,294 @@
     if (sr.ok) {
       const s = await sr.json();
       state.subscription = s;
-      if (el("sub-plan-label")) el("sub-plan-label").textContent = s.plan_code === "free" ? "Free Local / Personal" : `${s.plan_code} (${s.status})`;
+      state.userInvoices = Array.isArray(s.invoices) ? s.invoices : [];
+      if (el("sub-plan-label")) {
+        el("sub-plan-label").textContent = s.plan_code === "free"
+          ? "Free Local / Personal"
+          : `${formatPlanNameTB(s.plan_code)}${s.seats > 1 ? ` · ${s.seats} seats` : ""} (${s.status})`;
+      }
       if (el("sub-meta-line")) el("sub-meta-line").textContent = `Swipe gateway: ${s.checkout_ready ? "Ready" : "Pending"} · Environment: ${s.environment}`;
       if (el("sub-gw-pill")) el("sub-gw-pill").textContent = s.checkout_ready ? "Swipe Live" : "Swipe Pending";
+      renderActiveAdjustmentSummary(s.active_adjustment || null);
+      renderUserInvoices();
     }
     renderBillingPlans();
+  }
+
+  function renderActiveAdjustmentSummary(adj) {
+    const row = el("sub-adjustment-row");
+    if (!row) return;
+    if (!adj) {
+      row.classList.add("is-hidden");
+      return;
+    }
+    row.classList.remove("is-hidden");
+    const scopeLabel = adj.target_type === "org" ? `Organization (${adj.target_name || "Org"})` : `Account (${adj.target_email || state.me?.email || ""})`;
+    if (el("sub-adjustment-title")) {
+      el("sub-adjustment-title").textContent = `Adjusted Plan Active · ${formatPlanNameTB(adj.plan_code)}${adj.seats > 1 ? ` × ${adj.seats} seats` : ""}`;
+    }
+    if (el("sub-adjustment-desc")) {
+      const reasonPart = adj.reason ? `${adj.reason} · ` : "";
+      el("sub-adjustment-desc").textContent = `${reasonPart}${scopeLabel} · List ${formatCents(adj.subtotal_cents, adj.currency)} → Net ${formatCents(adj.final_total_cents, adj.currency)}`;
+    }
+    if (el("sub-adjustment-pill")) {
+      el("sub-adjustment-pill").textContent = adj.discount_type === "comp"
+        ? "100% Comp ($0.00)"
+        : (adj.discount_type === "percent" ? `${Math.round(adj.discount_percent || 0)}% Off` : formatCents(adj.final_total_cents, adj.currency));
+    }
+  }
+
+  function openInvoiceModal(inv) {
+    if (!inv) return;
+    const stUp = String(inv.status || "paid").toUpperCase();
+    const stPill = el("inv-modal-status");
+    if (stPill) {
+      stPill.textContent = stUp;
+      stPill.className = stUp === "PAID" ? "pill pill-accent mono" : (stUp === "VOID" ? "pill pill-danger mono" : "pill pill-warn mono");
+    }
+    if (el("modal-inv-title")) el("modal-inv-title").textContent = `Bill ${inv.invoice_number || ""}`;
+    if (el("inv-modal-number")) el("inv-modal-number").textContent = inv.invoice_number || inv.id || "—";
+    if (el("inv-modal-issued")) el("inv-modal-issued").textContent = String(inv.issued_at || "").slice(0, 10) || "—";
+    if (el("inv-modal-billed-to")) {
+      const label = inv.billed_to_name && inv.billed_to_name !== inv.billed_to_email ? `${inv.billed_to_name} (${inv.billed_to_email || "—"})` : (inv.billed_to_email || inv.billed_to_name || "—");
+      el("inv-modal-billed-to").textContent = label;
+    }
+    if (el("inv-modal-period")) {
+      el("inv-modal-period").textContent = `${String(inv.period_start || "").slice(0, 10)} → ${String(inv.period_end || "").slice(0, 10)}`;
+    }
+    if (el("inv-modal-method")) el("inv-modal-method").textContent = inv.payment_method || "—";
+    if (el("inv-modal-scope")) el("inv-modal-scope").textContent = inv.target_type === "org" ? "Organization Plan" : "Account Plan";
+    const seatsStr = inv.seats > 1 ? ` × ${inv.seats} seats` : "";
+    if (el("inv-modal-plan-line")) el("inv-modal-plan-line").textContent = `${inv.plan_name || formatPlanNameTB(inv.plan_code)}${seatsStr}`;
+    if (el("inv-modal-subtotal")) el("inv-modal-subtotal").textContent = formatCents(inv.subtotal_cents, inv.currency);
+    const hasDisc = Number(inv.discount_cents || 0) > 0 || Boolean(inv.discount_label);
+    el("inv-modal-discount-row")?.classList.toggle("is-hidden", !hasDisc);
+    if (el("inv-modal-discount-label")) el("inv-modal-discount-label").textContent = inv.discount_label || `Plan Discount (${Math.round(inv.discount_percent || 0)}% off)`;
+    if (el("inv-modal-discount-amt")) el("inv-modal-discount-amt").textContent = `-${formatCents(inv.discount_cents, inv.currency)}`;
+    if (el("inv-modal-total")) el("inv-modal-total").textContent = formatCents(inv.total_cents, inv.currency);
+    if (el("inv-modal-notes")) el("inv-modal-notes").textContent = inv.notes || "Generated automatically by TermBase Cloud billing ledger.";
+    openModal("modal-view-invoice");
+  }
+
+  function renderUserInvoices() {
+    const tbody = el("billing-invoices-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (!state.userInvoices.length) {
+      tbody.innerHTML = '<tr><td colspan="8" class="cell-muted" style="text-align:center;padding:28px;">No bills generated yet.</td></tr>';
+      return;
+    }
+    for (const inv of state.userInvoices) {
+      const tr = document.createElement("tr");
+      const stUp = String(inv.status || "paid").toUpperCase();
+      const stCls = stUp === "PAID" ? "pill pill-accent mono" : (stUp === "VOID" ? "pill pill-danger mono" : "pill pill-warn mono");
+      const hasDisc = Number(inv.discount_cents || 0) > 0 || Boolean(inv.discount_label);
+      tr.innerHTML = `
+        <td class="mono"><strong>${esc(inv.invoice_number)}</strong></td>
+        <td class="mono cell-muted">${esc(String(inv.period_start || "").slice(0, 10))} → ${esc(String(inv.period_end || "").slice(0, 10))}</td>
+        <td>${esc(inv.plan_name || formatPlanNameTB(inv.plan_code))}${inv.seats > 1 ? ` ×${esc(inv.seats)}` : ""}</td>
+        <td class="mono cell-muted">${esc(formatCents(inv.subtotal_cents, inv.currency))}</td>
+        <td>${hasDisc ? `<div class="mono" style="color:var(--p-accent);">-${esc(formatCents(inv.discount_cents, inv.currency))}</div><div class="cell-muted" style="font-size:12px;">${esc(inv.discount_label || `${Math.round(inv.discount_percent || 0)}% off`)}</div>` : '<span class="cell-muted">—</span>'}</td>
+        <td class="mono"><strong>${esc(formatCents(inv.total_cents, inv.currency))}</strong></td>
+        <td><span class="${stCls}">${esc(stUp)}</span></td>
+        <td class="cell-actions"><button class="btn btn-sm" type="button">View bill</button></td>`;
+      tr.querySelector("button")?.addEventListener("click", () => openInvoiceModal(inv));
+      tbody.appendChild(tr);
+    }
+  }
+
+  // ================= Superadmin Governance =================
+  function updateSuperadminChrome(enabled) {
+    state.isSuperadmin = Boolean(enabled);
+    el("nav-admin-label")?.classList.toggle("is-hidden", !state.isSuperadmin);
+    el("nav-superadmin-btn")?.classList.toggle("is-hidden", !state.isSuperadmin);
+    if (!state.isSuperadmin && state.activePane === "superadmin") {
+      activatePane("overview", false);
+    }
+  }
+
+  async function loadSuperadminData() {
+    if (!state.session?.access_token || !state.isSuperadmin) return;
+    try {
+      const [adjRes, invRes, accRes, acctRes, orgRes] = await Promise.all([
+        apiFetch("/v2/admin/plan-adjustments"),
+        apiFetch("/v2/admin/invoices"),
+        apiFetch("/v2/admin/access"),
+        apiFetch("/v2/admin/accounts"),
+        apiFetch("/v2/admin/orgs"),
+      ]);
+      if (adjRes.ok) state.adminAdjustments = (await adjRes.json()).adjustments || [];
+      if (invRes.ok) state.adminInvoices = (await invRes.json()).invoices || [];
+      if (accRes.ok) state.adminAccess = await accRes.json();
+      if (acctRes.ok) state.adminAccounts = (await acctRes.json()).accounts || [];
+      if (orgRes.ok) state.adminOrgs = (await orgRes.json()).organizations || [];
+      renderSuperadminAdjustments();
+      renderSuperadminInvoices();
+      renderSuperadminAccess();
+      populateAdjustmentTargetPickers();
+    } catch (err) {
+      banner(`Failed to load superadmin data: ${err.message}`, "error");
+    }
+  }
+
+  function populateAdjustmentTargetPickers() {
+    const dl = el("sa-accounts-datalist");
+    if (dl) {
+      dl.innerHTML = state.adminAccounts.map((a) => `<option value="${esc(a.email)}">${esc(a.display_name ? `${a.display_name} (${a.email})` : a.email)}</option>`).join("");
+    }
+    const orgSel = el("adj-target-org");
+    if (orgSel) {
+      orgSel.innerHTML = state.adminOrgs.length
+        ? state.adminOrgs.map((o) => `<option value="${esc(o.organization_id)}">${esc(o.name)} (${esc(o.slug)}) · ${esc(o.member_count)} member${o.member_count === 1 ? "" : "s"}</option>`).join("")
+        : '<option value="">No organizations created yet</option>';
+    }
+  }
+
+  function computeTermBaseListCents(planCode, seats, currency) {
+    const cur = currency === "MVR" ? "MVR" : "USD";
+    const defaults = {
+      pro_monthly: { USD: 500, MVR: 7700, per_seat: false },
+      pro_annual: { USD: 4800, MVR: 74000, per_seat: false },
+      team_monthly: { USD: 800, MVR: 12300, per_seat: true },
+      team_annual: { USD: 7800, MVR: 120000, per_seat: true },
+    };
+    const fromApi = state.plans.find((p) => p.plan_code === planCode);
+    const meta = fromApi
+      ? { price: fromApi.prices?.[cur] || 0, per_seat: Boolean(fromApi.per_seat) }
+      : (defaults[planCode] ? { price: defaults[planCode][cur], per_seat: defaults[planCode].per_seat } : { price: 0, per_seat: false });
+    const effSeats = meta.per_seat ? Math.max(1, seats) : 1;
+    return meta.price * effSeats;
+  }
+
+  function updateAdjustmentPreview() {
+    const targetType = el("adj-target-type")?.value || "account";
+    el("adj-email-wrap")?.classList.toggle("is-hidden", targetType !== "account");
+    el("adj-org-wrap")?.classList.toggle("is-hidden", targetType !== "org");
+
+    const discType = el("adj-discount-type")?.value || "comp";
+    el("adj-percent-wrap")?.classList.toggle("is-hidden", discType !== "percent");
+    el("adj-fixed-wrap")?.classList.toggle("is-hidden", discType !== "fixed");
+
+    const planCode = el("adj-plan")?.value || "team_annual";
+    const seats = Math.max(1, parseInt(el("adj-seats")?.value, 10) || 1);
+    const currency = el("adj-currency")?.value || "USD";
+    const subCents = computeTermBaseListCents(planCode, seats, currency);
+
+    let discCents = 0;
+    let totalCents = subCents;
+    if (discType === "comp") {
+      discCents = subCents;
+      totalCents = 0;
+    } else if (discType === "percent") {
+      const pct = Math.max(0, Math.min(100, parseFloat(el("adj-discount-percent")?.value) || 0));
+      discCents = Math.round(subCents * (pct / 100));
+      totalCents = Math.max(0, subCents - discCents);
+    } else if (discType === "fixed") {
+      totalCents = Math.round(Math.max(0, parseFloat(el("adj-fixed-price")?.value) || 0) * 100);
+      discCents = Math.max(0, subCents - totalCents);
+    }
+    if (el("adj-prev-sub")) el("adj-prev-sub").textContent = formatCents(subCents, currency);
+    if (el("adj-prev-disc")) el("adj-prev-disc").textContent = `-${formatCents(discCents, currency)}`;
+    if (el("adj-prev-total")) el("adj-prev-total").textContent = formatCents(totalCents, currency);
+  }
+
+  function renderSuperadminAdjustments() {
+    const tbody = el("sa-adjustments-tbody");
+    if (el("sa-tab-adj-count")) el("sa-tab-adj-count").textContent = String(state.adminAdjustments.length);
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (!state.adminAdjustments.length) {
+      tbody.innerHTML = '<tr><td colspan="7"><div class="empty-state"><h3>No plan adjustments yet</h3><p>Grant complimentary or discounted plans to specific accounts or organizations with automatic itemized bills.</p><button class="btn btn-primary btn-sm" type="button" id="empty-create-adj-btn">New plan adjustment</button></div></td></tr>';
+      el("empty-create-adj-btn")?.addEventListener("click", () => { updateAdjustmentPreview(); openModal("modal-create-adjustment"); });
+      return;
+    }
+    for (const adj of state.adminAdjustments) {
+      const tr = document.createElement("tr");
+      const targetMain = adj.target_type === "org" ? (adj.target_name || "Organization") : (adj.target_email || adj.target_name || "Account");
+      const targetSub = adj.target_type === "org" ? "Organization" : (adj.target_account_id ? "Linked account" : "Pre-assigned email");
+      const discText = adj.discount_type === "comp" ? "100% Comp" : (adj.discount_type === "percent" ? `${Math.round(adj.discount_percent || 0)}% Off` : "Custom Rate");
+      tr.innerHTML = `
+        <td><strong>${esc(targetMain)}</strong><div class="cell-muted mono" style="font-size:12px;">${esc(targetSub)}</div></td>
+        <td>${esc(formatPlanNameTB(adj.plan_code))}${adj.seats > 1 ? ` ×${esc(adj.seats)}` : ""}</td>
+        <td><span class="pill pill-accent mono">${esc(discText)}</span></td>
+        <td class="mono"><strong>${esc(formatCents(adj.final_total_cents, adj.currency))}</strong><div class="cell-muted" style="font-size:12px;">List ${esc(formatCents(adj.subtotal_cents, adj.currency))}</div></td>
+        <td class="cell-muted">${esc(adj.reason || "—")}</td>
+        <td><span class="pill ${adj.active ? "pill-accent" : ""} mono">${adj.active ? "ACTIVE" : "REVOKED"}</span></td>
+        <td class="cell-actions">${adj.active ? '<div class="inline-actions"><button class="btn btn-sm" data-sa-bill type="button">Issue bill</button><button class="btn btn-sm btn-danger" data-sa-rev type="button">Revoke</button></div>' : '<span class="cell-muted">—</span>'}</td>`;
+      tr.querySelector("[data-sa-bill]")?.addEventListener("click", async () => {
+        const res = await apiFetch(`/v2/admin/plan-adjustments/${encodeURIComponent(adj.id)}/generate-bill`, { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) { banner(data.detail || "Failed to generate bill.", "error"); return; }
+        banner(`Generated itemized bill ${data.invoice?.invoice_number || ""}.`, "ok");
+        await Promise.all([loadSuperadminData(), loadBilling()]);
+        if (data.invoice) openInvoiceModal(data.invoice);
+      });
+      tr.querySelector("[data-sa-rev]")?.addEventListener("click", async () => {
+        const res = await apiFetch(`/v2/admin/plan-adjustments/${encodeURIComponent(adj.id)}`, { method: "DELETE" });
+        if (!res.ok) { banner("Failed to revoke plan adjustment.", "error"); return; }
+        banner("Plan adjustment revoked.", "ok");
+        await Promise.all([loadSuperadminData(), loadBilling()]);
+      });
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderSuperadminInvoices() {
+    const tbody = el("sa-invoices-tbody");
+    if (el("sa-tab-inv-count")) el("sa-tab-inv-count").textContent = String(state.adminInvoices.length);
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (!state.adminInvoices.length) {
+      tbody.innerHTML = '<tr><td colspan="8" class="cell-muted" style="text-align:center;padding:28px;">No bills generated yet.</td></tr>';
+      return;
+    }
+    for (const inv of state.adminInvoices) {
+      const tr = document.createElement("tr");
+      const stUp = String(inv.status || "paid").toUpperCase();
+      const stCls = stUp === "PAID" ? "pill pill-accent mono" : (stUp === "VOID" ? "pill pill-danger mono" : "pill pill-warn mono");
+      const hasDisc = Number(inv.discount_cents || 0) > 0 || Boolean(inv.discount_label);
+      tr.innerHTML = `
+        <td class="mono"><strong>${esc(inv.invoice_number)}</strong></td>
+        <td><div>${esc(inv.billed_to_email || inv.billed_to_name || "—")}</div><div class="cell-muted" style="font-size:12px;">${inv.target_type === "org" ? `Org · ${esc(inv.billed_to_name)}` : "Account"}</div></td>
+        <td>${esc(inv.plan_name || formatPlanNameTB(inv.plan_code))}${inv.seats > 1 ? ` ×${esc(inv.seats)}` : ""}</td>
+        <td class="mono cell-muted">${esc(formatCents(inv.subtotal_cents, inv.currency))}</td>
+        <td>${hasDisc ? `<div class="mono" style="color:var(--p-accent);">-${esc(formatCents(inv.discount_cents, inv.currency))}</div><div class="cell-muted" style="font-size:12px;">${esc(inv.discount_label || `${Math.round(inv.discount_percent || 0)}% off`)}</div>` : '<span class="cell-muted">—</span>'}</td>
+        <td class="mono"><strong>${esc(formatCents(inv.total_cents, inv.currency))}</strong></td>
+        <td><span class="${stCls}">${esc(stUp)}</span></td>
+        <td class="cell-actions"><div class="inline-actions"><button class="btn btn-sm" data-sa-view type="button">View</button>${stUp !== "VOID" ? '<button class="btn btn-sm btn-danger" data-sa-void type="button">Void</button>' : ""}</div></td>`;
+      tr.querySelector("[data-sa-view]")?.addEventListener("click", () => openInvoiceModal(inv));
+      tr.querySelector("[data-sa-void]")?.addEventListener("click", async () => {
+        const res = await apiFetch(`/v2/admin/invoices/${encodeURIComponent(inv.id)}/void`, { method: "POST" });
+        if (!res.ok) { banner("Failed to void invoice.", "error"); return; }
+        banner(`Voided invoice ${inv.invoice_number}.`, "ok");
+        await Promise.all([loadSuperadminData(), loadBilling()]);
+      });
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderSuperadminAccess() {
+    const s = state.adminAccess;
+    if (!s) return;
+    if (el("sa-profile-pill")) el("sa-profile-pill").textContent = s.profile || "saas";
+    const envParts = [];
+    if ((s.env_superadmin_domains || []).length) envParts.push(`Domains: ${s.env_superadmin_domains.join(", ")}`);
+    if ((s.env_superadmin_emails || []).length) envParts.push(`Emails: ${s.env_superadmin_emails.join(", ")}`);
+    if ((s.env_allowed_domains || []).length) envParts.push(`Allowed domains: ${s.env_allowed_domains.join(", ")}`);
+    if (el("sa-env-baseline")) el("sa-env-baseline").textContent = envParts.length ? envParts.join(" · ") : "No environment-level overrides (using server defaults & bootstrap admin)";
+    const effAdminParts = [
+      ...(s.effective_superadmin_domains || []).map((d) => `*@${d}`),
+      ...(s.effective_superadmin_emails || []),
+    ];
+    if (el("sa-effective-admins")) el("sa-effective-admins").textContent = effAdminParts.length ? effAdminParts.join(", ") : "Bootstrapped Server Admin accounts only";
+    if (el("sa-effective-domains")) {
+      el("sa-effective-domains").textContent = (s.effective_allowed_domains || []).length
+        ? s.effective_allowed_domains.join(", ")
+        : "Any email domain (unrestricted)";
+    }
+    if (el("sa-emails-input")) el("sa-emails-input").value = (s.superadmin_emails || []).join(", ");
+    if (el("sa-domains-input")) el("sa-domains-input").value = (s.superadmin_domains || []).join(", ");
+    if (el("sa-allowed-domains-input")) el("sa-allowed-domains-input").value = (s.allowed_domains || []).join(", ");
   }
 
   function renderBillingPlans() {
@@ -1132,6 +1455,12 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { banner(data.detail || "Checkout failed.", "error"); return; }
+      if (data.comp_adjusted && data.invoice) {
+        banner(`Complimentary adjusted plan active — Bill ${data.invoice.invoice_number} ($0.00) generated.`, "ok");
+        await loadBilling();
+        openInvoiceModal(data.invoice);
+        return;
+      }
       const box = el("billing-checkout-box");
       if (box) box.style.display = "block";
       const out = el("checkout-result");
@@ -1160,6 +1489,7 @@
       }).catch(() => {});
     }
     saveSession(null);
+    updateSuperadminChrome(false);
     setAuthedUI(false);
     banner("Signed out cleanly.", "ok");
   }
@@ -1314,6 +1644,81 @@
 
     el("btn-audit-refresh")?.addEventListener("click", () => loadAudit(false));
     el("btn-audit-csv")?.addEventListener("click", () => loadAudit(true));
+    el("btn-refresh-invoices")?.addEventListener("click", () => loadBilling());
+    el("btn-print-invoice")?.addEventListener("click", () => window.print());
+    el("btn-sa-refresh")?.addEventListener("click", () => loadSuperadminData());
+    el("btn-open-adjustment-modal")?.addEventListener("click", () => {
+      populateAdjustmentTargetPickers();
+      updateAdjustmentPreview();
+      openModal("modal-create-adjustment");
+    });
+
+    document.querySelectorAll("[data-sa-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.activeSuperadminTab = btn.dataset.saTab || "adjustments";
+        document.querySelectorAll("[data-sa-tab]").forEach((b) => b.classList.toggle("active", b.dataset.saTab === state.activeSuperadminTab));
+        el("sa-panel-adjustments")?.classList.toggle("is-hidden", state.activeSuperadminTab !== "adjustments");
+        el("sa-panel-invoices")?.classList.toggle("is-hidden", state.activeSuperadminTab !== "invoices");
+        el("sa-panel-access")?.classList.toggle("is-hidden", state.activeSuperadminTab !== "access");
+      });
+    });
+
+    ["adj-target-type", "adj-plan", "adj-seats", "adj-discount-type", "adj-discount-percent", "adj-fixed-price", "adj-currency"].forEach((id) => {
+      el(id)?.addEventListener("input", updateAdjustmentPreview);
+      el(id)?.addEventListener("change", updateAdjustmentPreview);
+    });
+
+    el("create-adjustment-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const targetType = el("adj-target-type")?.value || "account";
+      const planCode = el("adj-plan")?.value || "team_annual";
+      const seats = Math.max(1, parseInt(el("adj-seats")?.value, 10) || 1);
+      const discountType = el("adj-discount-type")?.value || "comp";
+      const currency = el("adj-currency")?.value || "USD";
+      const reason = (el("adj-reason")?.value || "").trim();
+      const generateBill = Boolean(el("adj-generate-bill")?.checked);
+
+      const payload = {
+        target_type: targetType,
+        plan_code: planCode,
+        seats,
+        discount_type: discountType,
+        currency,
+        reason,
+        generate_bill: generateBill,
+      };
+      if (targetType === "account") payload.target_email = (el("adj-target-email")?.value || "").trim();
+      else payload.target_org_id = el("adj-target-org")?.value || "";
+      if (discountType === "percent") payload.discount_percent = parseFloat(el("adj-discount-percent")?.value) || 0;
+      else if (discountType === "fixed") payload.fixed_price_cents = Math.round((parseFloat(el("adj-fixed-price")?.value) || 0) * 100);
+
+      const res = await apiFetch("/v2/admin/plan-adjustments", { method: "POST", body: JSON.stringify(payload) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Failed to save plan adjustment.", "error"); return; }
+      e.target.reset();
+      closeModal("modal-create-adjustment");
+      banner(`Plan adjustment saved.${data.invoice ? ` Bill ${data.invoice.invoice_number} generated.` : ""}`, "ok");
+      await Promise.all([loadSuperadminData(), loadBilling()]);
+      if (data.invoice) openInvoiceModal(data.invoice);
+    });
+
+    el("sa-access-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await apiFetch("/v2/admin/access", {
+        method: "PUT",
+        body: JSON.stringify({
+          superadmin_emails: parseListInput(el("sa-emails-input")?.value),
+          superadmin_domains: parseListInput(el("sa-domains-input")?.value),
+          allowed_domains: parseListInput(el("sa-allowed-domains-input")?.value),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Failed to save access policy.", "error"); return; }
+      state.adminAccess = data;
+      renderSuperadminAccess();
+      banner("Server superadmin & domain access policy saved.", "ok");
+    });
+
     document.querySelectorAll("[data-bill-cur]").forEach((b) => b.addEventListener("click", () => {
       state.currency = b.dataset.billCur;
       document.querySelectorAll("[data-bill-cur]").forEach((x) => x.classList.toggle("active", x === b));
@@ -1345,6 +1750,7 @@
           { label: "Sync Vaults", hint: "Suite tb1", run: () => activatePane("sync") },
           { label: "Plan & Billing", hint: "Swipe USD/MVR", run: () => activatePane("billing") },
           { label: "Self-Host Setup", hint: "OIDC discovery", run: () => activatePane("selfhost") },
+          ...(state.isSuperadmin ? [{ label: "Superadmin", hint: "Adjusted plans, bills & domains", run: () => activatePane("superadmin") }] : []),
           { label: "Copy Desktop Token", hint: "Pair desktop app", run: copyDesktopToken },
           { label: "Refresh Data", hint: "Sync now", run: loadAll },
           { label: "Toggle Dark / Light Theme", hint: "Appearance", run: () => el("theme-toggle")?.click() },

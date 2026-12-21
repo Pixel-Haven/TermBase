@@ -140,6 +140,12 @@ func runServe() error {
 		return err
 	}
 
+	if cfg.Profile == config.ProfileSaas && deps.Adjustments != nil {
+		if seedErr := deps.Adjustments.SeedCreatorAdjustments(ctx); seedErr != nil {
+			logger.Warn("failed to seed founding creator plan adjustments", "error", seedErr)
+		}
+	}
+
 	logger.Info("starting termbase-cloud",
 		"version", cfg.Version,
 		"profile", cfg.Profile,

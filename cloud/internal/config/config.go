@@ -71,6 +71,9 @@ type Config struct {
 	CFAIApiToken            string
 	CFAIModel               string
 	CFAIDailyLimit          int
+	SuperadminEmails        []string
+	SuperadminDomains       []string
+	AllowedSignupDomains    []string
 	Version                 string
 }
 
@@ -183,6 +186,22 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		swipeTokenURL = swipeAPIURL + "/oauth2/token"
 	}
 
+	superadminEmails := parseNormalizedList(get("SUPERADMIN_EMAILS", ""), false)
+	superadminDomains := parseNormalizedList(get("SUPERADMIN_DOMAINS", ""), true)
+	if profile == ProfileSaas {
+		hasPH := false
+		for _, d := range superadminDomains {
+			if d == "pixelhaven.mv" {
+				hasPH = true
+				break
+			}
+		}
+		if !hasPH {
+			superadminDomains = append([]string{"pixelhaven.mv"}, superadminDomains...)
+		}
+	}
+	allowedSignupDomains := parseNormalizedList(get("ALLOWED_SIGNUP_DOMAINS", ""), true)
+
 	cfg := Config{
 		Profile:                 profile,
 		ListenAddr:              get("LISTEN_ADDR", ":8080"),
@@ -214,6 +233,9 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		CFAIApiToken:            get("CF_AI_API_TOKEN", ""),
 		CFAIModel:               get("CF_AI_MODEL", "@cf/qwen/qwen2.5-coder-32b-instruct"),
 		CFAIDailyLimit:          dailyLimit,
+		SuperadminEmails:        superadminEmails,
+		SuperadminDomains:       superadminDomains,
+		AllowedSignupDomains:    allowedSignupDomains,
 		Version:                 DefaultVersion,
 	}
 
@@ -345,4 +367,27 @@ func (c Config) OTAUpdatesEnabled() bool {
 // OIDCSSOEnabled reports whether upstream enterprise OIDC federation is configured.
 func (c Config) OIDCSSOEnabled() bool {
 	return c.OIDCIssuer != "" && c.OIDCClientID != ""
+}
+
+func parseNormalizedList(raw string, stripAt bool) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for part := range strings.SplitSeq(raw, ",") {
+		v := strings.ToLower(strings.TrimSpace(part))
+		if stripAt {
+			v = strings.TrimPrefix(v, "@")
+		}
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
 }

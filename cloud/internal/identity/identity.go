@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Pixel-Haven/TermBase/cloud/internal/config"
 	tbcrypto "github.com/Pixel-Haven/TermBase/cloud/internal/crypto"
 )
 
@@ -35,6 +36,7 @@ type Account struct {
 	Email         string     `json:"email"`
 	DisplayName   string     `json:"display_name"`
 	EmailVerified bool       `json:"email_verified"`
+	IsServerAdmin bool       `json:"is_server_admin"`
 	LockedAt      *time.Time `json:"-"`
 	CreatedAt     time.Time  `json:"-"`
 }
@@ -42,11 +44,17 @@ type Account struct {
 // Store manages user accounts, password credentials, and OIDC identity bindings.
 type Store struct {
 	pool *pgxpool.Pool
+	cfg  config.Config
 }
 
 // NewStore creates an identity Store backed by pool.
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
+}
+
+// NewStoreWithConfig creates an identity Store backed by pool and server access configuration.
+func NewStoreWithConfig(pool *pgxpool.Pool, cfg config.Config) *Store {
+	return &Store{pool: pool, cfg: cfg}
 }
 
 func normalizeAndValidateEmail(raw string) (string, error) {
@@ -69,6 +77,9 @@ func normalizeAndValidateEmail(raw string) (string, error) {
 func (s *Store) RegisterWithPassword(ctx context.Context, email, displayName, password string) (Account, error) {
 	normEmail, err := normalizeAndValidateEmail(email)
 	if err != nil {
+		return Account{}, err
+	}
+	if err := s.CheckEmailDomainAllowed(ctx, normEmail); err != nil {
 		return Account{}, err
 	}
 	if len(password) < 10 || len(password) > 128 {
@@ -107,8 +118,8 @@ func (s *Store) RegisterWithPassword(ctx context.Context, email, displayName, pa
 	err = tx.QueryRow(ctx, `
 		INSERT INTO accounts (email, display_name, email_verified_at)
 		VALUES ($1, $2, now())
-		RETURNING id::text, email, display_name, email_verified_at, locked_at, created_at
-	`, normEmail, cleanName).Scan(&acc.ID, &acc.Email, &acc.DisplayName, &verifiedAt, &acc.LockedAt, &acc.CreatedAt)
+		RETURNING id::text, email, display_name, email_verified_at, is_server_admin, locked_at, created_at
+	`, normEmail, cleanName).Scan(&acc.ID, &acc.Email, &acc.DisplayName, &verifiedAt, &acc.IsServerAdmin, &acc.LockedAt, &acc.CreatedAt)
 	if err != nil {
 		return Account{}, fmt.Errorf("insert account: %w", err)
 	}
@@ -149,11 +160,11 @@ func (s *Store) AuthenticateWithPassword(ctx context.Context, email, password st
 		pwHash     string
 	)
 	err = s.pool.QueryRow(ctx, `
-		SELECT a.id::text, a.email, a.display_name, a.email_verified_at, a.locked_at, a.created_at, p.password_hash
+		SELECT a.id::text, a.email, a.display_name, a.email_verified_at, a.is_server_admin, a.locked_at, a.created_at, p.password_hash
 		FROM accounts a
 		JOIN account_passwords p ON p.account_id = a.id
 		WHERE a.email = $1
-	`, normEmail).Scan(&acc.ID, &acc.Email, &acc.DisplayName, &verifiedAt, &acc.LockedAt, &acc.CreatedAt, &pwHash)
+	`, normEmail).Scan(&acc.ID, &acc.Email, &acc.DisplayName, &verifiedAt, &acc.IsServerAdmin, &acc.LockedAt, &acc.CreatedAt, &pwHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_ = tbcrypto.VerifyPassword(password, dummyArgon2Hash)
 		return Account{}, ErrInvalidCredentials
@@ -166,6 +177,9 @@ func (s *Store) AuthenticateWithPassword(ctx context.Context, email, password st
 	}
 	if acc.LockedAt != nil {
 		return Account{}, ErrAccountLocked
+	}
+	if err := s.CheckEmailDomainAllowed(ctx, normEmail); err != nil {
+		return Account{}, err
 	}
 	acc.EmailVerified = verifiedAt != nil
 	return acc, nil
@@ -199,6 +213,11 @@ func (s *Store) UpsertFromIdentity(
 	normEmail, err := normalizeAndValidateEmail(email)
 	if err != nil {
 		return Account{}, err
+	}
+	if provider != "bootstrap" {
+		if err := s.CheckEmailDomainAllowed(ctx, normEmail); err != nil {
+			return Account{}, err
+		}
 	}
 	explicitName := strings.TrimSpace(displayName)
 	if strings.ContainsRune(explicitName, 0) || len(explicitName) > 120 {
@@ -264,9 +283,9 @@ func (s *Store) upsertFromIdentityTx(
 			    email_verified_at = CASE WHEN email = $4 THEN COALESCE(email_verified_at, $3) ELSE email_verified_at END,
 			    updated_at        = now()
 			WHERE id = $1::uuid
-			RETURNING id::text, email, display_name, email_verified_at, locked_at, created_at
+			RETURNING id::text, email, display_name, email_verified_at, is_server_admin, locked_at, created_at
 		`, boundAccountID, explicitName, verifiedAt, email).Scan(
-			&acc.ID, &acc.Email, &acc.DisplayName, &accVerify, &acc.LockedAt, &acc.CreatedAt,
+			&acc.ID, &acc.Email, &acc.DisplayName, &accVerify, &acc.IsServerAdmin, &acc.LockedAt, &acc.CreatedAt,
 		)
 		if err != nil {
 			return Account{}, false, fmt.Errorf("update bound account: %w", err)
@@ -285,9 +304,9 @@ func (s *Store) upsertFromIdentityTx(
 				INSERT INTO accounts (email, display_name, email_verified_at)
 				VALUES ($1, $2, $3)
 				ON CONFLICT (email) DO NOTHING
-				RETURNING id::text, email, display_name, email_verified_at, locked_at, created_at
+				RETURNING id::text, email, display_name, email_verified_at, is_server_admin, locked_at, created_at
 			`, email, fallbackName, verifiedAt).Scan(
-				&acc.ID, &acc.Email, &acc.DisplayName, &accVerify, &acc.LockedAt, &acc.CreatedAt,
+				&acc.ID, &acc.Email, &acc.DisplayName, &accVerify, &acc.IsServerAdmin, &acc.LockedAt, &acc.CreatedAt,
 			)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return Account{}, true, nil
@@ -309,9 +328,9 @@ func (s *Store) upsertFromIdentityTx(
 				    email_verified_at = COALESCE(email_verified_at, $3),
 				    updated_at        = now()
 				WHERE id = $1::uuid
-				RETURNING id::text, email, display_name, email_verified_at, locked_at, created_at
+				RETURNING id::text, email, display_name, email_verified_at, is_server_admin, locked_at, created_at
 			`, existingID, explicitName, verifiedAt).Scan(
-				&acc.ID, &acc.Email, &acc.DisplayName, &accVerify, &acc.LockedAt, &acc.CreatedAt,
+				&acc.ID, &acc.Email, &acc.DisplayName, &accVerify, &acc.IsServerAdmin, &acc.LockedAt, &acc.CreatedAt,
 			)
 			if err != nil {
 				return Account{}, false, fmt.Errorf("update existing account: %w", err)
@@ -365,10 +384,10 @@ func (s *Store) GetByID(ctx context.Context, id string) (Account, error) {
 	var acc Account
 	var verifiedAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, email, display_name, email_verified_at, locked_at, created_at
+		SELECT id::text, email, display_name, email_verified_at, is_server_admin, locked_at, created_at
 		FROM accounts
 		WHERE id = $1::uuid AND locked_at IS NULL
-	`, id).Scan(&acc.ID, &acc.Email, &acc.DisplayName, &verifiedAt, &acc.LockedAt, &acc.CreatedAt)
+	`, id).Scan(&acc.ID, &acc.Email, &acc.DisplayName, &verifiedAt, &acc.IsServerAdmin, &acc.LockedAt, &acc.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Account{}, ErrNotFound
 	}
@@ -403,6 +422,13 @@ func (s *Store) BootstrapOwner(ctx context.Context, email, displayName, password
 		return Account{}, "", err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE accounts SET is_server_admin = TRUE, updated_at = now() WHERE id = $1::uuid
+	`, acc.ID); err != nil {
+		return Account{}, "", fmt.Errorf("mark bootstrap superadmin: %w", err)
+	}
+	acc.IsServerAdmin = true
 
 	var orgID string
 	err = tx.QueryRow(ctx, `

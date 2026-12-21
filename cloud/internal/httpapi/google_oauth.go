@@ -271,6 +271,8 @@ func handleGoogleOAuthCallback(d *Dependencies, w http.ResponseWriter, r *http.R
 	)
 	if err != nil {
 		switch {
+		case errors.Is(err, identity.ErrDomainNotAllowed):
+			redirectClientOAuthError(d, w, r, txRow.RedirectURI, txRow.ClientState, "access_denied", err.Error())
 		case errors.Is(err, identity.ErrAccountLocked):
 			redirectClientOAuthError(d, w, r, txRow.RedirectURI, txRow.ClientState, "access_denied", "This account has been locked.")
 		case errors.Is(err, identity.ErrEmailUnverified):

@@ -60,6 +60,8 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 		AmountMinorUnits: cfg.SwipeAmountMinorUnits,
 	})
 
+	adjStore := NewAdjustmentStore(pool)
+
 	mux.HandleFunc("GET /v2/pricing", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"plans":                   Catalog(),
@@ -73,10 +75,6 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 	mux.HandleFunc("POST /v2/billing/checkout", func(w http.ResponseWriter, r *http.Request) {
 		if authFn == nil || pool == nil {
 			problem.ServiceUnavailable(w, r, "billing_not_configured", "billing store not initialized")
-			return
-		}
-		if !swipe.Config().Enabled() {
-			problem.ServiceUnavailable(w, r, "billing_not_configured", "Swipe Merchants API credentials (SWIPE_CLIENT_ID / SWIPE_CLIENT_SECRET) are not configured")
 			return
 		}
 		accountID, err := authFn(r)
@@ -116,15 +114,48 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 		} else if req.ContactVPA != nil {
 			vpa = strings.TrimSpace(*req.ContactVPA)
 		}
-		if payType == "CONTACT" && (vpa == "" || !strings.Contains(vpa, "@")) {
-			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "recipient_vpa (e.g. username@swipe) is required for CONTACT payments", Instance: r.URL.Path})
-			return
-		}
 		seats := max(req.Seats, 1)
 		if !plan.PerSeat {
 			seats = 1
 		}
 		amountMinor := int64(plan.Prices[currency] * seats)
+
+		// Honor active superadmin plan adjustment (100% comp, % discount, or custom fixed rate).
+		if adj, adjErr := adjStore.ResolveEffectiveAdjustment(r.Context(), accountID); adjErr == nil && adj != nil {
+			if planRankTB(adj.PlanCode) >= planRankTB(plan.PlanCode) {
+				_, _, adjTotal, _ := ComputeAdjustmentAmounts(plan.PlanCode, seats, currency, adj.DiscountType, adj.DiscountPercent, adj.FixedPriceCents)
+				if adjTotal == 0 {
+					inv, invErr := adjStore.GenerateBillForAdjustment(r.Context(), adj.ID)
+					if invErr != nil {
+						problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "billing_error", Detail: "failed to generate adjusted $0.00 bill", Instance: r.URL.Path})
+						return
+					}
+					writeJSON(w, http.StatusCreated, map[string]any{
+						"checkout_id":   inv.ID,
+						"currency":      inv.Currency,
+						"amount_minor":  0,
+						"amount":        0,
+						"payment_type":  "ADJUSTMENT_COMP",
+						"status":        "active",
+						"comp_adjusted": true,
+						"invoice":       inv,
+					})
+					return
+				}
+				if adjTotal < amountMinor {
+					amountMinor = adjTotal
+				}
+			}
+		}
+
+		if !swipe.Config().Enabled() {
+			problem.ServiceUnavailable(w, r, "billing_not_configured", "Swipe Merchants API credentials (SWIPE_CLIENT_ID / SWIPE_CLIENT_SECRET) are not configured")
+			return
+		}
+		if payType == "CONTACT" && (vpa == "" || !strings.Contains(vpa, "@")) {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "recipient_vpa (e.g. username@swipe) is required for CONTACT payments", Instance: r.URL.Path})
+			return
+		}
 		amountMajor := math.Round(float64(amountMinor)) / 100.0
 
 		desc := fmt.Sprintf("%s (%d seat)", plan.Name, seats)
@@ -164,6 +195,10 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 		if err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "billing_error", Detail: "failed to persist checkout", Instance: r.URL.Path})
 			return
+		}
+
+		if subStatus == "active" && periodEnd != nil {
+			_ = adjStore.CreatePaymentInvoice(r.Context(), accountID, subID, plan.PlanCode, plan.BillingCycle, seats, currency, amountMajor, payType, time.Now().UTC(), *periodEnd)
 		}
 
 		writeJSON(w, http.StatusCreated, map[string]any{
@@ -209,6 +244,12 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			LIMIT 1
 		`, accountID).Scan(&id, &orgID, &planCode, &cycle, &currency, &seats, &status, &periodEnd)
 
+		adj, _ := adjStore.ResolveEffectiveAdjustment(r.Context(), accountID)
+		invoices, _ := adjStore.ListInvoicesForAccount(r.Context(), accountID, 50)
+		if invoices == nil {
+			invoices = []InvoiceRecord{}
+		}
+
 		base := map[string]any{
 			"provider":             "swipe",
 			"checkout_ready":       swipe.Config().Enabled(),
@@ -217,6 +258,8 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			"supported_currencies": []string{"USD", "MVR"},
 			"supported_methods":    []string{"LINK", "QR", "CONTACT"},
 			"mvr_per_usd":          swipe.Config().MVRPerUSD,
+			"active_adjustment":    adj,
+			"invoices":             invoices,
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
 			base["id"] = nil
@@ -228,6 +271,14 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 			base["status"] = "free"
 			base["current_period_end"] = nil
 			base["payments"] = []any{}
+			if adj != nil {
+				base["plan_code"] = adj.PlanCode
+				base["billing_cycle"] = adj.BillingCycle
+				base["currency"] = adj.Currency
+				base["seats"] = adj.Seats
+				base["status"] = "active"
+				base["organization_id"] = adj.TargetOrgID
+			}
 			writeJSON(w, http.StatusOK, base)
 			return
 		}
@@ -250,6 +301,15 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 		base["status"] = status
 		base["current_period_end"] = endStr
 		base["payments"] = payments
+		if adj != nil && (status != "active" || planRankTB(adj.PlanCode) >= planRankTB(planCode)) {
+			base["plan_code"] = adj.PlanCode
+			base["billing_cycle"] = adj.BillingCycle
+			base["currency"] = adj.Currency
+			if adj.Seats > seats {
+				base["seats"] = adj.Seats
+			}
+			base["status"] = "active"
+		}
 		writeJSON(w, http.StatusOK, base)
 	})
 
@@ -291,12 +351,14 @@ func RegisterRoutesWithDeps(mux *http.ServeMux, cfg config.Config, pool *pgxpool
 				mapped := mapSubStatus(live.Status)
 				if mapped == "active" && amountMatches(currency, amountNumeric, live.Currency, live.Amount) {
 					end := subscriptionPeriodEnd(time.Now().UTC(), cycle)
+					nowUTC := time.Now().UTC()
 					_, _ = pool.Exec(r.Context(), `
 						UPDATE subscriptions
 						SET status = 'active', current_period_start = now(), current_period_end = $2,
 						    completed_at = now(), swipe_reference = COALESCE(NULLIF($3, ''), swipe_reference), updated_at = now()
 						WHERE id = $1::uuid AND status = 'pending'
 					`, id, end, live.Reference)
+					_ = adjStore.CreatePaymentInvoice(r.Context(), accountID, id, planCode, cycle, seats, currency, amountNumeric, "SWIPE", nowUTC, end)
 					status = "active"
 					periodEnd = &end
 				} else if mapped == "expired" || mapped == "canceled" {
@@ -525,20 +587,23 @@ func processStandardSwipeWebhook(ctx context.Context, pool *pgxpool.Pool, swipe 
 	donStatus := mapDonationStatus(ev.Data.Status)
 
 	// Try matching subscription checkout directly.
-	var subID, cycle, subCur string
+	var subID, subAccID, subPlan, cycle, subCur, subPayType string
+	var subSeats int
 	var subAmt float64
 	err = tx.QueryRow(ctx, `
-		SELECT id::text, billing_cycle, currency, COALESCE(amount_numeric, 0)::float8
+		SELECT id::text, account_id::text, plan_code, billing_cycle, currency, seats, payment_type, COALESCE(amount_numeric, 0)::float8
 		FROM subscriptions
 		WHERE (swipe_reference IS NOT NULL AND swipe_reference = $1)
 		   OR (swipe_short_code IS NOT NULL AND swipe_short_code = $1)
 		   OR (swipe_payment_id IS NOT NULL AND swipe_payment_id = $2)
 		FOR UPDATE
-	`, ev.Data.TransactionCode, ev.Data.TransactionID).Scan(&subID, &cycle, &subCur, &subAmt)
+	`, ev.Data.TransactionCode, ev.Data.TransactionID).Scan(&subID, &subAccID, &subPlan, &cycle, &subCur, &subSeats, &subPayType, &subAmt)
 	if err == nil {
+		paidNow := false
+		var end time.Time
 		if subStatus == "active" && amountMatches(subCur, subAmt, ev.Data.Currency, ev.Data.Amount) {
-			end := subscriptionPeriodEnd(time.Now().UTC(), cycle)
-			_, err = tx.Exec(ctx, `
+			end = subscriptionPeriodEnd(time.Now().UTC(), cycle)
+			tagUpd, err := tx.Exec(ctx, `
 				UPDATE subscriptions
 				SET status = 'active', current_period_start = now(), current_period_end = $2,
 				    completed_at = now(), sender_vpa = COALESCE(NULLIF($3, ''), sender_vpa),
@@ -548,10 +613,17 @@ func processStandardSwipeWebhook(ctx context.Context, pool *pgxpool.Pool, swipe 
 			if err != nil {
 				return err
 			}
+			paidNow = tagUpd.RowsAffected() > 0
 		} else if subStatus == "expired" || subStatus == "canceled" {
 			_, _ = tx.Exec(ctx, `UPDATE subscriptions SET status = $2, updated_at = now() WHERE id = $1::uuid AND status = 'pending'`, subID, subStatus)
 		}
-		return tx.Commit(ctx)
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		if paidNow {
+			_ = NewAdjustmentStore(pool).CreatePaymentInvoice(ctx, subAccID, subID, subPlan, cycle, subSeats, subCur, subAmt, subPayType, time.Now().UTC(), end)
+		}
+		return nil
 	}
 
 	// Try matching donation directly.
@@ -595,7 +667,7 @@ func processStandardSwipeWebhook(ctx context.Context, pool *pgxpool.Pool, swipe 
 
 func reconcilePendingFromWebhook(ctx context.Context, pool *pgxpool.Pool, swipe *SwipeClient, ev SwipeWebhookEvent) {
 	rows, err := pool.Query(ctx, `
-		SELECT id::text, billing_cycle, swipe_payment_id
+		SELECT id::text, account_id::text, plan_code, billing_cycle, currency, seats, payment_type, COALESCE(amount_numeric, 0)::float8, swipe_payment_id
 		FROM subscriptions
 		WHERE status = 'pending' AND swipe_payment_id IS NOT NULL
 		  AND UPPER(currency) = UPPER($1) AND ABS(COALESCE(amount_numeric, 0)::float8 - $2) <= 0.015
@@ -603,11 +675,15 @@ func reconcilePendingFromWebhook(ctx context.Context, pool *pgxpool.Pool, swipe 
 		ORDER BY created_at DESC LIMIT 10
 	`, ev.Data.Currency, ev.Data.Amount)
 	if err == nil {
-		type item struct{ id, cycle, payID string }
+		type item struct {
+			id, accID, plan, cycle, cur, payType, payID string
+			seats                                       int
+			amt                                         float64
+		}
 		var items []item
 		for rows.Next() {
 			var it item
-			if rows.Scan(&it.id, &it.cycle, &it.payID) == nil {
+			if rows.Scan(&it.id, &it.accID, &it.plan, &it.cycle, &it.cur, &it.seats, &it.payType, &it.amt, &it.payID) == nil {
 				items = append(items, it)
 			}
 		}
@@ -617,13 +693,17 @@ func reconcilePendingFromWebhook(ctx context.Context, pool *pgxpool.Pool, swipe 
 			if err != nil || mapSubStatus(live.Status) != "active" {
 				continue
 			}
-			end := subscriptionPeriodEnd(time.Now().UTC(), it.cycle)
-			_, _ = pool.Exec(ctx, `
+			nowUTC := time.Now().UTC()
+			end := subscriptionPeriodEnd(nowUTC, it.cycle)
+			tagUpd, _ := pool.Exec(ctx, `
 				UPDATE subscriptions
 				SET status = 'active', current_period_start = now(), current_period_end = $2,
 				    completed_at = now(), swipe_reference = COALESCE(NULLIF($3, ''), swipe_reference), updated_at = now()
 				WHERE id = $1::uuid AND status = 'pending'
 			`, it.id, end, ev.Data.TransactionCode)
+			if tagUpd.RowsAffected() > 0 {
+				_ = NewAdjustmentStore(pool).CreatePaymentInvoice(ctx, it.accID, it.id, it.plan, it.cycle, it.seats, it.cur, it.amt, it.payType, nowUTC, end)
+			}
 			return
 		}
 	}

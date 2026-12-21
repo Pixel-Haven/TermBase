@@ -19,6 +19,7 @@ public final class TermBaseAppState {
     }
     public var serverOrigin: String = "https://api.termbase.app"
     public var isSelfHosted: Bool = false
+    public var activeVaultScope: String = "personal"
     public var activeVaultName: String = "Personal Vault"
     public var activeVaultRole: VaultRole = .owner
     public var activeSection: SidebarSection = .hosts
@@ -614,6 +615,16 @@ public final class TermBaseAppState {
         }
     }
 
+    public func selectWorkspace(scope: String, name: String, role: VaultRole) {
+        activeVaultScope = scope
+        activeVaultName = name
+        activeVaultRole = role
+        if scope.hasPrefix("org:") {
+            let orgId = String(scope.dropFirst(4))
+            selectOrg(orgId)
+        }
+    }
+
     public func selectOrg(_ orgId: String) {
         selectedOrgId = orgId
         guard let token = accessToken else { return }
@@ -663,6 +674,9 @@ public final class TermBaseAppState {
         incomingInvitations = []
         syncScopes = []
         selectedOrgId = nil
+        activeVaultScope = "personal"
+        activeVaultName = "Personal Vault"
+        activeVaultRole = .owner
         syncStatusText = "Local (0600)"
         clearCachedCloudProfile()
         KeychainHygiene.deleteSecret(account: "oauth-access-token", service: "app.termbase.cloud")

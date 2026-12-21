@@ -335,13 +335,89 @@ struct MacWorkspaceRootView: View {
         return HStack(spacing: 0) {
             // Left Rail (216px pure neutral)
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(state.activeVaultName).font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    Text(state.activeVaultRole.rawValue)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                Menu {
+                    Button {
+                        state.selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
+                    } label: {
+                        Label(
+                            state.activeVaultScope == "personal" ? "✓ Personal Vault" : "Personal Vault",
+                            systemImage: "person.crop.circle"
+                        )
+                    }
+
+                    if !state.orgs.isEmpty {
+                        Divider()
+                        Section("Organizations") {
+                            ForEach(state.orgs) { org in
+                                let scope = "org:\(org.id)"
+                                let role = VaultRole(rawValue: org.role.capitalized) ?? .member
+                                Button {
+                                    state.selectWorkspace(scope: scope, name: org.name, role: role)
+                                } label: {
+                                    Label(
+                                        state.activeVaultScope == scope ? "✓ \(org.name) (\(org.role))" : "\(org.name) (\(org.role))",
+                                        systemImage: "building.2"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if !state.orgTeams.isEmpty {
+                        Divider()
+                        Section("Nested Teams") {
+                            ForEach(state.orgTeams) { team in
+                                let scope = "team:\(team.id)"
+                                Button {
+                                    state.selectWorkspace(scope: scope, name: team.name, role: state.activeVaultRole)
+                                } label: {
+                                    Label(
+                                        state.activeVaultScope == scope ? "✓ \(team.name)" : team.name,
+                                        systemImage: "person.3"
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Divider()
+                    Button {
+                        state.activeSection = .orgsAndTeams
+                    } label: {
+                        Label("Manage Orgs & Teams…", systemImage: "slider.horizontal.3")
+                    }
+                    Button {
+                        state.accountModalVisible = true
+                    } label: {
+                        Label(state.isSignedIn ? "Account & Sync…" : "Sign In for Team Vaults…", systemImage: "person.badge.key")
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: state.activeVaultScope.hasPrefix("org:") ? "building.2" : (state.activeVaultScope.hasPrefix("team:") ? "person.3" : "person.crop.circle"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(state.activeVaultName)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(p.text.swiftUIColor)
+                                .lineLimit(1)
+                            Text(state.activeVaultRole.rawValue)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(p.muted.swiftUIColor)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(p.canvas.swiftUIColor)
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border.swiftUIColor, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
+                .menuStyle(.borderlessButton)
+                .help("Switch Personal, Organization, or Nested Team vault")
                 .padding(.bottom, 4)
                 Divider().overlay(p.border.swiftUIColor)
                 ForEach(SidebarSection.allCases) { sec in

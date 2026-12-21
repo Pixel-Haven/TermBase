@@ -1,4 +1,4 @@
-// TermBase Account, Organization, Nested Team & Vault Portal (OAuth2 PKCE S256 + Google Sign-In)
+// TermBase Account, Organization, Nested Team & Vault Portal — Operate Mode
 (function () {
   "use strict";
 
@@ -8,38 +8,67 @@
   const STORAGE_PROFILE_CACHE = "tb_portal_profile_cache";
   const STORAGE_PROVIDERS_CACHE = "tb_providers_cache";
   const STORAGE_ACTIVE_PANE = "tb_portal_active_pane";
+  const STORAGE_ACTIVE_WS = "tb_portal_active_ws";
+  const STORAGE_THEME = "tb_theme";
   const STORAGE_PKCE = "tb_pkce_tx";
   const AUTH_HINT_COOKIE = "tb_authed";
 
   const PANE_TITLES = {
     overview: "Overview",
-    devices: "Connected Devices",
-    sync: "Encrypted Sync Vaults",
-    orgs: "Orgs & Teams",
-    audit: "Compliance Audit Logs",
-    billing: "Plan & Swipe Billing",
-    selfhost: "Self-Host Setup",
+    members: "Members",
+    teams: "Teams",
+    devices: "Devices",
+    sync: "Sync Vaults",
+    audit: "Audit Logs",
+    billing: "Billing",
+    selfhost: "Self-Host",
   };
 
   const CAPABILITY_META = {
-    ai_free_relay_enabled: { title: "Cloudflare AI Relay", desc: "Daily free AI shell synthesis quota", color: "violet" },
-    billing_enabled: { title: "Swipe Billing", desc: "USD & MVR Pro/Team subscriptions", color: "emerald" },
-    donations_enabled: { title: "Open-Source Donations", desc: "Account-free Swipe supporter gifts", color: "amber" },
-    google_oauth_enabled: { title: "Google Sign-In", desc: "One-click Google OIDC authentication", color: "blue" },
-    oidc_sso_enabled: { title: "Enterprise OIDC SSO", desc: "Custom identity provider federation", color: "violet" },
-    ota_updates_enabled: { title: "Signed OTA Updates", desc: "Ed25519-verified desktop updates", color: "emerald" },
+    ai_free_relay_enabled: { title: "Cloudflare AI Relay", desc: "Daily free AI shell synthesis quota" },
+    billing_enabled: { title: "Swipe Billing", desc: "USD & MVR Pro/Team subscriptions" },
+    donations_enabled: { title: "Open-Source Donations", desc: "Account-free Swipe supporter gifts" },
+    google_oauth_enabled: { title: "Google Sign-In", desc: "One-click Google OIDC authentication" },
+    oidc_sso_enabled: { title: "Enterprise OIDC SSO", desc: "Custom identity provider federation" },
+    ota_updates_enabled: { title: "Signed OTA Updates", desc: "Ed25519-verified desktop updates" },
   };
 
   const state = {
     origin: loadOrigin(),
     session: loadSession(),
     me: null,
+    devices: [],
+    scopes: [],
+    invitations: [],
     orgs: [],
-    activeOrg: null,
+    orgDetailsById: {},
+    activeWorkspace: loadSavedWorkspace(), // { kind: "personal" } | { kind: "org", id } | { kind: "team", orgId, id }
+    activePane: "overview",
+    activeMemberTab: "active",
     currency: "USD",
     plans: [],
+    subscription: null,
     checkoutReady: false,
   };
+
+  function el(id) { return document.getElementById(id); }
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function slugify(str) {
+    return String(str || "")
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+  }
+  function computeInitials(label, fallback = "T") {
+    const src = String(label || fallback).trim();
+    const parts = src.split(/[\s@._-]+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return src.slice(0, 2).toUpperCase() || fallback;
+  }
 
   function setAuthHintCookie(signedIn) {
     try {
@@ -109,55 +138,318 @@
       }));
     } catch {}
   }
-  function computeInitials(email, displayName) {
-    const src = (displayName || email || "T").trim();
-    const parts = src.split(/[\s@._-]+/).filter(Boolean);
-    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-    return src.slice(0, 2).toUpperCase() || "T";
+  function loadSavedWorkspace() {
+    try {
+      const raw = localStorage.getItem(STORAGE_ACTIVE_WS);
+      if (!raw) return { kind: "personal" };
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.kind === "org" && parsed.id) return { kind: "org", id: String(parsed.id) };
+      if (parsed && parsed.kind === "team" && parsed.orgId && parsed.id) {
+        return { kind: "team", orgId: String(parsed.orgId), id: String(parsed.id) };
+      }
+    } catch {}
+    return { kind: "personal" };
   }
-  function syncIdentityChrome(email, displayName, profile) {
-    const initials = computeInitials(email, displayName);
-    ["portal-topbar-avatar", "portal-sidebar-avatar", "portal-hero-avatar"].forEach((id) => {
-      const node = el(id);
-      if (node) node.textContent = initials;
-    });
-    const se = el("portal-sidebar-email");
-    if (se) se.textContent = displayName || email || "TermBase Account";
-    const senv = el("portal-sidebar-env");
-    if (senv) senv.textContent = profile === "selfhosted" ? "Self-Hosted Server" : "TermBase Cloud";
+  function saveWorkspace(ws) {
+    state.activeWorkspace = ws;
+    try { localStorage.setItem(STORAGE_ACTIVE_WS, JSON.stringify(ws)); } catch {}
   }
+
   function setSyncing(syncing) {
     document.documentElement.classList.toggle("portal-syncing", Boolean(syncing));
   }
-  function activatePane(name, persist = true) {
-    const target = el(`pane-${name}`) ? name : "overview";
-    document.querySelectorAll(".portal-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.pane === target));
-    document.querySelectorAll(".portal-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${target}`));
-    const crumb = el("portal-breadcrumb-label");
-    if (crumb) crumb.textContent = PANE_TITLES[target] || "Overview";
-    if (target === "audit") loadAudit(false);
-    if (persist) {
-      try { sessionStorage.setItem(STORAGE_ACTIVE_PANE, target); } catch {}
-    }
-    el("portal-sidebar")?.classList.remove("open");
-  }
 
-  function el(id) { return document.getElementById(id); }
   function banner(msg, kind) {
     const b = el("portal-banner");
     if (!b) return;
     b.textContent = msg;
-    b.className = "alert-banner " + (kind === "error" ? "alert-err" : "alert-ok");
+    b.className = "alert-banner " + (kind === "error" ? "alert-error" : "alert-ok");
     b.style.display = "block";
   }
   function clearBanner() {
     const b = el("portal-banner");
     if (b) { b.style.display = "none"; b.textContent = ""; }
   }
-  function esc(s) {
-    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  // Native <dialog> Modals
+  function openModal(id) {
+    const dlg = el(id);
+    if (!dlg || typeof dlg.showModal !== "function") return;
+    closeWorkspacePopover();
+    dlg.showModal();
+    const first = dlg.querySelector("input:not([type=hidden]), select");
+    if (first) setTimeout(() => first.focus(), 20);
+  }
+  function closeModal(id) {
+    const dlg = el(id);
+    if (dlg && dlg.open) dlg.close();
   }
 
+  // Mobile Drawer
+  function setDrawerOpen(open) {
+    el("portal-sidebar")?.classList.toggle("drawer-open", Boolean(open));
+    el("nav-backdrop")?.classList.toggle("open", Boolean(open));
+    el("sidebar-toggle")?.setAttribute("aria-expanded", String(Boolean(open)));
+  }
+
+  // ================= Workspace / Org / Nested Team Switcher =================
+  function activeOrgId() {
+    if (state.activeWorkspace.kind === "org") return state.activeWorkspace.id;
+    if (state.activeWorkspace.kind === "team") return state.activeWorkspace.orgId;
+    return null;
+  }
+
+  function resolveWorkspaceMeta() {
+    if (state.activeWorkspace.kind === "org") {
+      const org = state.orgs.find((o) => o.id === state.activeWorkspace.id);
+      if (org) {
+        return {
+          kind: "org",
+          id: org.id,
+          orgId: org.id,
+          name: org.name,
+          slug: org.slug,
+          role: org.caller_role || "member",
+          sub: `Organization · ${org.caller_role || "member"}`,
+          avatar: computeInitials(org.name, "O"),
+          org,
+        };
+      }
+    } else if (state.activeWorkspace.kind === "team") {
+      const org = state.orgs.find((o) => o.id === state.activeWorkspace.orgId);
+      const det = state.orgDetailsById[state.activeWorkspace.orgId];
+      const team = det && (det.teams || []).find((t) => t.id === state.activeWorkspace.id);
+      if (org && team) {
+        return {
+          kind: "team",
+          id: team.id,
+          orgId: org.id,
+          name: team.name,
+          slug: team.slug,
+          role: org.caller_role || "member",
+          sub: `${org.name} · Team`,
+          avatar: computeInitials(team.name, "T"),
+          org,
+          team,
+        };
+      }
+    }
+    const label = state.me?.display_name || state.me?.email || "Personal";
+    const prof = state.me?.capabilities?.profile || "saas";
+    return {
+      kind: "personal",
+      id: "personal",
+      orgId: null,
+      name: "Personal",
+      slug: "personal",
+      role: "owner",
+      sub: prof === "selfhosted" ? "Self-Hosted account" : "Personal account",
+      avatar: computeInitials(label, "P"),
+    };
+  }
+
+  function validateWorkspaceSelection() {
+    if (state.activeWorkspace.kind === "org" && !state.orgs.some((o) => o.id === state.activeWorkspace.id)) {
+      saveWorkspace({ kind: "personal" });
+    } else if (state.activeWorkspace.kind === "team") {
+      const org = state.orgs.find((o) => o.id === state.activeWorkspace.orgId);
+      const det = state.orgDetailsById[state.activeWorkspace.orgId];
+      const hasTeam = det && (det.teams || []).some((t) => t.id === state.activeWorkspace.id);
+      if (!org) saveWorkspace({ kind: "personal" });
+      else if (det && !hasTeam) saveWorkspace({ kind: "org", id: org.id });
+    }
+  }
+
+  function updateWorkspaceChrome() {
+    const meta = resolveWorkspaceMeta();
+    if (el("ws-switcher-name")) el("ws-switcher-name").textContent = meta.name;
+    if (el("ws-switcher-role")) el("ws-switcher-role").textContent = meta.sub;
+    if (el("ws-switcher-avatar")) el("ws-switcher-avatar").textContent = meta.avatar;
+    if (el("topbar-ws-label")) el("topbar-ws-label").textContent = meta.name;
+
+    const isPersonal = meta.kind === "personal";
+    const isOrgOrTeam = meta.kind === "org" || meta.kind === "team";
+
+    if (el("nav-scope-heading")) {
+      el("nav-scope-heading").textContent = isPersonal ? "Personal" : (meta.kind === "org" ? "Organization" : "Team");
+    }
+    if (el("nav-teams-label")) {
+      el("nav-teams-label").textContent = isPersonal ? "Organizations" : "Teams";
+    }
+
+    document.querySelectorAll(".portal-nav-btn[data-scope-only]").forEach((btn) => {
+      const only = btn.dataset.scopeOnly;
+      const show = (only === "personal" && isPersonal) || (only === "org-team" && isOrgOrTeam);
+      btn.classList.toggle("is-hidden", !show);
+    });
+
+    const teamCountEl = el("nav-team-count");
+    if (teamCountEl) {
+      if (isPersonal) {
+        teamCountEl.textContent = String(state.orgs.length);
+      } else {
+        const det = state.orgDetailsById[meta.orgId];
+        teamCountEl.textContent = String(det ? (det.teams || []).length : 0);
+      }
+    }
+
+    const curBtn = document.querySelector(`.portal-nav-btn[data-pane="${state.activePane}"]`);
+    if (curBtn && curBtn.classList.contains("is-hidden")) {
+      activatePane(isPersonal ? "overview" : "members", false);
+    }
+
+    renderOverviewWorkspaceContext();
+  }
+
+  function renderWorkspacePopover() {
+    const pop = el("ws-popover");
+    if (!pop) return;
+    pop.innerHTML = "";
+    const meta = resolveWorkspaceMeta();
+
+    function addGroup(text) {
+      const g = document.createElement("div");
+      g.className = "ws-pop-group";
+      g.textContent = text;
+      pop.appendChild(g);
+    }
+    function addDivider() {
+      const d = document.createElement("div");
+      d.className = "ws-pop-divider";
+      pop.appendChild(d);
+    }
+    function addItem({ label, rightText, active, nested, isCreate, onClick }) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ws-pop-item" + (active ? " active" : "") + (nested ? " nested" : "") + (isCreate ? " ws-pop-create" : "");
+      btn.setAttribute("role", "menuitem");
+      const left = document.createElement("span");
+      left.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      left.textContent = label;
+      btn.appendChild(left);
+      if (rightText) {
+        const r = document.createElement("span");
+        r.className = "mono";
+        r.style.cssText = "font-size:12px;color:var(--p-muted);flex-shrink:0;";
+        r.textContent = rightText;
+        btn.appendChild(r);
+      } else if (active) {
+        const chk = document.createElement("span");
+        chk.textContent = "✓";
+        chk.style.cssText = "font-weight:800;flex-shrink:0;";
+        btn.appendChild(chk);
+      }
+      btn.addEventListener("click", () => {
+        closeWorkspacePopover();
+        onClick();
+      });
+      pop.appendChild(btn);
+    }
+
+    addGroup("Personal");
+    addItem({
+      label: "Personal account",
+      active: meta.kind === "personal",
+      onClick: () => selectWorkspace({ kind: "personal" }),
+    });
+
+    if (state.orgs.length > 0) {
+      addDivider();
+      addGroup("Organizations & Nested Teams");
+      for (const org of state.orgs) {
+        const isActiveOrg = meta.kind === "org" && meta.id === org.id;
+        addItem({
+          label: org.name,
+          rightText: isActiveOrg ? "✓" : org.caller_role,
+          active: isActiveOrg,
+          onClick: () => selectWorkspace({ kind: "org", id: org.id }),
+        });
+        const det = state.orgDetailsById[org.id];
+        const teams = (det && det.teams) || [];
+        for (const tm of teams) {
+          const isActiveTm = meta.kind === "team" && meta.id === tm.id;
+          addItem({
+            label: `↳ ${tm.name}`,
+            rightText: isActiveTm ? "✓" : "team",
+            active: isActiveTm,
+            nested: true,
+            onClick: () => selectWorkspace({ kind: "team", orgId: org.id, id: tm.id }),
+          });
+        }
+      }
+    }
+
+    addDivider();
+    addItem({
+      label: "+ Create organization",
+      isCreate: true,
+      onClick: () => openModal("modal-create-org"),
+    });
+    if (activeOrgId()) {
+      addItem({
+        label: "+ Create nested team",
+        isCreate: true,
+        onClick: () => openCreateTeamModal(),
+      });
+    }
+  }
+
+  function openWorkspacePopover(anchorEl) {
+    const pop = el("ws-popover");
+    if (!pop || !state.session?.access_token) return;
+    renderWorkspacePopover();
+    const rect = anchorEl.getBoundingClientRect();
+    pop.style.top = `${Math.min(window.innerHeight - 120, rect.bottom + 6)}px`;
+    pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 280, rect.left))}px`;
+    pop.classList.add("open");
+    el("ws-switcher-btn")?.setAttribute("aria-expanded", "true");
+    el("topbar-ws-btn")?.setAttribute("aria-expanded", "true");
+  }
+
+  function closeWorkspacePopover() {
+    el("ws-popover")?.classList.remove("open");
+    el("ws-switcher-btn")?.setAttribute("aria-expanded", "false");
+    el("topbar-ws-btn")?.setAttribute("aria-expanded", "false");
+  }
+
+  async function selectWorkspace(ws, targetPane) {
+    saveWorkspace(ws);
+    const oId = activeOrgId();
+    if (oId && !state.orgDetailsById[oId]) {
+      await fetchOrgDetail(oId);
+    }
+    updateWorkspaceChrome();
+    renderMembersPane();
+    renderTeamsPane();
+    renderSyncScopes();
+    if (targetPane) {
+      activatePane(targetPane);
+    } else if (ws.kind !== "personal" && state.activePane === "devices") {
+      activatePane("members");
+    } else if (state.activePane === "audit") {
+      loadAudit(false);
+    }
+  }
+
+  function activatePane(name, persist = true) {
+    const target = el(`pane-${name}`) ? name : "overview";
+    state.activePane = target;
+    document.querySelectorAll(".portal-nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.pane === target));
+    document.querySelectorAll(".portal-pane").forEach((p) => p.classList.toggle("active", p.id === `pane-${target}`));
+    const crumb = el("portal-breadcrumb-label");
+    if (crumb) {
+      crumb.textContent = (target === "teams" && state.activeWorkspace.kind === "personal")
+        ? "Organizations"
+        : (PANE_TITLES[target] || "Overview");
+    }
+    if (target === "audit") loadAudit(false);
+    if (persist) {
+      try { sessionStorage.setItem(STORAGE_ACTIVE_PANE, target); } catch {}
+    }
+    setDrawerOpen(false);
+  }
+
+  // ================= OAuth2 PKCE & API =================
   function randomB64URL(bytesLen) {
     const arr = new Uint8Array(bytesLen);
     crypto.getRandomValues(arr);
@@ -167,9 +459,7 @@
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
     return btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
-  function redirectURI() {
-    return location.origin + location.pathname;
-  }
+  function redirectURI() { return location.origin + location.pathname; }
 
   async function apiFetch(path, opts = {}) {
     const headers = Object.assign({ Accept: "application/json" }, opts.headers || {});
@@ -199,8 +489,7 @@
         body: form.toString(),
       });
       if (!resp.ok) { saveSession(null); return false; }
-      const tok = await resp.json();
-      saveSession(tok);
+      saveSession(await resp.json());
       return true;
     } catch { return false; }
   }
@@ -233,21 +522,12 @@
     if (!code && !err) return false;
 
     history.replaceState({}, document.title, location.pathname);
-    if (err) {
-      banner(q.get("error_description") || `Sign-in error: ${err}`, "error");
-      return true;
-    }
+    if (err) { banner(q.get("error_description") || `Sign-in error: ${err}`, "error"); return true; }
     const rawTx = sessionStorage.getItem(STORAGE_PKCE);
     sessionStorage.removeItem(STORAGE_PKCE);
-    if (!rawTx) {
-      banner("Sign-in session expired. Please try again.", "error");
-      return true;
-    }
+    if (!rawTx) { banner("Sign-in session expired. Please try again.", "error"); return true; }
     const tx = JSON.parse(rawTx);
-    if (tx.state !== returnedState) {
-      banner("OAuth state mismatch. Sign-in aborted.", "error");
-      return true;
-    }
+    if (tx.state !== returnedState) { banner("OAuth state mismatch. Sign-in aborted.", "error"); return true; }
     state.origin = tx.origin;
     const form = new URLSearchParams({
       grant_type: "authorization_code",
@@ -273,7 +553,7 @@
 
   async function checkServerAndProviders() {
     const pill = el("server-health-pill");
-    if (pill) { pill.textContent = "Checking…"; pill.className = "badge badge-neutral mono"; }
+    if (pill) { pill.textContent = "Checking…"; pill.className = "pill mono"; }
     try {
       const [hz, prov] = await Promise.all([
         fetch(`${state.origin}/healthz`),
@@ -281,12 +561,12 @@
       ]);
       if (!hz.ok) throw new Error(`HTTP ${hz.status}`);
       const h = await hz.json();
-      if (pill) { pill.textContent = `OK · ${h.profile}`; pill.className = "badge mono"; }
+      if (pill) { pill.textContent = `Ready · ${h.profile}`; pill.className = "pill pill-accent mono"; }
       const googleOn = Boolean(prov && prov.ok && (await prov.json()).google);
       document.documentElement.classList.toggle("portal-google-ready", googleOn);
       try { localStorage.setItem(STORAGE_PROVIDERS_CACHE, JSON.stringify({ origin: state.origin, google: googleOn })); } catch {}
     } catch {
-      if (pill) { pill.textContent = "Unreachable"; pill.className = "badge badge-danger mono"; }
+      if (pill) { pill.textContent = "Unreachable"; pill.className = "pill pill-danger mono"; }
       document.documentElement.classList.remove("portal-google-ready");
     }
   }
@@ -296,7 +576,7 @@
     document.documentElement.classList.toggle("portal-authed", authed);
     document.body.classList.toggle("portal-authed", authed);
     document.title = authed ? "Account Portal — TermBase" : "Sign In — TermBase";
-    if (!authed) syncIdentityChrome("", "", "");
+    if (!authed) closeWorkspacePopover();
   }
 
   function preHydrateFromCache() {
@@ -305,24 +585,25 @@
     setAuthHintCookie(true);
     const cached = loadCachedProfile();
     if (cached) {
-      el("portal-user-pill").textContent = cached.email;
-      el("portal-profile-badge").textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "Cloud";
-      el("ov-email").textContent = cached.display_name ? `${cached.display_name} (${cached.email})` : cached.email;
+      if (el("portal-user-pill")) el("portal-user-pill").textContent = cached.email;
+      if (el("portal-topbar-avatar")) el("portal-topbar-avatar").textContent = computeInitials(cached.display_name || cached.email, "T");
+      if (el("ov-email")) el("ov-email").textContent = cached.display_name ? `${cached.display_name} (${cached.email})` : cached.email;
       const accEl = el("ov-account-id");
       if (accEl && cached.account_id) { accEl.textContent = cached.account_id; accEl.dataset.rawId = cached.account_id; }
-      el("ov-profile").textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "TermBase Cloud";
-      el("ov-server-url").textContent = state.origin;
-      syncIdentityChrome(cached.email, cached.display_name, cached.profile);
+      if (el("ov-profile")) el("ov-profile").textContent = cached.profile === "selfhosted" ? "Self-Hosted" : "TermBase Cloud";
+      if (el("ov-server-url")) el("ov-server-url").textContent = state.origin;
     }
+    updateWorkspaceChrome();
     const hashPane = (location.hash || "").replace(/^#/, "").toLowerCase();
     const savedPane = (() => { try { return sessionStorage.getItem(STORAGE_ACTIVE_PANE); } catch { return null; } })();
     const initial = (hashPane === "teams" || hashPane === "orgs")
-      ? "orgs"
+      ? "teams"
       : (hashPane && el(`pane-${hashPane}`) ? hashPane : (savedPane || "overview"));
     activatePane(initial, false);
     return true;
   }
 
+  // ================= Load Live Data =================
   async function loadAll() {
     if (!state.session?.access_token) { setSyncing(false); setAuthedUI(false); return; }
     setSyncing(true);
@@ -341,123 +622,230 @@
       state.me = await meRes.json();
       saveCachedProfile(state.me);
       setAuthedUI(true);
+
       const prof = state.me.capabilities?.profile || "saas";
-      const profLabel = prof === "selfhosted" ? "Self-Hosted" : "TermBase Cloud";
-      el("portal-user-pill").textContent = state.me.email;
-      el("portal-profile-badge").textContent = prof === "selfhosted" ? "Self-Hosted" : "Cloud";
-      el("ov-email").textContent = state.me.display_name ? `${state.me.display_name} (${state.me.email})` : state.me.email;
+      if (el("portal-user-pill")) el("portal-user-pill").textContent = state.me.email;
+      if (el("portal-topbar-avatar")) el("portal-topbar-avatar").textContent = computeInitials(state.me.display_name || state.me.email, "T");
+      if (el("ov-email")) el("ov-email").textContent = state.me.display_name ? `${state.me.display_name} (${state.me.email})` : state.me.email;
       const accEl = el("ov-account-id");
-      accEl.textContent = state.me.account_id;
-      accEl.dataset.rawId = state.me.account_id;
-      el("ov-profile").textContent = profLabel;
-      el("ov-server-url").textContent = state.origin;
-      syncIdentityChrome(state.me.email, state.me.display_name, prof);
+      if (accEl) { accEl.textContent = state.me.account_id; accEl.dataset.rawId = state.me.account_id; }
+      if (el("ov-profile")) el("ov-profile").textContent = prof === "selfhosted" ? "Self-Hosted" : "TermBase Cloud";
+      if (el("ov-server-url")) el("ov-server-url").textContent = state.origin;
 
-      const featEl = el("ov-features");
-      featEl.innerHTML = Object.entries(state.me.capabilities || {}).filter(([k]) => k !== "profile").map(([k, v]) => {
-        const meta = CAPABILITY_META[k] || { title: k.replace(/_/g, " "), desc: k, color: "emerald" };
-        const iconStyle = v ? "" : 'style="background:var(--tb-hover);color:var(--tb-muted);border-color:var(--tb-border);"';
-        const svg = v
-          ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>'
-          : '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="16" y2="12"/></svg>';
-        return `<div class="portal-feature-card">
-          <div class="portal-feature-left">
-            <span class="portal-tile-icon sm ${v ? meta.color : ""}" style="width:28px;height:28px;" ${iconStyle}>${svg}</span>
-            <div style="min-width:0;">
-              <div class="portal-feature-name">${esc(meta.title)}</div>
-              <div class="portal-feature-desc">${esc(meta.desc)}</div>
-            </div>
-          </div>
-          <span class="portal-status-pill ${v ? "on" : "off"}"><span class="portal-status-dot"></span><span>${v ? "Active" : "Off"}</span></span>
-        </div>`;
-      }).join("");
-
+      renderCapabilities();
       await Promise.all([loadJWKS(), loadDevices(), loadSync(), loadOrgs(), loadIncomingInvitations(), loadDiscovery(), loadBilling()]);
+      validateWorkspaceSelection();
+      updateWorkspaceChrome();
+      renderMembersPane();
+      renderTeamsPane();
+      renderSyncScopes();
+      if (state.activePane === "audit") await loadAudit(false);
     } finally {
       setSyncing(false);
     }
+  }
+
+  function renderCapabilities() {
+    const featEl = el("ov-features");
+    if (!featEl || !state.me) return;
+    const entries = Object.entries(state.me.capabilities || {}).filter(([k]) => k !== "profile");
+    featEl.innerHTML = entries.map(([k, v]) => {
+      const meta = CAPABILITY_META[k] || { title: k.replace(/_/g, " "), desc: k };
+      return `<div class="list-row">
+        <div>
+          <div class="list-row-title">${esc(meta.title)}</div>
+          <div class="list-row-sub">${esc(meta.desc)}</div>
+        </div>
+        <span class="pill ${v ? "pill-accent" : ""}">${v ? "Enabled" : "Off"}</span>
+      </div>`;
+    }).join("");
+  }
+
+  function renderOverviewWorkspaceContext() {
+    const meta = resolveWorkspaceMeta();
+    const title = el("ov-title");
+    const sub = el("ov-subtitle");
+    const primBtn = el("ov-primary-cta");
+    const secBtn = el("ov-secondary-cta");
+    const cells = document.querySelectorAll("#ov-summary-strip .summary-cell");
+
+    if (meta.kind === "org" || meta.kind === "team") {
+      const det = state.orgDetailsById[meta.orgId];
+      const memberCount = det ? (det.members || []).length : 1;
+      const teamCount = det ? (det.teams || []).length : 0;
+      const scopedCount = getScopedSyncVaults().length;
+
+      if (title) title.textContent = meta.name;
+      if (sub) sub.textContent = meta.kind === "org"
+        ? `Organization workspace · ${meta.slug} · Your role: ${meta.role}`
+        : `Nested team inside ${meta.org.name} · ${meta.slug}`;
+      if (primBtn) {
+        primBtn.textContent = "Invite member";
+        primBtn.onclick = () => openInviteModal();
+      }
+      if (secBtn) {
+        secBtn.textContent = "New nested team";
+        secBtn.onclick = () => openCreateTeamModal();
+      }
+      if (cells[0]) cells[0].dataset.jumpPane = "members";
+      if (el("sum-1-label")) el("sum-1-label").textContent = "Members";
+      if (el("sum-1-val")) el("sum-1-val").textContent = String(memberCount);
+      if (el("sum-1-note")) el("sum-1-note").textContent = "Manage access";
+
+      if (cells[1]) cells[1].dataset.jumpPane = "sync";
+      if (el("sum-2-label")) el("sum-2-label").textContent = "Sync Vaults";
+      if (el("sum-2-val")) el("sum-2-val").textContent = String(scopedCount);
+      if (el("sum-2-note")) el("sum-2-note").textContent = "Suite tb1 encrypted";
+
+      if (cells[2]) cells[2].dataset.jumpPane = "teams";
+      if (el("sum-3-label")) el("sum-3-label").textContent = "Nested Teams";
+      if (el("sum-3-val")) el("sum-3-val").textContent = String(teamCount);
+      if (el("sum-3-note")) el("sum-3-note").textContent = "Team sub-vaults";
+    } else {
+      if (title) title.textContent = "Overview";
+      if (sub) sub.textContent = state.me?.email ? `Signed in as ${state.me.email}` : "Your personal TermBase workspace.";
+      if (primBtn) {
+        primBtn.textContent = "Copy desktop token";
+        primBtn.onclick = () => copyDesktopToken();
+      }
+      if (secBtn) {
+        secBtn.textContent = "New organization";
+        secBtn.onclick = () => openModal("modal-create-org");
+      }
+      if (cells[0]) cells[0].dataset.jumpPane = "devices";
+      if (el("sum-1-label")) el("sum-1-label").textContent = "Devices";
+      if (el("sum-1-val")) el("sum-1-val").textContent = String(state.devices.length);
+      if (el("sum-1-note")) el("sum-1-note").textContent = "Linked SSH & RDP clients";
+
+      if (cells[1]) cells[1].dataset.jumpPane = "sync";
+      if (el("sum-2-label")) el("sum-2-label").textContent = "Sync Vaults";
+      if (el("sum-2-val")) el("sum-2-val").textContent = String(state.scopes.length);
+      if (el("sum-2-note")) el("sum-2-note").textContent = "Suite tb1 encrypted";
+
+      if (cells[2]) cells[2].dataset.jumpPane = "teams";
+      if (el("sum-3-label")) el("sum-3-label").textContent = "Organizations";
+      if (el("sum-3-val")) el("sum-3-val").textContent = String(state.orgs.length);
+      if (el("sum-3-note")) el("sum-3-note").textContent = state.invitations.length ? `${state.invitations.length} pending invite(s)` : "Nested team vaults";
+    }
+
+    const planCode = state.subscription?.plan_code || (state.me?.capabilities?.profile === "selfhosted" ? "Self-Hosted" : "Free");
+    if (el("sum-4-val")) el("sum-4-val").textContent = planCode === "free" ? "Free" : planCode.replace(/^./, (c) => c.toUpperCase());
   }
 
   async function loadJWKS() {
     const r = await apiFetch("/v2/entitlement-keys");
     if (!r.ok) return;
     const j = await r.json();
-    el("ov-jwks-count").textContent = `${(j.keys || []).length} Ed25519 key`;
-    el("ov-jwks-kid").textContent = j.keys?.[0]?.kid || "—";
+    const count = (j.keys || []).length;
+    if (el("ov-jwks-count")) el("ov-jwks-count").textContent = `${count} key${count === 1 ? "" : "s"}`;
+    if (el("ov-jwks-kid")) el("ov-jwks-kid").textContent = j.keys?.[0]?.kid ? `kid: ${j.keys[0].kid}` : "—";
   }
 
   async function loadDevices() {
     const r = await apiFetch("/v2/devices");
     if (!r.ok) return;
-    const d = (await r.json()).devices || [];
-    el("nav-device-count").textContent = String(d.length);
-    el("devices-count-label").textContent = String(d.length);
-    if (el("kpi-devices")) el("kpi-devices").textContent = String(d.length);
+    state.devices = (await r.json()).devices || [];
+    if (el("nav-device-count")) el("nav-device-count").textContent = String(state.devices.length);
     const tb = el("devices-tbody");
-    if (!d.length) { tb.innerHTML = '<tr><td colspan="6" class="null">No devices registered yet. Sign in from macOS, Linux, or Windows to link this account.</td></tr>'; return; }
-    tb.innerHTML = d.map((dev) => `<tr>
+    if (!tb) return;
+    if (!state.devices.length) {
+      tb.innerHTML = '<tr><td colspan="6"><div class="empty-state"><h3>No devices linked yet</h3><p>Sign in from TermBase on macOS, Linux, or Windows to link this account and sync SSH &amp; RDP vaults.</p></div></td></tr>';
+      return;
+    }
+    tb.innerHTML = state.devices.map((dev) => `<tr>
       <td><strong>${esc(dev.name)}</strong></td>
       <td class="mono">${esc(dev.platform)}</td>
-      <td class="mono">${esc(dev.os_version)} · v${esc(dev.app_version)}</td>
-      <td><span class="badge ${dev.revoked_at ? "badge-danger" : ""} mono">${dev.revoked_at ? "REVOKED" : "ACTIVE"}</span></td>
-      <td class="mono">${esc((dev.last_seen_at || "").slice(0, 19).replace("T", " "))}</td>
-      <td>${dev.revoked_at ? "—" : `<button class="btn btn-sm btn-danger" data-revoke-dev="${esc(dev.id)}" type="button">Revoke</button>`}</td>
+      <td class="mono cell-muted">${esc(dev.os_version)} · v${esc(dev.app_version)}</td>
+      <td><span class="pill ${dev.revoked_at ? "pill-danger" : "pill-accent"} mono">${dev.revoked_at ? "Revoked" : "Active"}</span></td>
+      <td class="mono cell-muted">${esc((dev.last_seen_at || "").slice(0, 16).replace("T", " "))}</td>
+      <td class="cell-actions">${dev.revoked_at ? '<span class="cell-muted">—</span>' : `<button class="btn btn-sm btn-danger" data-revoke-dev="${esc(dev.id)}" type="button">Revoke</button>`}</td>
     </tr>`).join("");
     tb.querySelectorAll("[data-revoke-dev]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const res = await apiFetch(`/v2/devices/${encodeURIComponent(btn.dataset.revokeDev)}`, { method: "DELETE" });
-        if (res.ok) { banner("Device revoked.", "ok"); loadDevices(); }
+        if (res.ok) { banner("Device revoked.", "ok"); await loadDevices(); renderOverviewWorkspaceContext(); }
       });
     });
+  }
+
+  function getScopedSyncVaults() {
+    if (state.activeWorkspace.kind === "org") {
+      const oId = state.activeWorkspace.id;
+      const det = state.orgDetailsById[oId];
+      const allowed = new Set([`org:${oId}`]);
+      for (const tm of (det && det.teams) || []) {
+        if (tm.sync_scope) allowed.add(tm.sync_scope);
+        allowed.add(`team:${tm.id}`);
+      }
+      const matched = state.scopes.filter((s) => allowed.has(s.scope));
+      return matched.length ? matched : state.scopes;
+    }
+    if (state.activeWorkspace.kind === "team") {
+      const det = state.orgDetailsById[state.activeWorkspace.orgId];
+      const tm = det && (det.teams || []).find((t) => t.id === state.activeWorkspace.id);
+      const scope = (tm && tm.sync_scope) || `team:${state.activeWorkspace.id}`;
+      const matched = state.scopes.filter((s) => s.scope === scope);
+      return matched.length ? matched : state.scopes;
+    }
+    return state.scopes;
   }
 
   async function loadSync() {
     const r = await apiFetch("/v2/sync/scopes");
     if (!r.ok) return;
-    el("sync-etag-badge").textContent = r.headers.get("ETag") || "ETag";
-    const scopes = (await r.json()).scopes || [];
-    el("nav-scope-count").textContent = String(scopes.length);
-    if (el("kpi-scopes")) el("kpi-scopes").textContent = String(scopes.length);
-    el("sync-tbody").innerHTML = scopes.length ? scopes.map((s) => `<tr>
+    state.scopes = (await r.json()).scopes || [];
+    renderSyncScopes();
+  }
+
+  function renderSyncScopes() {
+    const scopes = getScopedSyncVaults();
+    if (el("nav-scope-count")) el("nav-scope-count").textContent = String(scopes.length);
+    const tb = el("sync-tbody");
+    if (!tb) return;
+    tb.innerHTML = scopes.length ? scopes.map((s) => `<tr>
       <td class="mono"><strong>${esc(s.scope)}</strong></td>
       <td class="mono">${esc(s.role)}</td>
       <td class="mono">${esc(s.epoch)}</td>
       <td class="mono">${esc(s.head_revision)}</td>
-      <td><span class="badge ${s.vault_key_rotation_required ? "badge-warn" : "badge-neutral"} mono">${s.vault_key_rotation_required ? "ROTATE KEY" : "CURRENT"}</span></td>
-    </tr>`).join("") : '<tr><td colspan="5" class="null">No sync scopes found.</td></tr>';
+      <td class="cell-actions"><span class="pill ${s.vault_key_rotation_required ? "pill-warn" : "pill-accent"} mono">${s.vault_key_rotation_required ? "Rotate key" : "Current"}</span></td>
+    </tr>`).join("") : '<tr><td colspan="5" class="cell-muted" style="text-align:center;padding:28px;">No sync vaults active yet.</td></tr>';
   }
 
   async function loadIncomingInvitations() {
     const r = await apiFetch("/v2/invitations");
     if (!r.ok) return;
-    const invs = (await r.json()).invitations || [];
-    const card = el("incoming-invites-card");
-    card.style.display = invs.length ? "block" : "none";
-    el("incoming-invites-badge").textContent = `${invs.length} pending`;
-    const kpiOrgSub = el("kpi-orgs-sub");
-    if (kpiOrgSub) {
-      kpiOrgSub.textContent = invs.length ? `${invs.length} pending invite(s) →` : "Nested team vaults →";
-      kpiOrgSub.style.color = invs.length ? "var(--tb-emerald)" : "";
-    }
+    state.invitations = (await r.json()).invitations || [];
+    const strip = el("incoming-invites-strip");
+    const countEl = el("incoming-invites-count");
     const tb = el("incoming-invites-tbody");
-    tb.innerHTML = invs.map((i) => `<tr>
-      <td class="mono">${esc(i.kind.toUpperCase())}</td>
+    if (!strip || !tb) return;
+    if (!state.invitations.length) {
+      strip.classList.remove("visible");
+      tb.innerHTML = "";
+      return;
+    }
+    strip.classList.add("visible");
+    if (countEl) countEl.textContent = String(state.invitations.length);
+    tb.innerHTML = state.invitations.map((i) => `<tr>
       <td><strong>${esc(i.organization_name)}${i.team_name ? ` / ${esc(i.team_name)}` : ""}</strong></td>
+      <td><span class="pill pill-accent mono">${esc(i.kind === "org" ? "Organization" : "Team")}</span></td>
       <td class="mono">${esc(i.role)}</td>
-      <td>${esc(i.inviter_email || i.inviter_name || "Admin")}</td>
-      <td style="display:flex;gap:6px;">
-        <button class="btn btn-sm btn-primary" data-acc-kind="${esc(i.kind)}" data-acc-id="${esc(i.id)}" type="button">Accept</button>
-        <button class="btn btn-sm btn-danger" data-dec-kind="${esc(i.kind)}" data-dec-id="${esc(i.id)}" type="button">Decline</button>
+      <td class="cell-muted">${esc(i.inviter_email || i.inviter_name || "Admin")}</td>
+      <td class="cell-actions">
+        <div style="display:inline-flex;gap:6px;">
+          <button class="btn btn-sm btn-primary" data-acc-kind="${esc(i.kind)}" data-acc-id="${esc(i.id)}" type="button">Accept</button>
+          <button class="btn btn-sm" data-dec-kind="${esc(i.kind)}" data-dec-id="${esc(i.id)}" type="button">Decline</button>
+        </div>
       </td>
     </tr>`).join("");
     tb.querySelectorAll("[data-acc-id]").forEach((b) => b.addEventListener("click", async () => {
-      const res = await apiFetch(`/v2/invitations/${b.dataset.accKind}/${b.dataset.accId}/accept`, { method: "POST" });
-      if (res.ok) { banner("Invitation accepted! Vault scope provisioned.", "ok"); await Promise.all([loadIncomingInvitations(), loadOrgs(), loadSync()]); }
+      const res = await apiFetch(`/v2/invitations/${encodeURIComponent(b.dataset.accKind)}/${encodeURIComponent(b.dataset.accId)}/accept`, { method: "POST" });
+      if (res.ok) { banner("Invitation accepted! Vault scope provisioned.", "ok"); await loadAll(); }
       else banner("Could not accept invitation.", "error");
     }));
     tb.querySelectorAll("[data-dec-id]").forEach((b) => b.addEventListener("click", async () => {
-      const res = await apiFetch(`/v2/invitations/${b.dataset.decKind}/${b.dataset.decId}/decline`, { method: "POST" });
-      if (res.ok) { banner("Invitation declined.", "ok"); loadIncomingInvitations(); }
+      const res = await apiFetch(`/v2/invitations/${encodeURIComponent(b.dataset.decKind)}/${encodeURIComponent(b.dataset.decId)}/decline`, { method: "POST" });
+      if (res.ok) { banner("Invitation declined.", "ok"); await loadIncomingInvitations(); renderOverviewWorkspaceContext(); }
     }));
   }
 
@@ -465,110 +853,245 @@
     const r = await apiFetch("/v2/orgs");
     if (!r.ok) return;
     state.orgs = (await r.json()).organizations || [];
-    el("nav-org-count").textContent = String(state.orgs.length);
-    if (el("kpi-orgs")) el("kpi-orgs").textContent = String(state.orgs.length);
-    const auditSel = el("audit-org-select");
-    auditSel.innerHTML = state.orgs.map((o) => `<option value="${esc(o.id)}">${esc(o.name)} (${esc(o.slug)})</option>`).join("");
+    // Pre-fetch org details (up to 8 orgs in parallel) so the Workspace Switcher immediately shows all nested teams!
+    await Promise.all(state.orgs.slice(0, 8).map((o) => fetchOrgDetail(o.id)));
+  }
 
-    const tb = el("orgs-tbody");
-    if (!state.orgs.length) {
-      tb.innerHTML = '<tr><td colspan="5" class="null">No organizations yet. Create one above.</td></tr>';
-      el("org-detail-card").style.display = "none";
+  async function fetchOrgDetail(orgId) {
+    const r = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}`);
+    if (!r.ok) return null;
+    const detail = await r.json();
+    state.orgDetailsById[orgId] = detail;
+    return detail;
+  }
+
+  function openCreateTeamModal() {
+    const oId = activeOrgId();
+    if (!oId) return;
+    const det = state.orgDetailsById[oId];
+    const teams = (det && det.teams) || [];
+    const parentSel = el("team-parent");
+    if (parentSel) {
+      parentSel.innerHTML = '<option value="">Top-level team</option>' + teams.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
+      if (state.activeWorkspace.kind === "team") {
+        parentSel.value = state.activeWorkspace.id;
+      }
+    }
+    openModal("modal-create-team");
+  }
+
+  function openInviteModal() {
+    const oId = activeOrgId();
+    if (!oId) return;
+    const meta = resolveWorkspaceMeta();
+    const det = state.orgDetailsById[oId];
+    const teams = (det && det.teams) || [];
+    if (el("modal-invite-title")) el("modal-invite-title").textContent = `Invite member to ${meta.name}`;
+    const invTeamSel = el("invite-team");
+    if (invTeamSel) {
+      invTeamSel.innerHTML = '<option value="">Whole organization</option>' + teams.map((t) => `<option value="${esc(t.id)}">Team: ${esc(t.name)}</option>`).join("");
+      if (state.activeWorkspace.kind === "team") {
+        invTeamSel.value = state.activeWorkspace.id;
+      }
+    }
+    openModal("modal-invite-member");
+  }
+
+  function renderMembersPane() {
+    const oId = activeOrgId();
+    const mBody = el("workspace-members-tbody");
+    const iBody = el("workspace-invites-tbody");
+    if (!oId || !mBody || !iBody) return;
+    const det = state.orgDetailsById[oId];
+    if (!det) {
+      mBody.innerHTML = '<tr><td colspan="3" class="cell-muted" style="text-align:center;padding:28px;">Loading members…</td></tr>';
       return;
     }
-    tb.innerHTML = state.orgs.map((o) => `<tr>
-      <td><strong>${esc(o.name)}</strong></td>
-      <td class="mono">${esc(o.slug)}</td>
-      <td class="mono">${esc(o.caller_role)}</td>
-      <td class="mono">${esc(o.seat_limit)}</td>
-      <td><button class="btn btn-sm" data-open-org="${esc(o.id)}" type="button">Manage</button></td>
-    </tr>`).join("");
-    tb.querySelectorAll("[data-open-org]").forEach((b) => b.addEventListener("click", () => openOrg(b.dataset.openOrg)));
-    if (state.activeOrg) {
-      const stillExists = state.orgs.find((o) => o.id === state.activeOrg);
-      if (stillExists) await openOrg(state.activeOrg);
+    const meta = resolveWorkspaceMeta();
+    const isAdmin = det.caller_role === "owner" || det.caller_role === "admin";
+    const members = det.members || [];
+    const invites = det.invitations || [];
+    const teams = det.teams || [];
+    const teamById = Object.fromEntries(teams.map((t) => [t.id, t.name]));
+    const myEmail = (state.me?.email || "").toLowerCase();
+
+    if (el("members-title")) el("members-title").textContent = `${meta.name} · Members`;
+    if (el("members-sub")) el("members-sub").textContent = meta.kind === "team"
+      ? `Organization members of ${det.name}. Invite directly into ${meta.name} using the button on the right.`
+      : `Manage who has access to ${det.name}'s encrypted SSH & RDP vaults.`;
+    if (el("btn-open-invite-modal")) el("btn-open-invite-modal").style.display = isAdmin ? "inline-flex" : "none";
+    if (el("nav-member-count")) el("nav-member-count").textContent = String(members.length);
+    if (el("tab-active-member-count")) el("tab-active-member-count").textContent = String(members.length);
+    if (el("tab-pending-invite-count")) el("tab-pending-invite-count").textContent = String(invites.length);
+
+    mBody.innerHTML = members.map((m) => {
+      const isSelf = (m.email || "").toLowerCase() === myEmail;
+      const initials = computeInitials(m.email, "U");
+      const roleBadge = `<span class="pill ${m.role === "owner" ? "pill-accent" : ""} mono">${esc(m.role)}</span>`;
+      const actionCell = isSelf
+        ? '<span class="pill">You</span>'
+        : (isAdmin ? `<button class="btn btn-sm btn-danger" data-rem-mem="${esc(m.id)}" type="button">Remove</button>` : '<span class="cell-muted">—</span>');
+      return `<tr>
+        <td><div class="cell-user"><span class="avatar">${esc(initials)}</span><span>${esc(m.email)}</span></div></td>
+        <td>${roleBadge}</td>
+        <td class="cell-actions">${actionCell}</td>
+      </tr>`;
+    }).join("");
+
+    mBody.querySelectorAll("[data-rem-mem]").forEach((b) => b.addEventListener("click", async () => {
+      const res = await apiFetch(`/v2/orgs/${encodeURIComponent(oId)}/members/${encodeURIComponent(b.dataset.remMem)}`, { method: "DELETE" });
+      if (res.ok) {
+        banner("Member removed & Vault Key rotation flagged.", "ok");
+        await fetchOrgDetail(oId);
+        renderMembersPane();
+        renderOverviewWorkspaceContext();
+      } else {
+        const p = await res.json().catch(() => ({}));
+        banner(p.detail || "Could not remove member.", "error");
+      }
+    }));
+
+    if (!invites.length) {
+      iBody.innerHTML = `<tr><td colspan="4"><div class="empty-state"><h3>No pending invitations</h3><p>Invite teammates by email to share encrypted SSH &amp; RDP vaults.</p>${isAdmin ? '<button class="btn btn-primary btn-sm" type="button" id="empty-invite-btn">Invite member</button>' : ""}</div></td></tr>`;
+      el("empty-invite-btn")?.addEventListener("click", () => openInviteModal());
+    } else {
+      iBody.innerHTML = invites.map((i) => `<tr>
+        <td>${esc(i.email)}</td>
+        <td class="mono">${esc(i.role)}</td>
+        <td><span class="pill mono">${i.team_id ? esc("Team: " + (teamById[i.team_id] || "team")) : "Organization"}</span></td>
+        <td class="cell-actions">${isAdmin ? `<button class="btn btn-sm btn-danger" data-rev-inv="${esc(i.id)}" type="button">Revoke</button>` : '<span class="cell-muted">—</span>'}</td>
+      </tr>`).join("");
+      iBody.querySelectorAll("[data-rev-inv]").forEach((b) => b.addEventListener("click", async () => {
+        const res = await apiFetch(`/v2/orgs/${encodeURIComponent(oId)}/invitations/${encodeURIComponent(b.dataset.revInv)}`, { method: "DELETE" });
+        if (res.ok) {
+          banner("Invitation revoked.", "ok");
+          await fetchOrgDetail(oId);
+          renderMembersPane();
+        }
+      }));
     }
   }
 
-  async function openOrg(orgId) {
-    state.activeOrg = orgId;
-    const r = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}`);
-    if (!r.ok) return;
-    const detail = await r.json();
-    el("org-detail-card").style.display = "block";
-    el("org-detail-title").textContent = `${detail.name} (${detail.caller_role})`;
-    el("org-detail-scope").textContent = `org:${detail.id}`;
+  function renderTeamsPane() {
+    const meta = resolveWorkspaceMeta();
+    const head = el("teams-table-head");
+    const tb = el("workspace-teams-tbody");
+    const newOrgBtn = el("btn-open-create-org-modal");
+    const newTeamBtn = el("btn-open-create-team-modal");
+    if (!tb || !head) return;
 
-    el("org-members-tbody").innerHTML = (detail.members || []).map((m) => `<tr>
-      <td>${esc(m.email)}</td><td class="mono">${esc(m.role)}</td>
-      <td><button class="btn btn-sm btn-danger" data-rem-mem="${esc(m.id)}" type="button">Remove</button></td>
-    </tr>`).join("");
-    el("org-members-tbody").querySelectorAll("[data-rem-mem]").forEach((b) => b.addEventListener("click", async () => {
-      const res = await apiFetch(`/v2/orgs/${orgId}/members/${b.dataset.remMem}`, { method: "DELETE" });
-      if (res.ok) { banner("Member removed & Vault Key rotation flagged.", "ok"); openOrg(orgId); }
-      else { const p = await res.json().catch(() => ({})); banner(p.detail || "Step-up auth may be required.", "error"); }
-    }));
+    if (meta.kind === "personal") {
+      if (el("teams-page-title")) el("teams-page-title").textContent = "Organizations";
+      if (el("teams-page-sub")) el("teams-page-sub").textContent = "Open an organization to manage members, nested teams, and compliance audit logs, or switch anytime from the top-left menu.";
+      newOrgBtn?.classList.remove("is-hidden");
+      newTeamBtn?.classList.add("is-hidden");
+      head.innerHTML = '<th>Organization</th><th>Slug</th><th>Your role</th><th>Seat limit</th><th class="cell-actions">Action</th>';
 
-    el("org-invites-tbody").innerHTML = (detail.invitations || []).length ? detail.invitations.map((i) => `<tr>
-      <td>${esc(i.email)}</td><td class="mono">${esc(i.role)}</td>
-      <td class="mono">${i.team_id ? "team" : "org"}</td>
-      <td><button class="btn btn-sm btn-danger" data-rev-inv="${esc(i.id)}" type="button">Revoke</button></td>
-    </tr>`).join("") : '<tr><td colspan="4" class="null">No pending invites.</td></tr>';
-    el("org-invites-tbody").querySelectorAll("[data-rev-inv]").forEach((b) => b.addEventListener("click", async () => {
-      const res = await apiFetch(`/v2/orgs/${orgId}/invitations/${b.dataset.revInv}`, { method: "DELETE" });
-      if (res.ok) { banner("Invitation revoked.", "ok"); openOrg(orgId); }
-    }));
+      if (!state.orgs.length) {
+        tb.innerHTML = '<tr><td colspan="5"><div class="empty-state"><h3>No organizations yet</h3><p>Create an organization to organize SSH &amp; RDP hosts into zero-knowledge nested team vaults.</p><button class="btn btn-primary btn-sm" type="button" id="empty-create-org-btn">New organization</button></div></td></tr>';
+        el("empty-create-org-btn")?.addEventListener("click", () => openModal("modal-create-org"));
+        return;
+      }
+      tb.innerHTML = state.orgs.map((o) => {
+        const det = state.orgDetailsById[o.id];
+        const teamCount = det ? (det.teams || []).length : 0;
+        return `<tr>
+          <td>
+            <div class="cell-user">
+              <span class="avatar avatar-sq">${esc(computeInitials(o.name, "O"))}</span>
+              <div>
+                <div><strong>${esc(o.name)}</strong></div>
+                <div class="cell-muted" style="font-size:12px;">${teamCount} nested team${teamCount === 1 ? "" : "s"}</div>
+              </div>
+            </div>
+          </td>
+          <td class="mono cell-muted">${esc(o.slug)}</td>
+          <td><span class="pill pill-accent mono">${esc(o.caller_role)}</span></td>
+          <td class="mono">${esc(o.seat_limit)}</td>
+          <td class="cell-actions"><button class="btn btn-sm" data-open-org="${esc(o.id)}" type="button">Open workspace</button></td>
+        </tr>`;
+      }).join("");
+      tb.querySelectorAll("[data-open-org]").forEach((b) => {
+        b.addEventListener("click", () => selectWorkspace({ kind: "org", id: b.dataset.openOrg }, "members"));
+      });
+      return;
+    }
 
-    const teams = detail.teams || [];
+    // Org or Team workspace: show Nested Teams inside this org
+    const oId = meta.orgId;
+    const det = state.orgDetailsById[oId];
+    const isAdmin = det && (det.caller_role === "owner" || det.caller_role === "admin");
+    if (el("teams-page-title")) el("teams-page-title").textContent = `${det ? det.name : meta.name} · Teams`;
+    if (el("teams-page-sub")) el("teams-page-sub").textContent = "Nested teams inherit organization security while isolating Suite tb1 SSH & RDP vaults by squad.";
+    newOrgBtn?.classList.add("is-hidden");
+    newTeamBtn?.classList.toggle("is-hidden", !isAdmin);
+    head.innerHTML = '<th>Team</th><th>Parent</th><th>Members</th><th>Sync Scope</th><th class="cell-actions">Action</th>';
+
+    const teams = (det && det.teams) || [];
     const teamById = Object.fromEntries(teams.map((t) => [t.id, t.name]));
-    el("org-teams-tbody").innerHTML = teams.length ? teams.map((t) => `<tr>
+    if (!teams.length) {
+      tb.innerHTML = `<tr><td colspan="5"><div class="empty-state"><h3>No nested teams yet</h3><p>Create teams like SRE, Platform, or DevOps with dedicated encrypted host vaults.</p>${isAdmin ? '<button class="btn btn-primary btn-sm" type="button" id="empty-create-team-btn">New team</button>' : ""}</div></td></tr>`;
+      el("empty-create-team-btn")?.addEventListener("click", () => openCreateTeamModal());
+      return;
+    }
+    tb.innerHTML = teams.map((t) => `<tr>
       <td><strong>${esc(t.name)}</strong></td>
-      <td>${t.parent_team_id ? esc(teamById[t.parent_team_id] || t.parent_team_id) : "—"}</td>
+      <td class="cell-muted">${t.parent_team_id ? esc(teamById[t.parent_team_id] || "—") : "Top-level"}</td>
       <td class="mono">${esc(t.member_count || 1)}</td>
-      <td class="mono">${esc(t.sync_scope)}</td>
-    </tr>`).join("") : '<tr><td colspan="4" class="null">No teams yet.</td></tr>';
-
-    const parentSel = el("team-parent");
-    const invTeamSel = el("invite-team");
-    parentSel.innerHTML = '<option value="">Top-Level Team</option>' + teams.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
-    invTeamSel.innerHTML = '<option value="">Whole Organization</option>' + teams.map((t) => `<option value="${esc(t.id)}">Team: ${esc(t.name)}</option>`).join("");
+      <td class="mono cell-muted">${esc(t.sync_scope)}</td>
+      <td class="cell-actions"><button class="btn btn-sm" data-open-team="${esc(t.id)}" type="button">Switch to team</button></td>
+    </tr>`).join("");
+    tb.querySelectorAll("[data-open-team]").forEach((b) => {
+      b.addEventListener("click", () => selectWorkspace({ kind: "team", orgId: oId, id: b.dataset.openTeam }, "members"));
+    });
   }
 
   async function loadAudit(asCSV) {
-    const orgId = el("audit-org-select").value;
-    if (!orgId) return;
+    const oId = activeOrgId();
+    const meta = resolveWorkspaceMeta();
+    if (el("audit-title")) el("audit-title").textContent = meta.org ? `${meta.org.name} · Audit Logs` : "Audit Logs";
+    if (!oId) {
+      if (el("audit-tbody")) el("audit-tbody").innerHTML = '<tr><td colspan="5" class="cell-muted" style="text-align:center;padding:28px;">Switch to an organization to inspect its audit logs.</td></tr>';
+      return;
+    }
     if (asCSV) {
-      const res = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/audit-events?format=csv`);
-      if (!res.ok) { banner("CSV export failed.", "error"); return; }
+      const res = await apiFetch(`/v2/orgs/${encodeURIComponent(oId)}/audit-events?format=csv`);
+      if (!res.ok) { banner("CSV export failed (owner or admin required).", "error"); return; }
       const blob = await res.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `termbase-audit-${orgId}.csv`;
+      a.download = `termbase-audit-${oId}.csv`;
       a.click();
       return;
     }
-    const res = await apiFetch(`/v2/orgs/${encodeURIComponent(orgId)}/audit-events?limit=50`);
-    if (!res.ok) { el("audit-tbody").innerHTML = '<tr><td colspan="5" class="null">Owner or admin role required.</td></tr>'; return; }
+    const res = await apiFetch(`/v2/orgs/${encodeURIComponent(oId)}/audit-events?limit=50`);
+    const tb = el("audit-tbody");
+    if (!tb) return;
+    if (!res.ok) {
+      tb.innerHTML = '<tr><td colspan="5" class="cell-muted" style="text-align:center;padding:28px;">Owner or admin role required to view audit logs.</td></tr>';
+      return;
+    }
     const evs = (await res.json()).events || [];
-    el("audit-tbody").innerHTML = evs.length ? evs.map((e) => `<tr>
-      <td class="mono">${esc((e.created_at || "").slice(0, 19).replace("T", " "))}</td>
-      <td class="mono">${esc(e.action)}</td>
+    tb.innerHTML = evs.length ? evs.map((e) => `<tr>
+      <td class="mono cell-muted">${esc((e.created_at || "").slice(0, 19).replace("T", " "))}</td>
+      <td class="mono"><strong>${esc(e.action)}</strong></td>
       <td class="mono">${esc(e.target_type)}</td>
-      <td class="mono">${esc((e.actor_account_id || "system").slice(0, 8))}</td>
-      <td class="mono">${esc(e.ip_addr || "—")}</td>
-    </tr>`).join("") : '<tr><td colspan="5" class="null">No audit events recorded yet.</td></tr>';
+      <td class="mono cell-muted">${esc((e.actor_account_id || "system").slice(0, 8))}</td>
+      <td class="mono cell-muted">${esc(e.ip_addr || "—")}</td>
+    </tr>`).join("") : '<tr><td colspan="5" class="cell-muted" style="text-align:center;padding:28px;">No audit events recorded yet.</td></tr>';
   }
 
   async function loadDiscovery() {
     const r = await apiFetch("/.well-known/openid-configuration");
-    if (r.ok) el("discovery-json").textContent = JSON.stringify(await r.json(), null, 2);
+    if (r.ok && el("discovery-json")) el("discovery-json").textContent = JSON.stringify(await r.json(), null, 2);
   }
 
   async function loadBilling() {
     if (!state.me?.capabilities?.billing_enabled) {
-      el("sub-plan-label").textContent = "Self-Hosted (Unlimited / Free)";
-      el("sub-meta-line").textContent = "Billing routes are strictly disabled on PROFILE=selfhosted.";
-      el("billing-plans-grid").innerHTML = "";
+      if (el("sub-plan-label")) el("sub-plan-label").textContent = "Self-Hosted (Unlimited / Free)";
+      if (el("sub-meta-line")) el("sub-meta-line").textContent = "Billing routes are strictly disabled on PROFILE=selfhosted.";
+      if (el("sub-gw-pill")) el("sub-gw-pill").textContent = "Self-Hosted";
+      if (el("billing-plans-grid")) el("billing-plans-grid").innerHTML = "";
       return;
     }
     const [pr, sr] = await Promise.all([apiFetch("/v2/pricing"), apiFetch("/v2/billing/subscription")]);
@@ -579,21 +1102,27 @@
     }
     if (sr.ok) {
       const s = await sr.json();
-      el("sub-plan-label").textContent = s.plan_code === "free" ? "Free Local / Personal" : `${s.plan_code} (${s.status})`;
-      el("sub-meta-line").textContent = `Swipe gateway: ${s.checkout_ready ? "READY" : "Not configured"} · Environment: ${s.environment}`;
+      state.subscription = s;
+      if (el("sub-plan-label")) el("sub-plan-label").textContent = s.plan_code === "free" ? "Free Local / Personal" : `${s.plan_code} (${s.status})`;
+      if (el("sub-meta-line")) el("sub-meta-line").textContent = `Swipe gateway: ${s.checkout_ready ? "Ready" : "Pending"} · Environment: ${s.environment}`;
+      if (el("sub-gw-pill")) el("sub-gw-pill").textContent = s.checkout_ready ? "Swipe Live" : "Swipe Pending";
     }
     renderBillingPlans();
   }
 
   function renderBillingPlans() {
     const grid = el("billing-plans-grid");
+    if (!grid) return;
     grid.innerHTML = state.plans.map((p) => {
       const minor = p.prices?.[state.currency] || 0;
       const amt = state.currency === "MVR" ? `MVR ${(minor / 100).toFixed(2)}` : `$${(minor / 100).toFixed(2)}`;
-      return `<div class="price-card">
-        <h3>${esc(p.name)}</h3>
-        <div class="price-amount">${amt}<span style="font-size:13px;color:var(--tb-muted);"> / ${esc(p.billing_cycle)}${p.per_seat ? " / seat" : ""}</span></div>
-        <button class="btn btn-primary btn-sm" data-checkout-plan="${esc(p.plan_code)}" ${state.checkoutReady ? "" : "disabled"} type="button">${state.checkoutReady ? "Pay with Swipe" : "Swipe Gateway Pending"}</button>
+      return `<div class="pricing-card">
+        <div class="pricing-tier">${esc(p.name)}</div>
+        <div class="pricing-price">
+          <span class="amount">${amt}</span>
+          <span class="period">/ ${esc(p.billing_cycle)}${p.per_seat ? " / seat" : ""}</span>
+        </div>
+        <button class="btn btn-primary" style="width:100%;" data-checkout-plan="${esc(p.plan_code)}" ${state.checkoutReady ? "" : "disabled"} type="button">${state.checkoutReady ? "Pay with Swipe" : "Swipe Pending"}</button>
       </div>`;
     }).join("");
     grid.querySelectorAll("[data-checkout-plan]").forEach((btn) => btn.addEventListener("click", async () => {
@@ -603,95 +1132,244 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) { banner(data.detail || "Checkout failed.", "error"); return; }
-      el("billing-checkout-box").style.display = "block";
-      el("checkout-result").innerHTML = `Payment created (<code>${esc(data.swipe_payment_id)}</code>). ${data.payment_url ? `<a class="btn btn-sm btn-primary" href="${esc(data.payment_url)}" target="_blank" rel="noopener noreferrer">Open Swipe Payment Portal ↗</a>` : ""}`;
+      const box = el("billing-checkout-box");
+      if (box) box.style.display = "block";
+      const out = el("checkout-result");
+      if (out) {
+        out.innerHTML = `<span>Swipe payment created (<code>${esc(data.swipe_payment_id)}</code>).</span>${data.payment_url ? `<a class="btn btn-sm btn-primary" href="${esc(data.payment_url)}" target="_blank" rel="noopener noreferrer">Open Swipe Portal</a>` : ""}`;
+      }
     }));
   }
 
+  async function copyDesktopToken() {
+    if (!state.session?.access_token) return;
+    try {
+      await navigator.clipboard.writeText(state.session.access_token);
+      banner("Access token copied to clipboard for desktop app pairing.", "ok");
+    } catch {
+      banner("Could not access clipboard.", "error");
+    }
+  }
+
+  async function doSignOut() {
+    if (state.session?.refresh_token) {
+      fetch(`${state.origin}/oauth/revoke`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: state.session.refresh_token }).toString(),
+      }).catch(() => {});
+    }
+    saveSession(null);
+    setAuthedUI(false);
+    banner("Signed out cleanly.", "ok");
+  }
+
+  function bindAutoSlug(nameId, slugId) {
+    const nameEl = el(nameId);
+    const slugEl = el(slugId);
+    if (!nameEl || !slugEl) return;
+    let manual = false;
+    slugEl.addEventListener("input", () => { manual = slugEl.value.trim().length > 0; });
+    nameEl.addEventListener("input", () => { if (!manual) slugEl.value = slugify(nameEl.value); });
+    nameEl.form?.addEventListener("reset", () => { manual = false; });
+  }
+
+  // ================= Boot & Event Wiring =================
   document.addEventListener("DOMContentLoaded", async () => {
-    el("portal-origin").value = state.origin;
+    if (el("portal-origin")) el("portal-origin").value = state.origin;
+
+    // Theme toggle & mobile drawer (portal.html is self-contained without marketing site.js)
+    el("theme-toggle")?.addEventListener("click", () => {
+      const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem(STORAGE_THEME, next); } catch {}
+    });
+    el("sidebar-toggle")?.addEventListener("click", () => {
+      setDrawerOpen(!el("portal-sidebar")?.classList.contains("drawer-open"));
+    });
+    el("nav-backdrop")?.addEventListener("click", () => setDrawerOpen(false));
+
+    // Modals close & auto-slug
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
+    });
+    document.querySelectorAll("dialog.p-modal").forEach((dlg) => {
+      dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+    });
+    bindAutoSlug("org-name", "org-slug");
+    bindAutoSlug("team-name", "team-slug");
+
+    // Workspace Switcher popovers
+    const wsBtn = el("ws-switcher-btn");
+    const topWsBtn = el("topbar-ws-btn");
+    wsBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (el("ws-popover")?.classList.contains("open")) closeWorkspacePopover();
+      else openWorkspacePopover(wsBtn);
+    });
+    topWsBtn?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (el("ws-popover")?.classList.contains("open")) closeWorkspacePopover();
+      else openWorkspacePopover(topWsBtn);
+    });
+    document.addEventListener("click", (e) => {
+      const pop = el("ws-popover");
+      if (pop && pop.classList.contains("open") && !pop.contains(e.target) && e.target !== wsBtn && e.target !== topWsBtn) {
+        closeWorkspacePopover();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && el("ws-popover")?.classList.contains("open")) closeWorkspacePopover();
+    });
+
+    // Navigation & Member underline tabs
     document.querySelectorAll(".portal-nav-btn").forEach((btn) => {
       btn.addEventListener("click", () => activatePane(btn.dataset.pane));
     });
     document.querySelectorAll("[data-jump-pane]").forEach((btn) => {
+      btn.addEventListener("click", () => activatePane(btn.dataset.jumpPane));
+    });
+    document.querySelectorAll("[data-member-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        activatePane(btn.dataset.jumpPane);
-        if (btn.dataset.jumpPane === "orgs" && btn.textContent.includes("New Org")) {
-          setTimeout(() => el("org-name")?.focus(), 60);
-        }
+        state.activeMemberTab = btn.dataset.memberTab === "pending" ? "pending" : "active";
+        document.querySelectorAll("[data-member-tab]").forEach((b) => b.classList.toggle("active", b.dataset.memberTab === state.activeMemberTab));
+        el("members-active-wrap")?.classList.toggle("is-hidden", state.activeMemberTab !== "active");
+        el("members-pending-wrap")?.classList.toggle("is-hidden", state.activeMemberTab !== "pending");
       });
     });
 
-    el("btn-check-server").addEventListener("click", () => { saveOrigin(el("portal-origin").value); checkServerAndProviders(); });
-    el("btn-use-cloud").addEventListener("click", () => { el("portal-origin").value = DEFAULT_API; saveOrigin(DEFAULT_API); checkServerAndProviders(); });
-    el("btn-google-signin").addEventListener("click", () => startOAuth("google", el("signin-email").value.trim()));
-    el("signin-form").addEventListener("submit", (e) => { e.preventDefault(); startOAuth("password", el("signin-email").value.trim()); });
-    el("portal-refresh-btn").addEventListener("click", loadAll);
-    el("btn-reload-all").addEventListener("click", loadAll);
-    const doSignOut = async () => {
-      if (state.session?.refresh_token) {
-        fetch(`${state.origin}/oauth/revoke`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ token: state.session.refresh_token }).toString() }).catch(() => {});
-      }
-      saveSession(null);
-      setAuthedUI(false);
-      banner("Signed out cleanly.", "ok");
-    };
-    el("portal-signout-btn").addEventListener("click", doSignOut);
-    const copyDesktopToken = async () => {
-      if (state.session?.access_token) {
-        await navigator.clipboard.writeText(state.session.access_token);
-        banner("Access token copied to clipboard for desktop app pairing.", "ok");
-      }
-    };
-    el("btn-copy-token").addEventListener("click", copyDesktopToken);
-    el("ov-copy-token-btn")?.addEventListener("click", copyDesktopToken);
+    // Auth & Topbar buttons
+    el("btn-check-server")?.addEventListener("click", () => { saveOrigin(el("portal-origin").value); checkServerAndProviders(); });
+    el("btn-use-cloud")?.addEventListener("click", () => { el("portal-origin").value = DEFAULT_API; saveOrigin(DEFAULT_API); checkServerAndProviders(); });
+    el("btn-google-signin")?.addEventListener("click", () => startOAuth("google", el("signin-email").value.trim()));
+    el("signin-form")?.addEventListener("submit", (e) => { e.preventDefault(); startOAuth("password", el("signin-email").value.trim()); });
+    el("portal-refresh-btn")?.addEventListener("click", loadAll);
+    el("portal-signout-btn")?.addEventListener("click", doSignOut);
+    el("btn-copy-token")?.addEventListener("click", copyDesktopToken);
     el("btn-copy-account-id")?.addEventListener("click", async () => {
       const raw = el("ov-account-id")?.dataset.rawId || el("ov-account-id")?.textContent || "";
       if (!raw || raw === "—") return;
-      try {
-        await navigator.clipboard.writeText(raw.trim());
-        banner("Account ID copied to clipboard.", "ok");
-      } catch {
-        banner("Could not copy Account ID.", "error");
-      }
+      try { await navigator.clipboard.writeText(raw.trim()); banner("Account ID copied to clipboard.", "ok"); }
+      catch { banner("Could not copy Account ID.", "error"); }
     });
 
-    // Portal Cmd+K Command Palette
-    (function initPortalCmdK() {
+    // Modal Triggers
+    el("btn-open-create-org-modal")?.addEventListener("click", () => openModal("modal-create-org"));
+    el("btn-open-create-team-modal")?.addEventListener("click", () => openCreateTeamModal());
+    el("btn-open-invite-modal")?.addEventListener("click", () => openInviteModal());
+
+    // Modal Form Submissions
+    el("create-org-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const name = el("org-name").value.trim();
+      const slug = (el("org-slug").value.trim() || slugify(name)).toLowerCase();
+      const res = await apiFetch("/v2/orgs", { method: "POST", body: JSON.stringify({ name, slug }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Failed to create organization.", "error"); return; }
+      e.target.reset();
+      closeModal("modal-create-org");
+      banner(`Created organization "${data.name}".`, "ok");
+      saveWorkspace({ kind: "org", id: data.id });
+      await loadAll();
+      activatePane("members");
+    });
+
+    el("create-team-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const oId = activeOrgId();
+      if (!oId) return;
+      const name = el("team-name").value.trim();
+      const slug = (el("team-slug").value.trim() || slugify(name)).toLowerCase();
+      const body = { name, slug };
+      const parent = el("team-parent")?.value;
+      if (parent) body.parent_team_id = parent;
+      const res = await apiFetch(`/v2/orgs/${encodeURIComponent(oId)}/teams`, { method: "POST", body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Failed to create team.", "error"); return; }
+      e.target.reset();
+      closeModal("modal-create-team");
+      banner(`Created nested team "${data.name}".`, "ok");
+      await Promise.all([fetchOrgDetail(oId), loadSync()]);
+      updateWorkspaceChrome();
+      renderTeamsPane();
+      renderSyncScopes();
+    });
+
+    el("invite-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const oId = activeOrgId();
+      if (!oId) return;
+      const body = { email: el("invite-email").value.trim(), role: el("invite-role").value };
+      const team = el("invite-team")?.value;
+      if (team) body.team_id = team;
+      const res = await apiFetch(`/v2/orgs/${encodeURIComponent(oId)}/invitations`, { method: "POST", body: JSON.stringify(body) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Failed to send invite.", "error"); return; }
+      e.target.reset();
+      closeModal("modal-invite-member");
+      banner(`Invitation sent to ${data.email}.`, "ok");
+      await fetchOrgDetail(oId);
+      renderMembersPane();
+    });
+
+    el("btn-audit-refresh")?.addEventListener("click", () => loadAudit(false));
+    el("btn-audit-csv")?.addEventListener("click", () => loadAudit(true));
+    document.querySelectorAll("[data-bill-cur]").forEach((b) => b.addEventListener("click", () => {
+      state.currency = b.dataset.billCur;
+      document.querySelectorAll("[data-bill-cur]").forEach((x) => x.classList.toggle("active", x === b));
+      renderBillingPlans();
+    }));
+
+    // Command Palette (Cmd+K / Ctrl+K) with Workspace Switching
+    (function initCmdK() {
       const backdrop = el("portal-cmdk");
       const input = el("portal-cmdk-input");
       const list = el("portal-cmdk-list");
       const trigger = el("portal-cmdk-btn");
       if (!backdrop || !input || !list) return;
-      const actions = [
-        { label: "Overview", hint: "Account summary", run: () => activatePane("overview") },
-        { label: "Connected Devices", hint: "Manage & revoke devices", run: () => activatePane("devices") },
-        { label: "Encrypted Sync Vaults", hint: "Suite tb1 scopes", run: () => activatePane("sync") },
-        { label: "Organizations & Teams", hint: "Nested team vaults & invites", run: () => activatePane("orgs") },
-        { label: "Compliance Audit Logs", hint: "Inspect & export CSV", run: () => activatePane("audit") },
-        { label: "Plan & Swipe Billing", hint: "USD / MVR subscriptions", run: () => activatePane("billing") },
-        { label: "Self-Host Setup & Discovery", hint: "OIDC & air-gap", run: () => activatePane("selfhost") },
-        { label: "Copy Desktop App Token", hint: "Pair macOS / Linux / Windows", run: copyDesktopToken },
-        { label: "Refresh Portal Data", hint: "Sync now", run: loadAll },
-        { label: "Toggle Dark / Light Theme", hint: "Appearance", run: () => el("theme-toggle")?.click() },
-        { label: "Open Documentation", hint: "docs.termbase.app", run: () => window.open("https://docs.termbase.app/", "_blank", "noopener") },
-        { label: "Sign Out", hint: "Revoke session", run: doSignOut },
-      ];
+
+      function buildActions() {
+        const items = [
+          { label: "Switch to Personal account", hint: "Workspace", run: () => selectWorkspace({ kind: "personal" }) },
+        ];
+        for (const org of state.orgs) {
+          items.push({ label: `Switch to ${org.name}`, hint: `Org · ${org.caller_role}`, run: () => selectWorkspace({ kind: "org", id: org.id }) });
+          const det = state.orgDetailsById[org.id];
+          for (const tm of (det && det.teams) || []) {
+            items.push({ label: `Switch to ${org.name} / ${tm.name}`, hint: "Nested team", run: () => selectWorkspace({ kind: "team", orgId: org.id, id: tm.id }) });
+          }
+        }
+        items.push(
+          { label: "Create organization", hint: "New org", run: () => openModal("modal-create-org") },
+          { label: "Overview", hint: "Page", run: () => activatePane("overview") },
+          { label: "Sync Vaults", hint: "Suite tb1", run: () => activatePane("sync") },
+          { label: "Plan & Billing", hint: "Swipe USD/MVR", run: () => activatePane("billing") },
+          { label: "Self-Host Setup", hint: "OIDC discovery", run: () => activatePane("selfhost") },
+          { label: "Copy Desktop Token", hint: "Pair desktop app", run: copyDesktopToken },
+          { label: "Refresh Data", hint: "Sync now", run: loadAll },
+          { label: "Toggle Dark / Light Theme", hint: "Appearance", run: () => el("theme-toggle")?.click() },
+          { label: "Sign Out", hint: "Revoke session", run: doSignOut },
+        );
+        return items;
+      }
+
       let activeIdx = 0;
-      let filtered = actions;
+      let filtered = [];
       function render() {
+        const all = buildActions();
         const q = (input.value || "").trim().toLowerCase();
-        filtered = q ? actions.filter((a) => (a.label + " " + a.hint).toLowerCase().includes(q)) : actions;
+        filtered = q ? all.filter((a) => (a.label + " " + a.hint).toLowerCase().includes(q)) : all;
         if (activeIdx >= filtered.length) activeIdx = 0;
         list.innerHTML = filtered.length
-          ? filtered.map((a, idx) => `<button type="button" class="portal-cmdk-item${idx === activeIdx ? " active" : ""}" data-cmdk-idx="${idx}"><span>${esc(a.label)}</span><span class="portal-cmdk-item-hint">${esc(a.hint)}</span></button>`).join("")
-          : '<div style="padding:14px 12px;font-size:12.5px;color:var(--tb-muted);">No matching commands.</div>';
+          ? filtered.map((a, idx) => `<button type="button" class="cmdk-item${idx === activeIdx ? " active" : ""}" data-cmdk-idx="${idx}"><span>${esc(a.label)}</span><span class="cmdk-hint">${esc(a.hint)}</span></button>`).join("")
+          : '<div style="padding:14px 12px;font-size:13px;color:var(--p-muted);">No matching commands.</div>';
         list.querySelectorAll("[data-cmdk-idx]").forEach((btn) => {
           btn.addEventListener("click", () => { const fn = filtered[Number(btn.dataset.cmdkIdx)]?.run; close(); fn?.(); });
         });
       }
       function open() {
         if (!state.session?.access_token) return;
+        closeWorkspacePopover();
         backdrop.classList.add("open");
         input.value = "";
         activeIdx = 0;
@@ -706,7 +1384,7 @@
         if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = (activeIdx + 1) % Math.max(1, filtered.length); render(); }
         else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = (activeIdx - 1 + Math.max(1, filtered.length)) % Math.max(1, filtered.length); render(); }
         else if (e.key === "Enter" && filtered[activeIdx]) { e.preventDefault(); const fn = filtered[activeIdx].run; close(); fn(); }
-        else if (e.key === "Escape") { close(); }
+        else if (e.key === "Escape") close();
       });
       document.addEventListener("keydown", (e) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && state.session?.access_token) {
@@ -718,7 +1396,7 @@
       });
     })();
 
-    // Cross-tab sign-out / sign-in sync
+    // Cross-tab sync
     window.addEventListener("storage", (ev) => {
       if (ev.key === STORAGE_SESSION) {
         state.session = loadSession();
@@ -731,50 +1409,8 @@
         }
       }
     });
-    el("create-org-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const res = await apiFetch("/v2/orgs", { method: "POST", body: JSON.stringify({ name: el("org-name").value.trim(), slug: el("org-slug").value.trim() }) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) { banner(data.detail || "Failed to create org.", "error"); return; }
-      el("org-name").value = ""; el("org-slug").value = "";
-      banner(`Created organization ${data.name}.`, "ok");
-      await loadOrgs(); await openOrg(data.id); await loadSync();
-    });
-    el("create-team-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!state.activeOrg) return;
-      const body = { name: el("team-name").value.trim(), slug: el("team-slug").value.trim() };
-      const parent = el("team-parent").value;
-      if (parent) body.parent_team_id = parent;
-      const res = await apiFetch(`/v2/orgs/${state.activeOrg}/teams`, { method: "POST", body: JSON.stringify(body) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) { banner(data.detail || "Failed to create team.", "error"); return; }
-      el("team-name").value = ""; el("team-slug").value = "";
-      banner(`Created team vault ${data.name}.`, "ok");
-      await openOrg(state.activeOrg); await loadSync();
-    });
-    el("invite-form").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (!state.activeOrg) return;
-      const body = { email: el("invite-email").value.trim(), role: el("invite-role").value };
-      const team = el("invite-team").value;
-      if (team) body.team_id = team;
-      const res = await apiFetch(`/v2/orgs/${state.activeOrg}/invitations`, { method: "POST", body: JSON.stringify(body) });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) { banner(data.detail || "Failed to send invite.", "error"); return; }
-      el("invite-email").value = "";
-      banner(`Invitation created for ${data.email}. They can accept from their portal.`, "ok");
-      openOrg(state.activeOrg);
-    });
-    el("btn-audit-refresh").addEventListener("click", () => loadAudit(false));
-    el("btn-audit-csv").addEventListener("click", () => loadAudit(true));
-    document.querySelectorAll("[data-bill-cur]").forEach((b) => b.addEventListener("click", () => {
-      state.currency = b.dataset.billCur;
-      document.querySelectorAll("[data-bill-cur]").forEach((x) => x.classList.toggle("active", x === b));
-      renderBillingPlans();
-    }));
 
-    // Zero-flash boot: pre-hydrate from local cache before any network await, then run health & session sync in parallel
+    // Zero-flash boot
     const hasCallback = new URLSearchParams(location.search).has("code") || new URLSearchParams(location.search).has("error");
     if (!hasCallback) preHydrateFromCache();
     await maybeHandleCallback();
@@ -782,7 +1418,7 @@
     await Promise.all([checkServerAndProviders(), loadAll()]);
     document.documentElement.classList.remove("portal-booting");
     if (location.hash === "#teams" || location.hash === "#orgs") {
-      activatePane("orgs", false);
+      activatePane("teams", false);
     }
   });
 })();

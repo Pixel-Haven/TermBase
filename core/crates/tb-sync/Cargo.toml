@@ -10,10 +10,13 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
 tb-cloud-api.workspace = true
 tb-core.workspace = true
 tb-keys.workspace = true
 tb-records.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tb-mcp.workspace = true

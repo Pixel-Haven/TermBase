@@ -10,7 +10,11 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+russh-sftp.workspace = true
+serde.workspace = true
 tb-core.workspace = true
+tb-ssh.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

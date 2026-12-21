@@ -14,10 +14,20 @@ crate-type = ["rlib", "staticlib"]
 
 [dependencies]
 serde_json.workspace = true
+tb-account.workspace = true
+tb-ai.workspace = true
+tb-cloud-api.workspace = true
 tb-core.workspace = true
 tb-pty.workspace = true
 tb-safemode.workspace = true
+tb-serial.workspace = true
+tb-sftp.workspace = true
+tb-ssh.workspace = true
+tb-storage.workspace = true
 tb-term.workspace = true
+tb-tunnel.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
 
 [lints.rust]
 unsafe_code = "allow"

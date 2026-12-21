@@ -15,11 +15,19 @@ path = "src/main.rs"
 
 [dependencies]
 serde_json.workspace = true
+tb-cloud-api.workspace = true
 tb-core.workspace = true
 tb-import.workspace = true
 tb-keys.workspace = true
 tb-mcp.workspace = true
 tb-safemode.workspace = true
+tb-serial.workspace = true
+tb-sftp.workspace = true
+tb-ssh.workspace = true
+tb-storage.workspace = true
+tb-tunnel.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

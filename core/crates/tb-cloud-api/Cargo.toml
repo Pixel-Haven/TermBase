@@ -10,8 +10,12 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+reqwest.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tb-core.workspace = true
+tb-keys.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -13,6 +13,8 @@ pub enum ErrorCode {
     NotFound,
     /// Operation denied by RBAC, Safe Mode, or policy.
     PermissionDenied,
+    /// Authentication credentials were missing or rejected by the remote host or server.
+    AuthFailed,
     /// Step-up authentication (`max_age=0`) or biometric verification is required.
     StepUpRequired,
     /// Destructive command intercepted by Production Safe Mode.
@@ -46,6 +48,7 @@ impl ErrorCode {
             Self::InvalidInput => "invalid_input",
             Self::NotFound => "not_found",
             Self::PermissionDenied => "permission_denied",
+            Self::AuthFailed => "auth_failed",
             Self::StepUpRequired => "step_up_required",
             Self::SafeModeBlocked => "safe_mode_blocked",
             Self::HostKeyMismatch => "host_key_mismatch",

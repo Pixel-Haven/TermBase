@@ -10,8 +10,15 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tb-cloud-api.workspace = true
 tb-core.workspace = true
+tb-keys.workspace = true
+url.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

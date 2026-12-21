@@ -1,24 +1,77 @@
-//! Zero-Copy C Terminal Frame ABI + Safe Mode + Live Local PTY FFI bridge
-//! consumed directly by Swift 6 (`apple/` Metal/CoreText) and C# WinUI 3 (`windows/`).
+//! Zero-Copy C Terminal Frame ABI + Safe Mode + Live Local PTY + Storage + SSH/SFTP +
+//! AI + Cloud/Orgs/Invitations/Sync/OTA FFI bridge for native Apple & Windows shells.
 
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char};
+use std::path::PathBuf;
 use std::ptr;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
-use tb_core::{CORE_VERSION, EnvironmentTier, SafeModeLevel};
+use serde_json::json;
+use tb_account::{PkceRequest, exchange_code};
+use tb_ai::{AiProvider, AiRequestConfig, ShellComposeRequest, compose_shell_command};
+use tb_cloud_api::CloudApiClient;
+use tb_core::{AiPolicy, CORE_VERSION, EnvironmentTier, SafeModeLevel};
 use tb_safemode::SafeModeGuard;
+use tb_serial::list_ports;
+use tb_sftp::SftpClient;
+use tb_ssh::{KnownHostsStore, SshAuth, SshClient, SshConnectParams};
+use tb_storage::{LocalVaultDocument, load_vault, save_vault_atomic};
 use tb_term::{TermCell, TerminalDimensions, TerminalEmulator};
+use tb_tunnel::{TunnelTelemetry, run_dynamic_socks5, run_local_forward};
+use zeroize::Zeroizing;
 
 /// ABI version incremented on breaking changes to `include/termbase_ffi.h`.
-pub const TERMINAL_FRAME_ABI_VERSION: u32 = 1;
+pub const TERMINAL_FRAME_ABI_VERSION: u32 = 2;
 
 /// Expected byte size of a packed zero-copy terminal cell across FFI.
 pub const TERM_CELL_BYTE_SIZE: usize = std::mem::size_of::<TermCell>();
+
+fn shared_runtime() -> Option<&'static tokio::runtime::Runtime> {
+    static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+    RT.get_or_init(|| tokio::runtime::Runtime::new().ok())
+        .as_ref()
+}
+
+fn c_str_to_rust(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .ok()
+        .map(ToOwned::to_owned)
+}
+
+fn rust_to_c_string(s: String) -> *mut c_char {
+    CString::new(s).map_or(ptr::null_mut(), CString::into_raw)
+}
+
+fn err_json(msg: impl std::fmt::Display) -> *mut c_char {
+    rust_to_c_string(json!({ "ok": false, "error": msg.to_string() }).to_string())
+}
+
+fn default_vault_path() -> PathBuf {
+    if let Ok(p) = std::env::var("TERMBASE_VAULT_PATH")
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_owned());
+    PathBuf::from(home)
+        .join(".config")
+        .join("termbase")
+        .join("vault.json")
+}
 
 /// Returns the core version string exposed across FFI.
 pub const fn core_version() -> &'static str {
@@ -52,7 +105,7 @@ pub struct TbTermFrameLease {
     guard_ptr: *mut MutexGuard<'static, TerminalEmulator>,
 }
 
-/// Returns the C ABI version number (`1`).
+/// Returns the C ABI version number (`2`).
 #[unsafe(no_mangle)]
 pub extern "C" fn tb_abi_version() -> u32 {
     TERMINAL_FRAME_ABI_VERSION
@@ -64,22 +117,19 @@ pub extern "C" fn tb_term_new(cols: u16, rows: u16) -> *mut TbTermHandle {
     let Ok(dims) = TerminalDimensions::new(cols.max(1), rows.max(1)) else {
         return ptr::null_mut();
     };
-    let handle = Box::new(TbTermHandle {
+    Box::into_raw(Box::new(TbTermHandle {
         inner: Mutex::new(TerminalEmulator::new(dims)),
-    });
-    Box::into_raw(handle)
+    }))
 }
 
 /// Frees a `TbTermHandle` created by [`tb_term_new`].
 ///
 /// # Safety
-/// `handle` must be null or a pointer previously returned by [`tb_term_new`] and not yet freed.
+/// `handle` must be null or previously returned by [`tb_term_new`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_term_free(handle: *mut TbTermHandle) {
     if !handle.is_null() {
-        unsafe {
-            drop(Box::from_raw(handle));
-        }
+        unsafe { drop(Box::from_raw(handle)) };
     }
 }
 
@@ -117,16 +167,14 @@ pub unsafe extern "C" fn tb_term_resize(handle: *mut TbTermHandle, cols: u16, ro
 }
 
 /// Acquires a zero-copy read lease over the contiguous packed [`TermCell`] grid.
-/// Callers MUST release the lease with [`tb_term_unlock_frame`].
 ///
 /// # Safety
-/// `handle` must remain alive until the returned lease is passed to [`tb_term_unlock_frame`].
+/// `handle` must remain alive until [`tb_term_unlock_frame`] is called.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_term_lock_frame(handle: *mut TbTermHandle) -> TbTermFrameLease {
     if handle.is_null() {
         return empty_lease();
     }
-    // Extend lifetime to 'static purely while held across FFI until tb_term_unlock_frame drops it.
     let h: &'static TbTermHandle = unsafe { &*handle };
     let Ok(guard) = h.inner.lock() else {
         return empty_lease();
@@ -136,7 +184,6 @@ pub unsafe extern "C" fn tb_term_lock_frame(handle: *mut TbTermHandle) -> TbTerm
     let cells = guard.cells().as_ptr();
     let dirty_gen = guard.dirty_generation();
     let in_alt = u8::from(guard.in_alt_screen());
-    let boxed_guard = Box::new(guard);
     TbTermFrameLease {
         cells,
         cols: dims.cols,
@@ -146,20 +193,18 @@ pub unsafe extern "C" fn tb_term_lock_frame(handle: *mut TbTermHandle) -> TbTerm
         cursor_visible: u8::from(cur.visible),
         in_alt_screen: in_alt,
         dirty_gen,
-        guard_ptr: Box::into_raw(boxed_guard),
+        guard_ptr: Box::into_raw(Box::new(guard)),
     }
 }
 
 /// Releases a frame lease acquired via [`tb_term_lock_frame`].
 ///
 /// # Safety
-/// `lease` must have been returned by [`tb_term_lock_frame`] and must only be unlocked once.
+/// `lease` must only be unlocked once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_term_unlock_frame(lease: TbTermFrameLease) {
     if !lease.guard_ptr.is_null() {
-        unsafe {
-            drop(Box::from_raw(lease.guard_ptr));
-        }
+        unsafe { drop(Box::from_raw(lease.guard_ptr)) };
     }
 }
 
@@ -177,14 +222,10 @@ fn empty_lease() -> TbTermFrameLease {
     }
 }
 
-/// Evaluates a shell command through `tb-safemode` and returns a heap-allocated JSON string
-/// (must be freed with [`tb_string_free`]).
-///
-/// `env_tier`: `0 = default`, `1 = local`, `2 = staging`, `3 = production`.
-/// `safe_mode_level`: `0 = off`, `1 = alert`, `2 = guarded`.
+/// Evaluates a shell command through `tb-safemode` and returns JSON.
 ///
 /// # Safety
-/// `command_utf8` must be null or a valid NUL-terminated UTF-8 C string.
+/// `command_utf8` must be null or valid UTF-8 C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_safemode_evaluate_json(
     command_utf8: *const c_char,
@@ -192,10 +233,7 @@ pub unsafe extern "C" fn tb_safemode_evaluate_json(
     safe_mode_level: u8,
     biometric_policy: u8,
 ) -> *mut c_char {
-    if command_utf8.is_null() {
-        return ptr::null_mut();
-    }
-    let Ok(cmd) = unsafe { CStr::from_ptr(command_utf8) }.to_str() else {
+    let Some(cmd) = c_str_to_rust(command_utf8) else {
         return ptr::null_mut();
     };
     let env = match env_tier {
@@ -212,23 +250,1095 @@ pub unsafe extern "C" fn tb_safemode_evaluate_json(
     let Ok(guard) = SafeModeGuard::builtin() else {
         return ptr::null_mut();
     };
-    let verdict = guard.evaluate(cmd, env, level, biometric_policy != 0);
-    let Ok(json) = serde_json::to_string(&verdict) else {
+    let verdict = guard.evaluate(&cmd, env, level, biometric_policy != 0);
+    serde_json::to_string(&verdict).map_or(ptr::null_mut(), rust_to_c_string)
+}
+
+/// Returns the default local `0600` vault file path.
+#[unsafe(no_mangle)]
+pub extern "C" fn tb_storage_default_path() -> *mut c_char {
+    rust_to_c_string(default_vault_path().to_string_lossy().into_owned())
+}
+
+/// Loads `LocalVaultDocument` JSON from `path_utf8` (or default path if null).
+///
+/// # Safety
+/// `path_utf8` must be null or valid UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_storage_load_json(path_utf8: *const c_char) -> *mut c_char {
+    let path = c_str_to_rust(path_utf8).map_or_else(default_vault_path, PathBuf::from);
+    match load_vault(&path) {
+        Ok(doc) => serde_json::to_string(&doc).map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Atomically persists a `LocalVaultDocument` JSON string with `0600` permissions.
+///
+/// # Safety
+/// `path_utf8` may be null; `json_utf8` must be valid UTF-8 JSON.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_storage_save_json(
+    path_utf8: *const c_char,
+    json_utf8: *const c_char,
+) -> *mut c_char {
+    let Some(raw) = c_str_to_rust(json_utf8) else {
+        return err_json("missing json payload");
+    };
+    let doc: LocalVaultDocument = match serde_json::from_str(&raw) {
+        Ok(d) => d,
+        Err(e) => return err_json(e),
+    };
+    let path = c_str_to_rust(path_utf8).map_or_else(default_vault_path, PathBuf::from);
+    match save_vault_atomic(&path, &doc) {
+        Ok(()) => {
+            rust_to_c_string(json!({ "ok": true, "path": path.to_string_lossy() }).to_string())
+        }
+        Err(e) => err_json(e),
+    }
+}
+
+/// Enumerates OS serial ports as JSON.
+#[unsafe(no_mangle)]
+pub extern "C" fn tb_serial_list_ports_json() -> *mut c_char {
+    match list_ports() {
+        Ok(ports) => serde_json::to_string(&json!({ "ok": true, "ports": ports }))
+            .map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Runs a non-interactive SSH command via `tb-ssh` and returns JSON `{ok, stdout, stderr, exit_code, fingerprint}`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_exec_json(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    command_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(host), Some(user), Some(cmd)) = (
+        c_str_to_rust(host_utf8),
+        c_str_to_rust(user_utf8),
+        c_str_to_rust(command_utf8),
+    ) else {
+        return err_json("host, user, and command are required");
+    };
+    let auth = if let Some(pem) = c_str_to_rust(key_pem_utf8)
+        && !pem.is_empty()
+    {
+        SshAuth::PrivateKey {
+            pem: Zeroizing::new(pem),
+            passphrase: None,
+        }
+    } else if let Some(pw) = c_str_to_rust(password_utf8)
+        && !pw.is_empty()
+    {
+        SshAuth::Password(Zeroizing::new(pw))
+    } else {
+        SshAuth::None
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let kh_path = default_vault_path().with_file_name("known_hosts.json");
+    let store = Arc::new(tokio::sync::Mutex::new(
+        KnownHostsStore::load(&kh_path).unwrap_or_default(),
+    ));
+    let res = rt.block_on(async {
+        let ssh = SshClient::connect(
+            SshConnectParams {
+                host,
+                port: if port == 0 { 22 } else { port },
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            Arc::clone(&store),
+        )
+        .await?;
+        let fp = ssh.host_key_fingerprint().map(ToOwned::to_owned);
+        let out = ssh.exec(&cmd).await?;
+        let _ = ssh.disconnect().await;
+        Ok::<_, tb_core::TermBaseError>((out, fp))
+    });
+    if let Ok(guard) = store.try_lock() {
+        let _ = guard.save(&kh_path);
+    }
+    match res {
+        Ok((out, fp)) => rust_to_c_string(
+            json!({
+                "ok": true,
+                "stdout": out.stdout,
+                "stderr": out.stderr,
+                "exit_code": out.exit_code,
+                "fingerprint": fp
+            })
+            .to_string(),
+        ),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Lists a remote directory over real SFTP (`tb-sftp`) and returns JSON entries.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_sftp_list_json(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    remote_path_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(host), Some(user), Some(path)) = (
+        c_str_to_rust(host_utf8),
+        c_str_to_rust(user_utf8),
+        c_str_to_rust(remote_path_utf8),
+    ) else {
+        return err_json("host, user, and path are required");
+    };
+    let auth = match c_str_to_rust(password_utf8) {
+        Some(pw) if !pw.is_empty() => SshAuth::Password(Zeroizing::new(pw)),
+        _ => SshAuth::None,
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let store = Arc::new(tokio::sync::Mutex::new(KnownHostsStore::default()));
+    let res = rt.block_on(async {
+        let ssh = SshClient::connect(
+            SshConnectParams {
+                host,
+                port: if port == 0 { 22 } else { port },
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            store,
+        )
+        .await?;
+        let sftp = SftpClient::open(&ssh).await?;
+        let entries = sftp.list_dir(&path).await?;
+        let _ = sftp.close().await;
+        let _ = ssh.disconnect().await;
+        Ok::<_, tb_core::TermBaseError>(entries)
+    });
+    match res {
+        Ok(entries) => rust_to_c_string(json!({ "ok": true, "entries": entries }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Synthesizes a shell command via `tb-ai` (and checks it with `tb-safemode`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ai_complete_json(
+    provider_utf8: *const c_char,
+    api_key_utf8: *const c_char,
+    base_url_utf8: *const c_char,
+    prompt_utf8: *const c_char,
+    env_tier: u8,
+) -> *mut c_char {
+    let Some(prompt) = c_str_to_rust(prompt_utf8) else {
+        return err_json("prompt is required");
+    };
+    let provider = match c_str_to_rust(provider_utf8).as_deref() {
+        Some("openai") => AiProvider::OpenAi,
+        Some("gemini") => AiProvider::Gemini,
+        Some("claude") => AiProvider::Claude,
+        Some("ollama") => AiProvider::Ollama,
+        _ => AiProvider::CloudflareFreeRelay,
+    };
+    let env = match env_tier {
+        1 => EnvironmentTier::Local,
+        2 => EnvironmentTier::Staging,
+        3 => EnvironmentTier::Production,
+        _ => EnvironmentTier::Default,
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let cfg = AiRequestConfig {
+        provider,
+        api_key: c_str_to_rust(api_key_utf8)
+            .filter(|s| !s.is_empty())
+            .map(Zeroizing::new),
+        base_url: c_str_to_rust(base_url_utf8).filter(|s| !s.is_empty()),
+        model: None,
+    };
+    let req = ShellComposeRequest {
+        prompt,
+        target_os: std::env::consts::OS.to_owned(),
+        target_shell: "zsh".to_owned(),
+        environment: env,
+        safe_mode_level: if env == EnvironmentTier::Production {
+            SafeModeLevel::Guarded
+        } else {
+            SafeModeLevel::Alert
+        },
+        ai_policy: AiPolicy::Always,
+        user_approved_context: true,
+    };
+    match rt.block_on(compose_shell_command(&cfg, &req)) {
+        Ok(res) => serde_json::to_string(&res).map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Generates an OAuth2 PKCE S256 transaction JSON (`authorize_url`, `state`, `code_verifier`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_pkce_generate_json(
+    api_origin_utf8: *const c_char,
+    client_id_utf8: *const c_char,
+    redirect_uri_utf8: *const c_char,
+    provider_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(client_id), Some(redirect_uri)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(client_id_utf8),
+        c_str_to_rust(redirect_uri_utf8),
+    ) else {
+        return err_json("origin, client_id, and redirect_uri are required");
+    };
+    let provider = c_str_to_rust(provider_utf8);
+    match PkceRequest::generate(&origin, &client_id, &redirect_uri, provider.as_deref()) {
+        Ok(req) => serde_json::to_string(&req).map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Exchanges an OAuth2 PKCE authorization code via `POST /oauth/token`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_pkce_exchange_json(
+    api_origin_utf8: *const c_char,
+    client_id_utf8: *const c_char,
+    code_utf8: *const c_char,
+    redirect_uri_utf8: *const c_char,
+    verifier_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(cid), Some(code), Some(redir), Some(ver)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(client_id_utf8),
+        c_str_to_rust(code_utf8),
+        c_str_to_rust(redirect_uri_utf8),
+        c_str_to_rust(verifier_utf8),
+    ) else {
+        return err_json("missing PKCE exchange parameter");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    match rt.block_on(exchange_code(&origin, &cid, &code, &redir, &ver)) {
+        Ok(tok) => serde_json::to_string(&tok).map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Checks for signed Ed25519 OTA updates via `GET /v2/updates/check`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_updates_check_json(
+    api_origin_utf8: *const c_char,
+    platform_utf8: *const c_char,
+    arch_utf8: *const c_char,
+    current_version_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(platform), Some(arch), Some(ver)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(platform_utf8),
+        c_str_to_rust(arch_utf8),
+        c_str_to_rust(current_version_utf8),
+    ) else {
+        return err_json("origin, platform, arch, and current_version are required");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.check_updates(&platform, &arch, &ver).await
+    });
+    match res {
+        Ok(resp) => serde_json::to_string(&resp).map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Fetches `/v2/me` for the signed-in bearer token.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_get_me_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+) -> *mut c_char {
+    cloud_get_helper(api_origin_utf8, bearer_utf8, |c, t| {
+        Box::pin(async move { c.get_me(&t).await })
+    })
+}
+
+/// Fetches `/v2/orgs` for the signed-in bearer token.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_list_orgs_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+) -> *mut c_char {
+    cloud_get_helper(api_origin_utf8, bearer_utf8, |c, t| {
+        Box::pin(async move { c.list_orgs(&t).await })
+    })
+}
+
+/// Fetches `/v2/invitations` (unified incoming org/team invitations).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_list_invitations_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+) -> *mut c_char {
+    cloud_get_helper(api_origin_utf8, bearer_utf8, |c, t| {
+        Box::pin(async move { c.list_incoming_invitations(&t).await })
+    })
+}
+
+/// Accepts an incoming org or team invitation (`kind` = `"org"` or `"team"`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_accept_invitation_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    kind_utf8: *const c_char,
+    invitation_id_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(kind), Some(id)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(kind_utf8),
+        c_str_to_rust(invitation_id_utf8),
+    ) else {
+        return err_json("missing invitation parameters");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.accept_incoming_invitation(&tok, &kind, &id).await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Fetches `/v2/auth/providers` (unauthenticated capability discovery: `google`, `password`).
+///
+/// # Safety
+/// `api_origin_utf8` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_auth_providers_json(
+    api_origin_utf8: *const c_char,
+) -> *mut c_char {
+    let Some(origin) = c_str_to_rust(api_origin_utf8) else {
+        return err_json("origin is required");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.auth_providers().await
+    });
+    match res {
+        Ok(v) => serde_json::to_string(&v).map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Fetches `/v2/orgs/{org_id}` (members, nested teams, pending invitations).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_get_org_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    org_id_utf8: *const c_char,
+) -> *mut c_char {
+    let Some(org_id) = c_str_to_rust(org_id_utf8) else {
+        return err_json("org_id is required");
+    };
+    cloud_get_helper(api_origin_utf8, bearer_utf8, move |c, t| {
+        Box::pin(async move { c.get_org_detail(&t, &org_id).await })
+    })
+}
+
+/// Declines an incoming org or team invitation (`kind` = `"org"` or `"team"`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_decline_invitation_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    kind_utf8: *const c_char,
+    invitation_id_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(kind), Some(id)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(kind_utf8),
+        c_str_to_rust(invitation_id_utf8),
+    ) else {
+        return err_json("missing invitation parameters");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.decline_incoming_invitation(&tok, &kind, &id).await
+    });
+    match res {
+        Ok(()) => rust_to_c_string(json!({ "ok": true }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Creates a remote directory over real SFTP (`tb-sftp`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_sftp_mkdir_json(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    remote_path_utf8: *const c_char,
+) -> *mut c_char {
+    sftp_op_helper(
+        host_utf8,
+        port,
+        user_utf8,
+        password_utf8,
+        key_pem_utf8,
+        remote_path_utf8,
+        true,
+    )
+}
+
+/// Removes a remote file over real SFTP (`tb-sftp`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_sftp_remove_json(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    remote_path_utf8: *const c_char,
+) -> *mut c_char {
+    sftp_op_helper(
+        host_utf8,
+        port,
+        user_utf8,
+        password_utf8,
+        key_pem_utf8,
+        remote_path_utf8,
+        false,
+    )
+}
+
+fn build_ssh_auth(password_utf8: *const c_char, key_pem_utf8: *const c_char) -> SshAuth {
+    if let Some(pem) = c_str_to_rust(key_pem_utf8)
+        && !pem.is_empty()
+    {
+        SshAuth::PrivateKey {
+            pem: Zeroizing::new(pem),
+            passphrase: None,
+        }
+    } else if let Some(pw) = c_str_to_rust(password_utf8)
+        && !pw.is_empty()
+    {
+        SshAuth::Password(Zeroizing::new(pw))
+    } else {
+        SshAuth::None
+    }
+}
+
+fn sftp_op_helper(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    remote_path_utf8: *const c_char,
+    is_mkdir: bool,
+) -> *mut c_char {
+    let (Some(host), Some(user), Some(path)) = (
+        c_str_to_rust(host_utf8),
+        c_str_to_rust(user_utf8),
+        c_str_to_rust(remote_path_utf8),
+    ) else {
+        return err_json("host, user, and path are required");
+    };
+    let auth = build_ssh_auth(password_utf8, key_pem_utf8);
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let kh_path = default_vault_path().with_file_name("known_hosts.json");
+    let store = Arc::new(tokio::sync::Mutex::new(
+        KnownHostsStore::load(&kh_path).unwrap_or_default(),
+    ));
+    let res = rt.block_on(async {
+        let ssh = SshClient::connect(
+            SshConnectParams {
+                host,
+                port: if port == 0 { 22 } else { port },
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            store,
+        )
+        .await?;
+        let sftp = SftpClient::open(&ssh).await?;
+        if is_mkdir {
+            sftp.mkdir(&path).await?;
+        } else {
+            sftp.remove_file(&path).await?;
+        }
+        let _ = sftp.close().await;
+        let _ = ssh.disconnect().await;
+        Ok::<_, tb_core::TermBaseError>(())
+    });
+    match res {
+        Ok(()) => rust_to_c_string(json!({ "ok": true }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+enum SshSessionCmd {
+    Write(Vec<u8>),
+    Resize(u32, u32),
+    Close,
+}
+
+/// Opaque handle to a live interactive SSHv2 PTY shell pumped on the shared `tokio` runtime.
+pub struct TbSshSessionHandle {
+    tx: tokio::sync::mpsc::UnboundedSender<SshSessionCmd>,
+    rx_buf: Arc<Mutex<VecDeque<u8>>>,
+    closed: Arc<AtomicBool>,
+    fingerprint: Arc<Mutex<Option<String>>>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+/// Opens an interactive SSHv2 PTY shell session in the background.
+/// Returns null only if inputs or runtime are invalid; check `tb_ssh_session_error` when closed.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_session_open(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    cols: u16,
+    rows: u16,
+) -> *mut TbSshSessionHandle {
+    let (Some(host), Some(user)) = (c_str_to_rust(host_utf8), c_str_to_rust(user_utf8)) else {
         return ptr::null_mut();
     };
-    CString::new(json).map_or(ptr::null_mut(), CString::into_raw)
+    let Some(rt) = shared_runtime() else {
+        return ptr::null_mut();
+    };
+    let auth = build_ssh_auth(password_utf8, key_pem_utf8);
+    let (tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<SshSessionCmd>();
+    let rx_buf = Arc::new(Mutex::new(VecDeque::<u8>::with_capacity(16_384)));
+    let closed = Arc::new(AtomicBool::new(false));
+    let fingerprint = Arc::new(Mutex::new(None));
+    let last_error = Arc::new(Mutex::new(None));
+
+    let rx_buf_bg = Arc::clone(&rx_buf);
+    let closed_bg = Arc::clone(&closed);
+    let fp_bg = Arc::clone(&fingerprint);
+    let err_bg = Arc::clone(&last_error);
+    let kh_path = default_vault_path().with_file_name("known_hosts.json");
+    let c_cols = u32::from(cols.max(1));
+    let c_rows = u32::from(rows.max(1));
+
+    rt.spawn(run_ssh_session_loop(
+        host,
+        if port == 0 { 22 } else { port },
+        user,
+        auth,
+        c_cols,
+        c_rows,
+        kh_path,
+        cmd_rx,
+        rx_buf_bg,
+        closed_bg,
+        fp_bg,
+        err_bg,
+    ));
+
+    Box::into_raw(Box::new(TbSshSessionHandle {
+        tx,
+        rx_buf,
+        closed,
+        fingerprint,
+        last_error,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_ssh_session_loop(
+    host: String,
+    port: u16,
+    user: String,
+    auth: SshAuth,
+    cols: u32,
+    rows: u32,
+    kh_path: PathBuf,
+    mut cmd_rx: tokio::sync::mpsc::UnboundedReceiver<SshSessionCmd>,
+    rx_buf_bg: Arc<Mutex<VecDeque<u8>>>,
+    closed_bg: Arc<AtomicBool>,
+    fp_bg: Arc<Mutex<Option<String>>>,
+    err_bg: Arc<Mutex<Option<String>>>,
+) {
+    let store = Arc::new(tokio::sync::Mutex::new(
+        KnownHostsStore::load(&kh_path).unwrap_or_default(),
+    ));
+    let ssh = match SshClient::connect(
+        SshConnectParams {
+            host,
+            port,
+            username: user,
+            auth,
+            accept_new_host_key: true,
+            timeout: Duration::from_secs(20),
+        },
+        Arc::clone(&store),
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => {
+            if let Ok(mut g) = err_bg.lock() {
+                *g = Some(e.to_string());
+            }
+            closed_bg.store(true, Ordering::Release);
+            return;
+        }
+    };
+    if let Ok(guard) = store.try_lock() {
+        let _ = guard.save(&kh_path);
+    }
+    if let Ok(mut g) = fp_bg.lock() {
+        *g = ssh.host_key_fingerprint().map(ToOwned::to_owned);
+    }
+    let mut channel = match ssh.open_pty_shell("xterm-256color", cols, rows).await {
+        Ok(c) => c,
+        Err(e) => {
+            if let Ok(mut g) = err_bg.lock() {
+                *g = Some(e.to_string());
+            }
+            let _ = ssh.disconnect().await;
+            closed_bg.store(true, Ordering::Release);
+            return;
+        }
+    };
+    loop {
+        tokio::select! {
+            cmd = cmd_rx.recv() => {
+                match cmd {
+                    Some(SshSessionCmd::Write(bytes)) => {
+                        if channel.data(&bytes[..]).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(SshSessionCmd::Resize(nc, nr)) => {
+                        let _ = channel.window_change(nc.max(1), nr.max(1), 0, 0).await;
+                    }
+                    Some(SshSessionCmd::Close) | None => {
+                        let _ = channel.eof().await;
+                        break;
+                    }
+                }
+            }
+            msg = channel.wait() => {
+                match msg {
+                    Some(
+                        tb_ssh::ChannelMsg::Data { data }
+                        | tb_ssh::ChannelMsg::ExtendedData { data, .. },
+                    ) => {
+                        if let Ok(mut buf) = rx_buf_bg.lock() {
+                            buf.extend(data.iter().copied());
+                        }
+                    }
+                    Some(tb_ssh::ChannelMsg::Eof | tb_ssh::ChannelMsg::Close) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let _ = ssh.disconnect().await;
+    closed_bg.store(true, Ordering::Release);
+}
+
+/// Non-blocking drain of received SSH PTY bytes into `out_buf`.
+///
+/// # Safety
+/// `handle` must be valid and `out_buf` must point to at least `cap` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_session_read(
+    handle: *mut TbSshSessionHandle,
+    out_buf: *mut u8,
+    cap: usize,
+) -> isize {
+    if handle.is_null() || out_buf.is_null() || cap == 0 {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    let dst = unsafe { std::slice::from_raw_parts_mut(out_buf, cap) };
+    let Ok(mut buf) = h.rx_buf.lock() else {
+        return -1;
+    };
+    let n = buf.len().min(cap);
+    for slot in dst.iter_mut().take(n) {
+        if let Some(b) = buf.pop_front() {
+            *slot = b;
+        }
+    }
+    isize::try_from(n).unwrap_or(0)
+}
+
+/// Writes UTF-8 / raw terminal input bytes into the SSH PTY session.
+///
+/// # Safety
+/// `handle` must be valid and `data` must point to at least `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_session_write(
+    handle: *mut TbSshSessionHandle,
+    data: *const u8,
+    len: usize,
+) -> i32 {
+    if handle.is_null() || data.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+    if h.tx.send(SshSessionCmd::Write(slice.to_vec())).is_ok() {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Sends an SSH `window-change` resize request.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_session_resize(
+    handle: *mut TbSshSessionHandle,
+    cols: u16,
+    rows: u16,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    if h.tx
+        .send(SshSessionCmd::Resize(
+            u32::from(cols.max(1)),
+            u32::from(rows.max(1)),
+        ))
+        .is_ok()
+    {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Returns 1 when the SSH session has closed or failed, 0 while active.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_session_is_closed(handle: *mut TbSshSessionHandle) -> u8 {
+    if handle.is_null() {
+        return 1;
+    }
+    u8::from(unsafe { &*handle }.closed.load(Ordering::Acquire))
+}
+
+/// Returns JSON `{fingerprint, error}` for an SSH session (free via `tb_string_free`).
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_session_status_json(
+    handle: *mut TbSshSessionHandle,
+) -> *mut c_char {
+    if handle.is_null() {
+        return err_json("null handle");
+    }
+    let h = unsafe { &*handle };
+    let fp = h.fingerprint.lock().ok().and_then(|g| g.clone());
+    let err = h.last_error.lock().ok().and_then(|g| g.clone());
+    let closed = h.closed.load(Ordering::Acquire);
+    rust_to_c_string(
+        json!({
+            "closed": closed,
+            "fingerprint": fp,
+            "error": err,
+        })
+        .to_string(),
+    )
+}
+
+/// Closes and frees an interactive SSH session handle.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_session_free(handle: *mut TbSshSessionHandle) {
+    if !handle.is_null() {
+        let h = unsafe { Box::from_raw(handle) };
+        let _ = h.tx.send(SshSessionCmd::Close);
+    }
+}
+
+/// Opaque handle to a live background `-L` or `-D` SSH port-forward tunnel.
+pub struct TbTunnelHandle {
+    shutdown: tokio::sync::watch::Sender<bool>,
+    telemetry: Arc<TunnelTelemetry>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+/// Starts a live `-L` local forward or `-D` SOCKS5 dynamic proxy (`target_host` empty/null for `-D`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_tunnel_start(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    bind_addr_utf8: *const c_char,
+    target_host_utf8: *const c_char,
+    target_port: u16,
+) -> *mut TbTunnelHandle {
+    let (Some(host), Some(user), Some(bind_addr)) = (
+        c_str_to_rust(host_utf8),
+        c_str_to_rust(user_utf8),
+        c_str_to_rust(bind_addr_utf8),
+    ) else {
+        return ptr::null_mut();
+    };
+    let Some(rt) = shared_runtime() else {
+        return ptr::null_mut();
+    };
+    let auth = build_ssh_auth(password_utf8, key_pem_utf8);
+    let target_host = c_str_to_rust(target_host_utf8).filter(|s| !s.trim().is_empty());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let telemetry = Arc::new(TunnelTelemetry::default());
+    let last_error = Arc::new(Mutex::new(None));
+    let tel_bg = Arc::clone(&telemetry);
+    let err_bg = Arc::clone(&last_error);
+    let kh_path = default_vault_path().with_file_name("known_hosts.json");
+
+    rt.spawn(async move {
+        let store = Arc::new(tokio::sync::Mutex::new(
+            KnownHostsStore::load(&kh_path).unwrap_or_default(),
+        ));
+        let ssh = match SshClient::connect(
+            SshConnectParams {
+                host,
+                port: if port == 0 { 22 } else { port },
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            store,
+        )
+        .await
+        {
+            Ok(s) => Arc::new(s),
+            Err(e) => {
+                if let Ok(mut g) = err_bg.lock() {
+                    *g = Some(e.to_string());
+                }
+                return;
+            }
+        };
+        let res = if let Some(th) = target_host {
+            let ssh_c = Arc::clone(&ssh);
+            run_local_forward(
+                &bind_addr,
+                th,
+                target_port,
+                tel_bg,
+                shutdown_rx,
+                move |dh, dp| {
+                    let s = Arc::clone(&ssh_c);
+                    async move {
+                        let ch = s.open_direct_tcpip(&dh, dp, "127.0.0.1", 0).await?;
+                        Ok(ch.into_stream())
+                    }
+                },
+            )
+            .await
+        } else {
+            let ssh_c = Arc::clone(&ssh);
+            run_dynamic_socks5(&bind_addr, tel_bg, shutdown_rx, move |dh, dp| {
+                let s = Arc::clone(&ssh_c);
+                async move {
+                    let ch = s.open_direct_tcpip(&dh, dp, "127.0.0.1", 0).await?;
+                    Ok(ch.into_stream())
+                }
+            })
+            .await
+        };
+        if let Err(e) = res
+            && let Ok(mut g) = err_bg.lock()
+        {
+            *g = Some(e.to_string());
+        }
+        let _ = ssh.disconnect().await;
+    });
+
+    Box::into_raw(Box::new(TbTunnelHandle {
+        shutdown: shutdown_tx,
+        telemetry,
+        last_error,
+    }))
+}
+
+/// Returns JSON telemetry snapshot `{bytes_rx, bytes_tx, active_connections, error}` for a tunnel.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_tunnel_stats_json(handle: *mut TbTunnelHandle) -> *mut c_char {
+    if handle.is_null() {
+        return err_json("null handle");
+    }
+    let h = unsafe { &*handle };
+    let snap = h.telemetry.snapshot();
+    let err = h.last_error.lock().ok().and_then(|g| g.clone());
+    rust_to_c_string(
+        json!({
+            "bytes_rx": snap.bytes_rx,
+            "bytes_tx": snap.bytes_tx,
+            "active_connections": snap.active_connections,
+            "error": err,
+        })
+        .to_string(),
+    )
+}
+
+/// Stops and frees a background SSH tunnel handle.
+///
+/// # Safety
+/// `handle` must be null or valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_tunnel_free(handle: *mut TbTunnelHandle) {
+    if !handle.is_null() {
+        let h = unsafe { Box::from_raw(handle) };
+        let _ = h.shutdown.send(true);
+    }
+}
+
+/// Fetches `/v2/sync/scopes` for personal, org, and nested team E2EE vaults.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_list_sync_scopes_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+) -> *mut c_char {
+    cloud_get_helper(api_origin_utf8, bearer_utf8, |c, t| {
+        Box::pin(async move { c.list_sync_scopes(&t).await })
+    })
+}
+
+fn cloud_get_helper<F>(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    f: F,
+) -> *mut c_char
+where
+    F: FnOnce(
+        CloudApiClient,
+        String,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = tb_core::Result<serde_json::Value>> + Send>,
+    >,
+{
+    let (Some(origin), Some(tok)) = (c_str_to_rust(api_origin_utf8), c_str_to_rust(bearer_utf8))
+    else {
+        return err_json("origin and bearer token required");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        f(client, tok).await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
 }
 
 /// Frees a C string previously returned by TermBase FFI functions.
 ///
 /// # Safety
-/// `ptr` must be null or a pointer previously returned by [`tb_safemode_evaluate_json`].
+/// `ptr` must be null or returned by a TermBase FFI function.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_string_free(ptr: *mut c_char) {
     if !ptr.is_null() {
-        unsafe {
-            drop(CString::from_raw(ptr));
-        }
+        unsafe { drop(CString::from_raw(ptr)) };
     }
 }
 
@@ -238,10 +1348,10 @@ pub struct TbPtyHandle {
     inner: tb_pty::LocalPtySession,
 }
 
-/// Spawns a live local PTY shell on Unix (`shell_utf8` may be null to use `$SHELL`).
+/// Spawns a live local PTY shell on Unix.
 ///
 /// # Safety
-/// `shell_utf8` must be null or a valid NUL-terminated UTF-8 C string.
+/// `shell_utf8` must be null or valid UTF-8 C string.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_spawn(
@@ -249,18 +1359,14 @@ pub unsafe extern "C" fn tb_pty_spawn(
     cols: u16,
     rows: u16,
 ) -> *mut TbPtyHandle {
-    let shell_opt = if shell_utf8.is_null() {
-        None
-    } else {
-        unsafe { CStr::from_ptr(shell_utf8) }.to_str().ok()
-    };
-    match tb_pty::LocalPtySession::spawn(shell_opt, cols.max(1), rows.max(1)) {
+    let shell_opt = c_str_to_rust(shell_utf8);
+    match tb_pty::LocalPtySession::spawn(shell_opt.as_deref(), cols.max(1), rows.max(1)) {
         Ok(session) => Box::into_raw(Box::new(TbPtyHandle { inner: session })),
         Err(_) => ptr::null_mut(),
     }
 }
 
-/// Reads available output bytes from the local PTY without blocking. Returns bytes read or `-1` on error.
+/// Reads available output bytes from the local PTY without blocking.
 ///
 /// # Safety
 /// `handle` must be valid and `out_buf` must point to at least `cap` writable bytes.
@@ -282,7 +1388,7 @@ pub unsafe extern "C" fn tb_pty_read(
     }
 }
 
-/// Writes input bytes to the local PTY. Returns `0` on success, `-1` on error.
+/// Writes input bytes to the local PTY.
 ///
 /// # Safety
 /// `handle` must be valid and `data` must point to at least `len` readable bytes.
@@ -308,7 +1414,7 @@ pub unsafe extern "C" fn tb_pty_write(
 /// Resizes the local PTY window (`TIOCSWINSZ`).
 ///
 /// # Safety
-/// `handle` must be null or a valid pointer returned by [`tb_pty_spawn`].
+/// `handle` must be null or valid pointer.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_resize(handle: *mut TbPtyHandle, cols: u16, rows: u16) -> i32 {
@@ -326,14 +1432,12 @@ pub unsafe extern "C" fn tb_pty_resize(handle: *mut TbPtyHandle, cols: u16, rows
 /// Closes and frees a local PTY handle cleanly.
 ///
 /// # Safety
-/// `handle` must be null or a pointer previously returned by [`tb_pty_spawn`] and not yet freed.
+/// `handle` must be null or valid pointer.
 #[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_free(handle: *mut TbPtyHandle) {
     if !handle.is_null() {
-        unsafe {
-            drop(Box::from_raw(handle));
-        }
+        unsafe { drop(Box::from_raw(handle)) };
     }
 }
 
@@ -342,8 +1446,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ffi_abi_cell_size_and_zero_copy_frame_lease_roundtrip() {
-        assert_eq!(tb_abi_version(), 1);
+    fn ffi_abi_v2_cell_size_and_safe_mode_roundtrip() {
+        assert_eq!(tb_abi_version(), 2);
         assert_eq!(TERM_CELL_BYTE_SIZE, 16);
         assert_ne!(core_version(), "");
 

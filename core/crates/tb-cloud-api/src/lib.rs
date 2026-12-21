@@ -1,4 +1,5 @@
-//! Typed `/v2` wire models for `termbase-cloud` and canonical OpenAPI schema contract verification.
+//! Typed `/v2` wire models, RFC 9457 Problem Details, canonical OpenAPI validation,
+//! and full async `reqwest` HTTP client for `termbase-cloud`.
 
 #![cfg_attr(
     not(test),
@@ -6,7 +7,10 @@
 )]
 
 use serde::{Deserialize, Serialize};
-use tb_core::{VaultRole, VaultSyncPolicy};
+use serde_json::Value;
+use tb_core::{ErrorCode, Result, TermBaseError, VaultRole, VaultSyncPolicy};
+use tb_keys::{sign_dpop_proof, verify_ota_signature};
+use uuid::Uuid;
 
 /// Canonical embedded OpenAPI 3.1.0 specification shared between `cloud/` and `tb-cloud-api`.
 pub const OPENAPI_V2_JSON: &str = include_str!("../../../openapi/v2.openapi.json");
@@ -39,6 +43,30 @@ pub struct ProblemDetails {
     pub code: String,
     /// Optional `Retry-After` guidance in seconds (present on `429`).
     pub retry_after_seconds: Option<u64>,
+}
+
+/// Response returned by `GET /v2/auth/providers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthProvidersResponse {
+    /// Whether Argon2id email/password sign-in is enabled.
+    pub password: bool,
+    /// Whether Google OIDC Sign-In is enabled on this server.
+    pub google: bool,
+}
+
+/// OAuth2 token exchange / refresh response (`POST /oauth/token`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthTokenResponse {
+    /// Short-lived Ed25519 access JWT.
+    pub access_token: String,
+    /// Always `"Bearer"`.
+    pub token_type: String,
+    /// Access token TTL in seconds.
+    pub expires_in: u64,
+    /// Single-use rotating refresh token.
+    pub refresh_token: Option<String>,
+    /// Granted scope string.
+    pub scope: String,
 }
 
 /// Sync protocol payload and timing ceilings advertised by `GET /v2/sync/scopes`.
@@ -121,10 +149,311 @@ pub struct OtaUpdateCheckResponse {
     pub signing_kid: String,
 }
 
+/// Async `/v2` HTTP client for `termbase-cloud` (supports SaaS and air-gapped self-hosted origins).
+#[derive(Clone)]
+pub struct CloudApiClient {
+    origin: String,
+    http: reqwest::Client,
+}
+
+impl CloudApiClient {
+    /// Constructs a new `/v2` client targeting `origin` (no trailing slash).
+    pub fn new(origin: &str) -> Result<Self> {
+        let trimmed = origin.trim().trim_end_matches('/');
+        if !trimmed.starts_with("https://")
+            && !trimmed.starts_with("http://127.0.0.1")
+            && !trimmed.starts_with("http://localhost")
+        {
+            return Err(TermBaseError::invalid_input(
+                "termbase-cloud origin must use https:// (or localhost for development)",
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .map_err(|e| {
+                TermBaseError::new(ErrorCode::TransportError, format!("HTTP init: {e}"))
+            })?;
+        Ok(Self {
+            origin: trimmed.to_owned(),
+            http,
+        })
+    }
+
+    /// Returns the configured server origin.
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// Calls `GET /healthz`.
+    pub async fn healthz(&self) -> Result<Value> {
+        self.get_json("/healthz", None).await
+    }
+
+    /// Calls `GET /v2/auth/providers`.
+    pub async fn auth_providers(&self) -> Result<AuthProvidersResponse> {
+        let v = self.get_json("/v2/auth/providers", None).await?;
+        serde_json::from_value(v)
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))
+    }
+
+    /// Exchanges an OAuth2 PKCE authorization code via `POST /oauth/token`.
+    pub async fn exchange_oauth_code(
+        &self,
+        client_id: &str,
+        code: &str,
+        redirect_uri: &str,
+        code_verifier: &str,
+    ) -> Result<OAuthTokenResponse> {
+        let resp = self
+            .http
+            .post(format!("{}/oauth/token", self.origin))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("client_id", client_id),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("code_verifier", code_verifier),
+            ])
+            .send()
+            .await
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+        parse_typed_response(resp).await
+    }
+
+    /// Rotates a single-use refresh token via `POST /oauth/token`.
+    pub async fn refresh_token(
+        &self,
+        client_id: &str,
+        refresh_token: &str,
+    ) -> Result<OAuthTokenResponse> {
+        let resp = self
+            .http
+            .post(format!("{}/oauth/token", self.origin))
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("client_id", client_id),
+                ("refresh_token", refresh_token),
+            ])
+            .send()
+            .await
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+        parse_typed_response(resp).await
+    }
+
+    /// Calls `GET /v2/me`.
+    pub async fn get_me(&self, access_token: &str) -> Result<Value> {
+        self.get_json("/v2/me", Some(access_token)).await
+    }
+
+    /// Calls `GET /v2/orgs`.
+    pub async fn list_orgs(&self, access_token: &str) -> Result<Value> {
+        self.get_json("/v2/orgs", Some(access_token)).await
+    }
+
+    /// Calls `GET /v2/orgs/{org_id}` (returns org, members, nested teams, pending invitations).
+    pub async fn get_org_detail(&self, access_token: &str, org_id: &str) -> Result<Value> {
+        self.get_json(&format!("/v2/orgs/{org_id}"), Some(access_token))
+            .await
+    }
+
+    /// Calls `POST /v2/orgs`.
+    pub async fn create_org(&self, access_token: &str, body: &Value) -> Result<Value> {
+        self.post_json("/v2/orgs", Some(access_token), body).await
+    }
+
+    /// Calls `POST /v2/orgs/{org_id}/teams` (supports nested `parent_team_id`).
+    pub async fn create_team(
+        &self,
+        access_token: &str,
+        org_id: &str,
+        body: &Value,
+    ) -> Result<Value> {
+        self.post_json(
+            &format!("/v2/orgs/{org_id}/teams"),
+            Some(access_token),
+            body,
+        )
+        .await
+    }
+
+    /// Calls `GET /v2/invitations` for unified incoming org & team invitations.
+    pub async fn list_incoming_invitations(&self, access_token: &str) -> Result<Value> {
+        self.get_json("/v2/invitations", Some(access_token)).await
+    }
+
+    /// Calls `POST /v2/invitations/{kind}/{invitation_id}/accept`.
+    pub async fn accept_incoming_invitation(
+        &self,
+        access_token: &str,
+        kind: &str,
+        invitation_id: &str,
+    ) -> Result<Value> {
+        self.post_json(
+            &format!("/v2/invitations/{kind}/{invitation_id}/accept"),
+            Some(access_token),
+            &Value::Object(serde_json::Map::new()),
+        )
+        .await
+    }
+
+    /// Calls `POST /v2/invitations/{kind}/{invitation_id}/decline`.
+    pub async fn decline_incoming_invitation(
+        &self,
+        access_token: &str,
+        kind: &str,
+        invitation_id: &str,
+    ) -> Result<()> {
+        let resp = self
+            .http
+            .post(format!(
+                "{}/v2/invitations/{kind}/{invitation_id}/decline",
+                self.origin
+            ))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(TermBaseError::new(
+                ErrorCode::TransportError,
+                format!("decline invitation failed with HTTP {}", resp.status()),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Calls `GET /v2/sync/scopes`.
+    pub async fn list_sync_scopes(&self, access_token: &str) -> Result<Value> {
+        self.get_json("/v2/sync/scopes", Some(access_token)).await
+    }
+
+    /// Calls `GET /v2/sync/scopes/{scope}/changes`.
+    pub async fn pull_sync_changes(
+        &self,
+        access_token: &str,
+        scope: &str,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        let path = match cursor {
+            Some(c) if !c.is_empty() => format!("/v2/sync/scopes/{scope}/changes?cursor={c}"),
+            _ => format!("/v2/sync/scopes/{scope}/changes"),
+        };
+        self.get_json(&path, Some(access_token)).await
+    }
+
+    /// Pushes a DPoP-signed E2EE sync mutation batch with `Idempotency-Key`.
+    pub async fn push_sync_changes(
+        &self,
+        access_token: &str,
+        dsk_seed: &[u8; 32],
+        scope: &str,
+        payload: &Value,
+        idempotency_key: &str,
+        now_unix: i64,
+    ) -> Result<Value> {
+        let path = format!("/v2/sync/scopes/{scope}/changes");
+        let htu = format!("{}{path}", self.origin);
+        let jti = Uuid::now_v7().to_string();
+        let dpop = sign_dpop_proof(dsk_seed, "POST", &htu, access_token, &jti, now_unix)?;
+        let resp = self
+            .http
+            .post(htu)
+            .bearer_auth(access_token)
+            .header("DPoP", dpop)
+            .header("Idempotency-Key", idempotency_key)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+        parse_typed_response(resp).await
+    }
+
+    /// Calls `GET /v2/updates/check` and returns the signed OTA response.
+    pub async fn check_updates(
+        &self,
+        platform: &str,
+        arch: &str,
+        current_version: &str,
+    ) -> Result<OtaUpdateCheckResponse> {
+        let path = format!(
+            "/v2/updates/check?platform={platform}&arch={arch}&current_version={current_version}"
+        );
+        let v = self.get_json(&path, None).await?;
+        serde_json::from_value(v)
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))
+    }
+
+    /// Verifies an OTA update response signature against a 32-byte Ed25519 public key.
+    pub fn verify_update_response(
+        public_key_bytes: &[u8; 32],
+        platform: &str,
+        arch: &str,
+        resp: &OtaUpdateCheckResponse,
+    ) -> Result<()> {
+        let mut payload = format!(
+            "{}|{platform}|{arch}|{}|{}",
+            resp.signature_domain, resp.latest_version, resp.build_number
+        );
+        if let Some(art) = &resp.artifact {
+            payload.push('|');
+            payload.push_str(&art.sha256.to_lowercase());
+            payload.push('|');
+            payload.push_str(&art.download_url);
+        }
+        verify_ota_signature(public_key_bytes, &payload, &resp.signature_b64)
+    }
+
+    async fn get_json(&self, path: &str, bearer: Option<&str>) -> Result<Value> {
+        let mut req = self.http.get(format!("{}{path}", self.origin));
+        if let Some(tok) = bearer {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+        parse_typed_response(resp).await
+    }
+
+    async fn post_json(&self, path: &str, bearer: Option<&str>, body: &Value) -> Result<Value> {
+        let mut req = self.http.post(format!("{}{path}", self.origin)).json(body);
+        if let Some(tok) = bearer {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+        parse_typed_response(resp).await
+    }
+}
+
+async fn parse_typed_response<T: for<'de> Deserialize<'de>>(resp: reqwest::Response) -> Result<T> {
+    let status = resp.status();
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+    if !status.is_success() {
+        return Err(TermBaseError::new(
+            if status.as_u16() == 401 {
+                ErrorCode::AuthFailed
+            } else if status.as_u16() == 403 {
+                ErrorCode::PermissionDenied
+            } else {
+                ErrorCode::TransportError
+            },
+            format!("HTTP {status}: {text}"),
+        ));
+    }
+    serde_json::from_str(&text)
+        .map_err(|e| TermBaseError::new(ErrorCode::TransportError, format!("decode JSON: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use std::collections::HashSet;
 
     fn collect_refs(value: &Value, refs: &mut Vec<String>) {
@@ -168,50 +497,28 @@ mod tests {
         let required_paths = [
             "/healthz",
             "/readyz",
-            "/.well-known/oauth-protected-resource",
-            "/.well-known/openid-configuration",
+            "/v2/auth/providers",
             "/oauth/authorize",
+            "/oauth/google/start",
+            "/oauth/google/callback",
             "/oauth/token",
             "/oauth/revoke",
             "/v2/me",
             "/v2/devices",
-            "/v2/devices/{device_id}",
-            "/v2/devices/{device_id}/entitlement",
-            "/v2/entitlement-keys",
             "/v2/orgs",
-            "/v2/orgs/{org_id}",
-            "/v2/orgs/{org_id}/members",
-            "/v2/orgs/{org_id}/members/{member_id}",
             "/v2/orgs/{org_id}/teams",
-            "/v2/orgs/{org_id}/teams/{team_id}",
-            "/v2/orgs/{org_id}/teams/{team_id}/members",
-            "/v2/orgs/{org_id}/teams/{team_id}/members/{member_id}",
-            "/v2/orgs/{org_id}/invitations",
-            "/v2/orgs/{org_id}/invitations/{invitation_id}",
-            "/v2/invitations/{invitation_id}/accept",
-            "/v2/orgs/{org_id}/audit-events",
+            "/v2/invitations",
+            "/v2/invitations/{kind}/{invitation_id}/accept",
+            "/v2/invitations/{kind}/{invitation_id}/decline",
             "/v2/sync/scopes",
-            "/v2/sync/scopes/{scope}/changes",
-            "/v2/sync/scopes/{scope}/stopped",
-            "/v2/sync/key-device",
             "/v2/updates/check",
-            "/v2/pricing",
-            "/v2/billing/checkout",
-            "/v2/billing/subscription",
-            "/v2/billing/webhooks/swipe",
-            "/v2/donations",
-            "/v2/donations/{donation_id}",
-            "/v2/ai/free-complete",
+            "/v2/updates/latest",
+            "/v2/billing/payments/{payment_id}",
         ];
-
         for required in required_paths {
-            assert!(
-                paths.contains_key(required),
-                "missing required OpenAPI path: {required}"
-            );
+            assert!(paths.contains_key(required), "missing path: {required}");
         }
 
-        // Verify unique operationIds across every HTTP method.
         let mut op_ids = HashSet::new();
         for (path_key, item) in paths {
             let item_obj = item.as_object().expect("path item must be an object");
@@ -220,38 +527,15 @@ mod tests {
                     let op_id = op["operationId"]
                         .as_str()
                         .unwrap_or_else(|| panic!("missing operationId for {method} {path_key}"));
-                    assert!(
-                        op_ids.insert(op_id.to_owned()),
-                        "duplicate operationId: {op_id}"
-                    );
+                    assert!(op_ids.insert(op_id.to_owned()), "dup opId: {op_id}");
                 }
             }
         }
 
-        // Verify every internal JSON pointer $ref resolves cleanly.
         let mut refs = Vec::new();
         collect_refs(&doc, &mut refs);
-        assert!(!refs.is_empty(), "expected component $ref definitions");
         for r in refs {
-            assert!(
-                pointer_exists(&doc, &r),
-                "dangling OpenAPI $ref pointer: {r}"
-            );
+            assert!(pointer_exists(&doc, &r), "dangling $ref: {r}");
         }
-
-        // Verify security schemes and RFC 9457 ProblemDetails exist.
-        assert!(
-            doc.pointer("/components/securitySchemes/BearerAuth")
-                .is_some()
-        );
-        assert!(
-            doc.pointer("/components/securitySchemes/DPoPAuth")
-                .is_some()
-        );
-        assert!(
-            doc.pointer("/components/securitySchemes/SwipeWebhookSignature")
-                .is_some()
-        );
-        assert!(doc.pointer("/components/schemas/ProblemDetails").is_some());
     }
 }

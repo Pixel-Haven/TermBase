@@ -42,9 +42,16 @@ aws-lc-rs = { version = "1.12", default-features = false, features = ["aws-lc-sy
 base64 = "0.22"
 libc = "0.2"
 regex = "1.11"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form"] }
+russh = "0.66"
+russh-sftp = "4.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+serialport = { version = "4.10", default-features = false }
 thiserror = "2.0"
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "fs"] }
+url = "2.5"
+uuid = { version = "1.29", features = ["v7", "serde"] }
 zeroize = { version = "1.8", features = ["derive"] }
 
 # Workspace crates currently referenced across the workspace
@@ -55,6 +62,13 @@ tb-safemode = { path = "core/crates/tb-safemode" }
 tb-records = { path = "core/crates/tb-records" }
 tb-keys = { path = "core/crates/tb-keys" }
 tb-cloud-api = { path = "core/crates/tb-cloud-api" }
+tb-account = { path = "core/crates/tb-account" }
+tb-storage = { path = "core/crates/tb-storage" }
+tb-ssh = { path = "core/crates/tb-ssh" }
+tb-sftp = { path = "core/crates/tb-sftp" }
+tb-tunnel = { path = "core/crates/tb-tunnel" }
+tb-serial = { path = "core/crates/tb-serial" }
+tb-ai = { path = "core/crates/tb-ai" }
 tb-import = { path = "core/crates/tb-import" }
 tb-mcp = { path = "core/crates/tb-mcp" }
 

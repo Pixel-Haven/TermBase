@@ -10,7 +10,12 @@ repository.workspace = true
 homepage.workspace = true
 
 [dependencies]
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tb-core.workspace = true
+tb-safemode.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

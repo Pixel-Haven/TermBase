@@ -1,4 +1,5 @@
-//! `termbase` CLI entrypoint (`version`, `import`, `safemode`, `keygen`, `mcp serve`).
+//! `termbase` CLI entrypoint (`version`, `hosts`, `ssh`, `sftp`, `tunnel`, `serial`,
+//! `sync`, `import`, `safemode`, `keygen`, `mcp serve`).
 
 #![cfg_attr(
     not(test),
@@ -8,13 +9,44 @@
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
 
+use tb_cloud_api::CloudApiClient;
 use tb_core::{CORE_VERSION, EnvironmentTier, SafeModeLevel};
 use tb_import::{parse_ssh_config, parse_termius_json};
 use tb_keys::{encode_recovery_key, generate_random_key_32};
 use tb_mcp::handle_jsonrpc_request;
 use tb_safemode::{SafeModeGuard, SafeModeVerdict};
+use tb_serial::list_ports;
+use tb_sftp::SftpClient;
+use tb_ssh::{KnownHostsStore, SshAuth, SshClient, SshConnectParams};
+use tb_storage::{load_vault, save_vault_atomic};
+use tb_tunnel::{TunnelTelemetry, run_local_forward};
+use tokio::net::TcpStream;
+use tokio::sync::{Mutex, watch};
+use zeroize::Zeroizing;
+
+fn default_vault_path() -> PathBuf {
+    if let Ok(p) = env::var("TERMBASE_VAULT_PATH")
+        && !p.trim().is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    let home = env::var("HOME")
+        .or_else(|_| env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_owned());
+    PathBuf::from(home)
+        .join(".config")
+        .join("termbase")
+        .join("vault.json")
+}
+
+fn default_known_hosts_path() -> PathBuf {
+    default_vault_path().with_file_name("known_hosts.json")
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -27,15 +59,26 @@ fn main() -> ExitCode {
             println!("TermBase CLI {CORE_VERSION} — Connect at native speed. Own the vault.");
             println!("Usage:");
             println!("  termbase version");
+            println!("  termbase hosts list");
+            println!("  termbase import <ssh-config|termius-json> <path> [--save]");
+            println!("  termbase ssh <user@host> [--port N] [--cmd CMD]");
+            println!("  termbase sftp ls <user@host> <remote_path> [--port N]");
+            println!("  termbase tunnel -L <bind_addr> <target_host> <target_port>");
+            println!("  termbase serial list");
+            println!("  termbase sync status [--origin URL]");
             println!("  termbase safemode check <command>");
-            println!("  termbase import ssh-config <path>");
-            println!("  termbase import termius-json <path>");
             println!("  termbase keygen recovery");
             println!("  termbase mcp serve");
             ExitCode::SUCCESS
         }
-        Some("safemode") => run_safemode(&args[1..]),
+        Some("hosts") => run_hosts(&args[1..]),
         Some("import") => run_import(&args[1..]),
+        Some("ssh") => run_ssh(&args[1..]),
+        Some("sftp") => run_sftp(&args[1..]),
+        Some("tunnel") => run_tunnel(&args[1..]),
+        Some("serial") => run_serial(&args[1..]),
+        Some("sync") => run_sync(&args[1..]),
+        Some("safemode") => run_safemode(&args[1..]),
         Some("keygen") => run_keygen(&args[1..]),
         Some("mcp") => run_mcp(&args[1..]),
         Some(other) => {
@@ -43,6 +86,40 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_hosts(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("list") {
+        eprintln!("usage: termbase hosts list");
+        return ExitCode::FAILURE;
+    }
+    let path = default_vault_path();
+    let doc = match load_vault(&path) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("failed to load vault {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    if doc.hosts.is_empty() {
+        println!(
+            "No hosts saved in {}. Import with `termbase import ssh-config ~/.ssh/config --save`.",
+            path.display()
+        );
+        return ExitCode::SUCCESS;
+    }
+    for h in &doc.hosts {
+        println!(
+            "{:<20} {:<10} {}@{}:{}  [{:?}]",
+            h.label,
+            format!("{:?}", h.protocol),
+            h.username.as_deref().unwrap_or("root"),
+            h.address,
+            h.port.unwrap_or(22),
+            h.environment
+        );
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_safemode(args: &[String]) -> ExitCode {
@@ -74,36 +151,281 @@ fn run_safemode(args: &[String]) -> ExitCode {
 
 fn run_import(args: &[String]) -> ExitCode {
     let (Some(kind), Some(path)) = (args.first().map(String::as_str), args.get(1)) else {
-        eprintln!("usage: termbase import <ssh-config|termius-json> <path>");
+        eprintln!("usage: termbase import <ssh-config|termius-json> <path> [--save]");
         return ExitCode::FAILURE;
     };
+    let should_save = args.iter().any(|a| a == "--save");
     let Ok(raw) = fs::read_to_string(path) else {
         eprintln!("failed to read {path}");
         return ExitCode::FAILURE;
     };
-    match kind {
+    let (hosts, tunnels) = match kind {
         "ssh-config" => {
             let res = parse_ssh_config(&raw, "personal");
-            println!(
-                "Parsed {} host(s) and {} tunnel(s) from {}",
-                res.hosts.len(),
-                res.tunnels.len(),
-                path
-            );
-            ExitCode::SUCCESS
+            (res.hosts, res.tunnels)
         }
         "termius-json" => match parse_termius_json(&raw, "personal") {
-            Ok(res) => {
-                println!("Parsed {} host(s) from {}", res.hosts.len(), path);
-                ExitCode::SUCCESS
-            }
+            Ok(res) => (res.hosts, res.tunnels),
             Err(e) => {
                 eprintln!("import failed: {e}");
-                ExitCode::FAILURE
+                return ExitCode::FAILURE;
             }
         },
         _ => {
             eprintln!("unsupported import format: {kind}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "Parsed {} host(s) and {} tunnel(s) from {path}",
+        hosts.len(),
+        tunnels.len()
+    );
+    if should_save {
+        let vault_path = default_vault_path();
+        let mut doc = load_vault(&vault_path).unwrap_or_default();
+        for h in hosts {
+            if !doc.hosts.iter().any(|existing| existing.id == h.id) {
+                doc.hosts.push(h);
+            }
+        }
+        for t in tunnels {
+            if !doc.tunnels.iter().any(|existing| existing.id == t.id) {
+                doc.tunnels.push(t);
+            }
+        }
+        if let Err(e) = save_vault_atomic(&vault_path, &doc) {
+            eprintln!("failed to save vault: {e}");
+            return ExitCode::FAILURE;
+        }
+        println!("Saved to {} (0600 atomic write).", vault_path.display());
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_ssh(args: &[String]) -> ExitCode {
+    let Some(target) = args.first() else {
+        eprintln!("usage: termbase ssh <user@host> [--port N] [--cmd CMD]");
+        return ExitCode::FAILURE;
+    };
+    let (user, host) = match target.split_once('@') {
+        Some((u, h)) => (u.to_owned(), h.to_owned()),
+        None => (
+            env::var("USER").unwrap_or_else(|_| "root".to_owned()),
+            target.clone(),
+        ),
+    };
+    let port = flag_value(args, "--port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(22);
+    let cmd = flag_value(args, "--cmd").unwrap_or_else(|| "uname -a".to_owned());
+    let auth = match env::var("TERMBASE_SSH_KEY_FILE") {
+        Ok(p) if !p.trim().is_empty() => match fs::read_to_string(&p) {
+            Ok(pem) => SshAuth::PrivateKey {
+                pem: Zeroizing::new(pem),
+                passphrase: env::var("TERMBASE_SSH_KEY_PASSPHRASE")
+                    .ok()
+                    .map(Zeroizing::new),
+            },
+            Err(e) => {
+                eprintln!("failed to read key file {p}: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => match env::var("TERMBASE_SSH_PASSWORD") {
+            Ok(pw) if !pw.is_empty() => SshAuth::Password(Zeroizing::new(pw)),
+            _ => SshAuth::None,
+        },
+    };
+    let rt = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("tokio runtime error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let kh_path = default_known_hosts_path();
+    let store = Arc::new(Mutex::new(
+        KnownHostsStore::load(&kh_path).unwrap_or_default(),
+    ));
+    let res = rt.block_on(async {
+        let client = SshClient::connect(
+            SshConnectParams {
+                host,
+                port,
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            Arc::clone(&store),
+        )
+        .await?;
+        let out = client.exec(&cmd).await?;
+        let _ = client.disconnect().await;
+        Ok::<_, tb_core::TermBaseError>(out)
+    });
+    if let Ok(guard) = store.try_lock() {
+        let _ = guard.save(&kh_path);
+    }
+    match res {
+        Ok(out) => {
+            print!("{}", out.stdout);
+            eprint!("{}", out.stderr);
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ssh error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_sftp(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("ls") || args.len() < 3 {
+        eprintln!("usage: termbase sftp ls <user@host> <remote_path> [--port N]");
+        return ExitCode::FAILURE;
+    }
+    let target = &args[1];
+    let remote_path = &args[2];
+    let (user, host) = match target.split_once('@') {
+        Some((u, h)) => (u.to_owned(), h.to_owned()),
+        None => (
+            env::var("USER").unwrap_or_else(|_| "root".to_owned()),
+            target.clone(),
+        ),
+    };
+    let port = flag_value(args, "--port")
+        .and_then(|v| v.parse::<u16>().ok())
+        .unwrap_or(22);
+    let auth = env::var("TERMBASE_SSH_PASSWORD")
+        .map_or(SshAuth::None, |pw| SshAuth::Password(Zeroizing::new(pw)));
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        eprintln!("failed to start async runtime");
+        return ExitCode::FAILURE;
+    };
+    let store = Arc::new(Mutex::new(
+        KnownHostsStore::load(&default_known_hosts_path()).unwrap_or_default(),
+    ));
+    let res = rt.block_on(async {
+        let ssh = SshClient::connect(
+            SshConnectParams {
+                host,
+                port,
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            store,
+        )
+        .await?;
+        let sftp = SftpClient::open(&ssh).await?;
+        let entries = sftp.list_dir(remote_path).await?;
+        let _ = sftp.close().await;
+        let _ = ssh.disconnect().await;
+        Ok::<_, tb_core::TermBaseError>(entries)
+    });
+    match res {
+        Ok(entries) => {
+            for e in entries {
+                println!("{} {:>10}  {}", e.mode_symbolic, e.size_bytes, e.name);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("sftp error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_tunnel(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("-L") || args.len() < 4 {
+        eprintln!("usage: termbase tunnel -L <bind_addr> <target_host> <target_port>");
+        return ExitCode::FAILURE;
+    }
+    let bind_addr = args[1].clone();
+    let target_host = args[2].clone();
+    let Ok(target_port) = args[3].parse::<u16>() else {
+        eprintln!("invalid target_port");
+        return ExitCode::FAILURE;
+    };
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        eprintln!("failed to start async runtime");
+        return ExitCode::FAILURE;
+    };
+    let tel = Arc::new(TunnelTelemetry::default());
+    let (_tx, rx) = watch::channel(false);
+    println!("Forwarding {bind_addr} -> {target_host}:{target_port} (Ctrl+C to stop)");
+    match rt.block_on(run_local_forward(
+        &bind_addr,
+        target_host,
+        target_port,
+        tel,
+        rx,
+        |h, p| async move {
+            TcpStream::connect(format!("{h}:{p}")).await.map_err(|e| {
+                tb_core::TermBaseError::new(tb_core::ErrorCode::TransportError, e.to_string())
+            })
+        },
+    )) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("tunnel error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_serial(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("list") {
+        eprintln!("usage: termbase serial list");
+        return ExitCode::FAILURE;
+    }
+    match list_ports() {
+        Ok(ports) => {
+            for p in ports {
+                println!(
+                    "{:<28} {:<10} {}",
+                    p.port_name,
+                    p.port_type,
+                    p.product.unwrap_or_default()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("serial error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_sync(args: &[String]) -> ExitCode {
+    if args.first().map(String::as_str) != Some("status") {
+        eprintln!("usage: termbase sync status [--origin URL]");
+        return ExitCode::FAILURE;
+    }
+    let origin =
+        flag_value(args, "--origin").unwrap_or_else(|| "https://api.termbase.app".to_owned());
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        eprintln!("failed to start async runtime");
+        return ExitCode::FAILURE;
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        let hz = client.healthz().await?;
+        let prov = client.auth_providers().await?;
+        Ok::<_, tb_core::TermBaseError>((hz, prov))
+    });
+    match res {
+        Ok((hz, prov)) => {
+            println!("origin={origin} health={hz} providers={prov:?}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("sync status error: {e}");
             ExitCode::FAILURE
         }
     }
@@ -131,17 +453,29 @@ fn run_mcp(args: &[String]) -> ExitCode {
         eprintln!("usage: termbase mcp serve");
         return ExitCode::FAILURE;
     }
+    // Load real persisted hosts from tb-storage (never pass empty `&[]`).
+    let vault_doc = load_vault(&default_vault_path()).unwrap_or_default();
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines().map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
         }
-        let resp = handle_jsonrpc_request(&line, &[]);
+        let resp = handle_jsonrpc_request(&line, &vault_doc.hosts);
         if let Ok(encoded) = serde_json::to_string(&resp) {
             let _ = writeln!(stdout, "{encoded}");
             let _ = stdout.flush();
         }
     }
     ExitCode::SUCCESS
+}
+
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    args.windows(2).find_map(|w| {
+        if w[0] == name {
+            Some(w[1].clone())
+        } else {
+            None
+        }
+    })
 }

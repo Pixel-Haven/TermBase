@@ -1,11 +1,3 @@
-/*
- * TermBase Zero-Copy C Terminal Frame ABI + Safe Mode + Local PTY Bridge (v1)
- * Apache-2.0 — PixelHaven (https://termbase.app)
- *
- * Canonical C layout mirrored by `tb_term::TermCell` and `tb_ffi` in Rust.
- * Consumed directly by Swift 6 (Metal/CoreText) and C# WinUI 3 ([LibraryImport("tb_ffi")]).
- */
-
 #ifndef TERMBASE_FFI_H
 #define TERMBASE_FFI_H
 
@@ -16,20 +8,19 @@
 extern "C" {
 #endif
 
-#define TB_TERMINAL_FRAME_ABI_VERSION 1u
+typedef struct TbTermHandle TbTermHandle;
+typedef struct TbPtyHandle TbPtyHandle;
+typedef struct TbSshSessionHandle TbSshSessionHandle;
+typedef struct TbTunnelHandle TbTunnelHandle;
 
-/* Exact 16-byte packed terminal cell matching Rust `#[repr(C)] struct TermCell`. */
 typedef struct TbTermCell {
     uint32_t codepoint;
     uint32_t fg_rgb;
     uint32_t bg_rgb;
     uint16_t flags;
-    uint8_t  color_mode;
-    uint8_t  reserved;
+    uint8_t color_mode;
+    uint8_t reserved;
 } TbTermCell;
-
-typedef struct TbTermHandle TbTermHandle;
-typedef struct TbPtyHandle TbPtyHandle;
 
 typedef struct TbTermFrameLease {
     const TbTermCell *cells;
@@ -37,14 +28,13 @@ typedef struct TbTermFrameLease {
     uint16_t rows;
     uint16_t cursor_col;
     uint16_t cursor_row;
-    uint8_t  cursor_visible;
-    uint8_t  in_alt_screen;
+    uint8_t cursor_visible;
+    uint8_t in_alt_screen;
     uint64_t dirty_gen;
-    void    *guard_ptr;
+    void *guard_ptr;
 } TbTermFrameLease;
 
 uint32_t tb_abi_version(void);
-
 TbTermHandle *tb_term_new(uint16_t cols, uint16_t rows);
 void tb_term_free(TbTermHandle *handle);
 void tb_term_feed(TbTermHandle *handle, const uint8_t *data, size_t len);
@@ -52,21 +42,46 @@ void tb_term_resize(TbTermHandle *handle, uint16_t cols, uint16_t rows);
 TbTermFrameLease tb_term_lock_frame(TbTermHandle *handle);
 void tb_term_unlock_frame(TbTermFrameLease lease);
 
-/* env_tier: 0=default, 1=local, 2=staging, 3=production. safe_mode_level: 0=off, 1=alert, 2=guarded. */
-char *tb_safemode_evaluate_json(
-    const char *command_utf8,
-    uint8_t env_tier,
-    uint8_t safe_mode_level,
-    uint8_t biometric_policy
-);
+char *tb_safemode_evaluate_json(const char *command_utf8, uint8_t env_tier, uint8_t safe_mode_level, uint8_t biometric_policy);
+char *tb_storage_default_path(void);
+char *tb_storage_load_json(const char *path_utf8);
+char *tb_storage_save_json(const char *path_utf8, const char *json_utf8);
+char *tb_serial_list_ports_json(void);
+char *tb_ssh_exec_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *command_utf8);
+char *tb_sftp_list_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *remote_path_utf8);
+char *tb_sftp_mkdir_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *remote_path_utf8);
+char *tb_sftp_remove_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *remote_path_utf8);
+char *tb_ai_complete_json(const char *provider_utf8, const char *api_key_utf8, const char *base_url_utf8, const char *prompt_utf8, uint8_t env_tier);
+char *tb_pkce_generate_json(const char *api_origin_utf8, const char *client_id_utf8, const char *redirect_uri_utf8, const char *provider_utf8);
+char *tb_pkce_exchange_json(const char *api_origin_utf8, const char *client_id_utf8, const char *code_utf8, const char *redirect_uri_utf8, const char *verifier_utf8);
+char *tb_updates_check_json(const char *api_origin_utf8, const char *platform_utf8, const char *arch_utf8, const char *current_version_utf8);
+char *tb_cloud_auth_providers_json(const char *api_origin_utf8);
+char *tb_cloud_get_me_json(const char *api_origin_utf8, const char *bearer_utf8);
+char *tb_cloud_list_orgs_json(const char *api_origin_utf8, const char *bearer_utf8);
+char *tb_cloud_get_org_json(const char *api_origin_utf8, const char *bearer_utf8, const char *org_id_utf8);
+char *tb_cloud_list_invitations_json(const char *api_origin_utf8, const char *bearer_utf8);
+char *tb_cloud_accept_invitation_json(const char *api_origin_utf8, const char *bearer_utf8, const char *kind_utf8, const char *invitation_id_utf8);
+char *tb_cloud_decline_invitation_json(const char *api_origin_utf8, const char *bearer_utf8, const char *kind_utf8, const char *invitation_id_utf8);
+char *tb_cloud_list_sync_scopes_json(const char *api_origin_utf8, const char *bearer_utf8);
+TbSshSessionHandle *tb_ssh_session_open(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, uint16_t cols, uint16_t rows);
+ptrdiff_t tb_ssh_session_read(TbSshSessionHandle *handle, uint8_t *out_buf, size_t cap);
+int32_t tb_ssh_session_write(TbSshSessionHandle *handle, const uint8_t *data, size_t len);
+int32_t tb_ssh_session_resize(TbSshSessionHandle *handle, uint16_t cols, uint16_t rows);
+uint8_t tb_ssh_session_is_closed(TbSshSessionHandle *handle);
+char *tb_ssh_session_status_json(TbSshSessionHandle *handle);
+void tb_ssh_session_free(TbSshSessionHandle *handle);
+TbTunnelHandle *tb_tunnel_start(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *bind_addr_utf8, const char *target_host_utf8, uint16_t target_port);
+char *tb_tunnel_stats_json(TbTunnelHandle *handle);
+void tb_tunnel_free(TbTunnelHandle *handle);
 void tb_string_free(char *ptr);
 
-/* Unix local PTY session bridge */
+#if !defined(_WIN32)
 TbPtyHandle *tb_pty_spawn(const char *shell_utf8, uint16_t cols, uint16_t rows);
 ptrdiff_t tb_pty_read(TbPtyHandle *handle, uint8_t *out_buf, size_t cap);
 int32_t tb_pty_write(TbPtyHandle *handle, const uint8_t *data, size_t len);
 int32_t tb_pty_resize(TbPtyHandle *handle, uint16_t cols, uint16_t rows);
 void tb_pty_free(TbPtyHandle *handle);
+#endif
 
 #ifdef __cplusplus
 }

@@ -1,11 +1,12 @@
-//! Clean-room Mosh SSP/UDP roaming bootstrap parser and transport definitions.
+//! Clean-room Mosh SSP/UDP roaming bootstrap parser and session launcher.
 
 #![cfg_attr(
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
-use tb_core::{Protocol, Result, TermBaseError};
+use tb_core::{ErrorCode, Protocol, Result, TermBaseError};
+use tokio::process::{Child, Command};
 
 /// Protocol handled by this transport crate.
 pub const PROTOCOL: Protocol = Protocol::Mosh;
@@ -23,6 +24,13 @@ pub struct MoshConnectBootstrap {
     pub udp_port: u16,
     /// Ephemeral AES-128-OCB base64 session key emitted over SSH.
     pub session_key_b64: String,
+}
+
+/// Builds the remote `mosh-server new` bootstrap command for SSH execution.
+pub fn build_mosh_server_command(udp_start: u16, udp_end: u16) -> String {
+    let start = udp_start.max(1024);
+    let end = udp_end.max(start);
+    format!("mosh-server new -s -c 256 -p {start}:{end}")
 }
 
 /// Parses `mosh-server` stdout for the `MOSH CONNECT <port> <key>` handshake line.
@@ -49,6 +57,22 @@ pub fn parse_mosh_connect(stdout: &str) -> Result<MoshConnectBootstrap> {
     ))
 }
 
+/// Spawns `mosh-client` connected to a bootstrapped `mosh-server` UDP endpoint.
+/// Passes the ephemeral session key via `MOSH_KEY` environment variable (never argv).
+pub fn spawn_mosh_client(server_ip: &str, bootstrap: &MoshConnectBootstrap) -> Result<Child> {
+    Command::new("mosh-client")
+        .arg(server_ip)
+        .arg(bootstrap.udp_port.to_string())
+        .env("MOSH_KEY", &bootstrap.session_key_b64)
+        .spawn()
+        .map_err(|e| {
+            TermBaseError::new(
+                ErrorCode::TransportError,
+                format!("failed to spawn mosh-client (install mosh?): {e}"),
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -59,5 +83,6 @@ mod tests {
         let b = parse_mosh_connect(out).unwrap();
         assert_eq!(b.udp_port, 60002);
         assert_eq!(b.session_key_b64, "4NeW3y6qW7kL9xP2mR8tVw");
+        assert!(build_mosh_server_command(60000, 61000).contains("60000:61000"));
     }
 }

@@ -1,0 +1,132 @@
+{
+  "version": "0.1.0",
+  "latest_version": "0.1.0",
+  "build_number": 1,
+  "commit": "55c6034",
+  "built_at": "2026-12-21T13:02:04Z",
+  "release_notes": "TermBase v0.1.0: native SSH, SFTP, Mosh, Telnet, Serial, pure-Rust RDP, Suite tb1 E2EE sync, and official Pixel Haven branding.",
+  "checksums_url": "downloads/SHA256SUMS.txt",
+  "artifacts": [
+    {
+      "filename": "TermBase-0.1.0-linux-amd64.tar.gz",
+      "url": "downloads/TermBase-0.1.0-linux-amd64.tar.gz",
+      "platform": "linux",
+      "arch": "amd64",
+      "kind": "desktop",
+      "label": "Linux x86_64 GTK 4 Workbench + CLI (.tar.gz)",
+      "size_bytes": 11538668,
+      "size_human": "11.0 MB",
+      "sha256": "d97fb64c58c0bb619e8e1873e7622f2d4bc7b2583a9fc7d924d93f185e446df6"
+    },
+    {
+      "filename": "TermBase-0.1.0-linux-arm64.tar.gz",
+      "url": "downloads/TermBase-0.1.0-linux-arm64.tar.gz",
+      "platform": "linux",
+      "arch": "arm64",
+      "kind": "desktop",
+      "label": "Linux ARM64 GTK 4 Workbench + CLI (.tar.gz)",
+      "size_bytes": 11336779,
+      "size_human": "10.8 MB",
+      "sha256": "d12871d4f5071f3e5f4898441c65213de38fc7226f6575f9de7432c5f2734ccb"
+    },
+    {
+      "filename": "TermBase-0.1.0-macos-arm64.dmg",
+      "url": "downloads/TermBase-0.1.0-macos-arm64.dmg",
+      "platform": "macos",
+      "arch": "arm64",
+      "kind": "desktop",
+      "label": "macOS 14+ Apple Silicon Installer (.dmg)",
+      "size_bytes": 9270558,
+      "size_human": "8.8 MB",
+      "sha256": "22ed40df3c25812599ccc842cb1a7584bb3d09a35c5e2b4b7939bcd157f22ac8"
+    },
+    {
+      "filename": "TermBase-0.1.0-macos-arm64.zip",
+      "url": "downloads/TermBase-0.1.0-macos-arm64.zip",
+      "platform": "macos",
+      "arch": "arm64",
+      "kind": "desktop",
+      "label": "macOS 14+ Apple Silicon OTA Archive (.zip)",
+      "size_bytes": 8256981,
+      "size_human": "7.9 MB",
+      "sha256": "874d30ad34112eee1a679c8214de29f7eecb37aa26bace516cf3305ed9fa8804"
+    },
+    {
+      "filename": "TermBase-0.1.0-windows-x86_64.zip",
+      "url": "downloads/TermBase-0.1.0-windows-x86_64.zip",
+      "platform": "windows",
+      "arch": "x64",
+      "kind": "desktop",
+      "label": "Windows x64 Native WinUI 3 Workbench + CLI (.zip)",
+      "size_bytes": 79237533,
+      "size_human": "75.6 MB",
+      "sha256": "66031357792fe5a40859f27cc6ff57c01081e48421b5d14be65cd0b24f062b3b"
+    },
+    {
+      "filename": "termbase-cli-0.1.0-linux-amd64.tar.gz",
+      "url": "downloads/termbase-cli-0.1.0-linux-amd64.tar.gz",
+      "platform": "linux",
+      "arch": "amd64",
+      "kind": "cli",
+      "label": "Linux x86_64 CLI & MCP Server (.tar.gz)",
+      "size_bytes": 5446219,
+      "size_human": "5.2 MB",
+      "sha256": "782718e0c4ca2ed457ed23f88d11559ab1ef6fe7c3c141ae2bfd2f5a8023d12e"
+    },
+    {
+      "filename": "termbase-cli-0.1.0-linux-arm64.tar.gz",
+      "url": "downloads/termbase-cli-0.1.0-linux-arm64.tar.gz",
+      "platform": "linux",
+      "arch": "arm64",
+      "kind": "cli",
+      "label": "Linux ARM64 CLI & MCP Server (.tar.gz)",
+      "size_bytes": 5358680,
+      "size_human": "5.1 MB",
+      "sha256": "4de72502f65bc4773d6670f92954c74f946a2a0bdec15f7eb7eaa5dee49fd384"
+    },
+    {
+      "filename": "termbase-cli-0.1.0-macos-arm64.tar.gz",
+      "url": "downloads/termbase-cli-0.1.0-macos-arm64.tar.gz",
+      "platform": "macos",
+      "arch": "arm64",
+      "kind": "cli",
+      "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
+      "size_bytes": 4791807,
+      "size_human": "4.6 MB",
+      "sha256": "949cf430996ac035480be98a66730bc258b3c429c78e91a2a5098c3da9f9658b"
+    },
+    {
+      "filename": "termbase-cli-0.1.0-windows-x86_64.zip",
+      "url": "downloads/termbase-cli-0.1.0-windows-x86_64.zip",
+      "platform": "windows",
+      "arch": "x64",
+      "kind": "cli",
+      "label": "Windows x64 CLI, MCP Server & tb_ffi.dll (.zip)",
+      "size_bytes": 12134239,
+      "size_human": "11.6 MB",
+      "sha256": "86661d972a1db55dda18dea3d9d8e08712d2b4dc01864893263ae25d552eed2e"
+    },
+    {
+      "filename": "termbase-cloud-0.1.0-linux-amd64.tar.gz",
+      "url": "downloads/termbase-cloud-0.1.0-linux-amd64.tar.gz",
+      "platform": "linux",
+      "arch": "amd64",
+      "kind": "cloud",
+      "label": "Self-Hosted termbase-cloud Server Linux x86_64 (.tar.gz)",
+      "size_bytes": 5106309,
+      "size_human": "4.9 MB",
+      "sha256": "96c9ea244ede222af33d8728b17d1d094c62a08f371cb248deca131a46673523"
+    },
+    {
+      "filename": "termbase-cloud-0.1.0-linux-arm64.tar.gz",
+      "url": "downloads/termbase-cloud-0.1.0-linux-arm64.tar.gz",
+      "platform": "linux",
+      "arch": "arm64",
+      "kind": "cloud",
+      "label": "Self-Hosted termbase-cloud Server Linux ARM64 (.tar.gz)",
+      "size_bytes": 4592842,
+      "size_human": "4.4 MB",
+      "sha256": "6999d82f37556f50b577466f22aceac670fe407424b6168252cfe935edf9aa63"
+    }
+  ]
+}

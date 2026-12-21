@@ -919,6 +919,7 @@ html[data-theme="light"] .portal-cmdk-dialog { background: #FFFFFF; box-shadow: 
   .topbar.nav-open { z-index: 55; }
   .brand-group, .topbar-left { overflow: hidden; }
   .nav-toggle { display: inline-flex; flex-shrink: 0; }
+  html.portal-authed .sidebar-toggle,
   .portal-page.portal-authed .sidebar-toggle { display: inline-flex; flex-shrink: 0; }
   .nav {
     position: fixed; top: 0; right: 0; bottom: 0; width: min(290px, 86vw);
@@ -927,22 +928,30 @@ html[data-theme="light"] .portal-cmdk-dialog { background: #FFFFFF; box-shadow: 
     padding: 16px 14px 24px; background: var(--tb-panel); border-left: 1px solid var(--tb-border);
     box-shadow: -16px 0 40px rgba(0, 0, 0, 0.55); transform: translateX(105%);
     visibility: hidden; pointer-events: none;
-    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.22s ease;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0.22s;
     overflow-y: auto; -webkit-overflow-scrolling: touch;
   }
-  .topbar.nav-open .nav { transform: translateX(0); visibility: visible; pointer-events: auto; }
+  .topbar.nav-open .nav {
+    transform: translateX(0); visibility: visible; pointer-events: auto;
+    transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), visibility 0s;
+  }
   .nav .drawer-header { display: flex; }
   .nav a:not(.btn) { display: flex; align-items: center; min-height: 40px; padding: 8px 12px; border-radius: 6px; font-size: 14px; color: var(--tb-text); }
   .nav a:not(.btn):hover, .nav a:not(.btn).active { background: var(--tb-hover); color: var(--tb-text-strong); }
   .nav .btn, .nav .cmdk-trigger { width: 100%; min-height: 40px; justify-content: flex-start; padding: 9px 12px; font-size: 13.5px; }
   .btn-icon { justify-content: flex-start; padding: 9px 12px; }
   .btn-icon .icon-label { display: inline; }
+  html.portal-authed .portal-sidebar,
   .portal-page.portal-authed .portal-sidebar {
     position: fixed; top: 54px; left: 0; bottom: 0; z-index: 55;
     transform: translateX(-105%); visibility: hidden; pointer-events: none;
-    transition: transform 0.22s ease, visibility 0.22s ease; box-shadow: var(--tb-shadow-lg);
+    transition: transform 0.22s ease, visibility 0s linear 0.22s; box-shadow: var(--tb-shadow-lg);
   }
-  .portal-page.portal-authed .portal-sidebar.open { transform: translateX(0); visibility: visible; pointer-events: auto; }
+  html.portal-authed .portal-sidebar.open,
+  .portal-page.portal-authed .portal-sidebar.open {
+    transform: translateX(0); visibility: visible; pointer-events: auto;
+    transition: transform 0.22s ease, visibility 0s;
+  }
   .portal-main { padding: 20px 16px 56px; }
   .race-row { grid-template-columns: 64px 1fr 72px; }
 }

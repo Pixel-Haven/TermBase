@@ -1,55 +1,316 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Account &amp; Org/Team Vault Portal — TermBase</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Sign In — TermBase</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css?v=2">
 </head>
-<body>
+<body class="portal-page">
   <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand-link" href="/"><span>Term<span class="brand-accent">Base</span></span></a>
-      <nav class="nav-links">
-        <a href="/">Overview</a>
-        <a href="/docs.html">Docs</a>
-        <a href="/pricing.html">Pricing</a>
-        <a class="active" href="/portal.html">Account Portal</a>
-        <a href="/agents.html">AI &amp; MCP</a>
-        <a href="/donate.html">Donate</a>
-      </nav>
+    <div class="topbar-left">
+      <button class="sidebar-toggle" type="button" aria-label="Toggle account menu" aria-expanded="false" aria-controls="portal-sidebar">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+      </button>
+      <a class="brand" href="index.html">
+        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="6" y="10" width="52" height="44" rx="10" stroke="currentColor" stroke-width="4.5"/>
+          <path d="M18 26L28 34L18 42" stroke="#22C55E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M33 42H46" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+        </svg>
+        <span>TermBase</span>
+      </a>
+      <span id="portal-profile-badge" class="badge badge-neutral mono portal-authed-only" style="display:none;"></span>
     </div>
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+    <nav id="primary-nav" class="nav">
+      <a href="index.html">Home</a>
+      <a href="pricing.html">Pricing</a>
+      <a href="docs.html">Docs</a>
+      <a href="agents.html">AI Agents</a>
+      <a class="btn btn-sm btn-donate" href="donate.html">Donate</a>
+      <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
+      <span id="portal-user-pill" class="badge mono" style="display:none;"></span>
+      <button id="portal-refresh-btn" class="btn btn-sm" type="button" style="display:none;">Refresh</button>
+      <button id="portal-signout-btn" class="btn btn-sm btn-danger" type="button" style="display:none;">Sign Out</button>
+    </nav>
   </header>
 
-  <main class="section">
-    <div class="container">
-      <h2>Account, Devices &amp; Org/Team Vault Portal</h2>
-      <p class="section-sub">Connect to managed <code>https://api.termbase.app</code> or point the portal at any self-hosted <code>termbase-cloud</code> HTTPS origin.</p>
+  <div class="portal-shell">
+    <aside id="portal-sidebar" class="portal-sidebar" aria-label="Account navigation">
+      <div class="portal-nav-label">Account</div>
+      <button class="portal-nav-btn active" data-pane="overview" type="button"><span>Overview</span></button>
+      <button class="portal-nav-btn" data-pane="devices" type="button"><span>Devices</span><span id="nav-device-count" class="badge badge-neutral mono">0</span></button>
+      <button class="portal-nav-btn" data-pane="sync" type="button"><span>E2EE Sync Vaults</span><span id="nav-scope-count" class="badge badge-neutral mono">0</span></button>
 
-      <div class="card" style="margin-bottom:18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-        <label class="mono" style="font-size:12px; color:var(--tb-muted);">Server Origin:</label>
-        <input id="portal-origin" type="url" value="https://api.termbase.app" style="flex:1; min-width:260px;" />
-        <button class="btn btn-primary" onclick="probePortalServer()">Check Server Health</button>
-        <span id="portal-health" class="mono" style="font-size:12px; color:var(--tb-muted);">Not checked</span>
+      <div class="portal-nav-label">Workspace</div>
+      <button class="portal-nav-btn" data-pane="orgs" type="button"><span>Orgs &amp; Teams</span><span id="nav-org-count" class="badge badge-neutral mono">0</span></button>
+      <button class="portal-nav-btn" data-pane="audit" type="button"><span>Audit Logs</span></button>
+
+      <div class="portal-nav-label">Settings</div>
+      <button class="portal-nav-btn" data-pane="billing" type="button"><span>Plan &amp; Swipe Billing</span></button>
+      <button class="portal-nav-btn" data-pane="selfhost" type="button"><span>Self-Host Setup</span></button>
+
+      <div class="portal-sidebar-note">
+        <div style="color:var(--tb-emerald);font-weight:700;margin-bottom:3px;">Suite <code>tb1</code> E2EE</div>
+        SSH private keys, passphrases &amp; vault records are encrypted client-side before leaving your devices.
       </div>
+    </aside>
 
-      <div class="grid-3">
-        <div class="card">
-          <h3>Devices &amp; Ed25519 Entitlements</h3>
-          <p>Inspect approved devices, verify Suite <code>tb1</code> SAS codes, revoke lost hardware remotely, and audit active <code>termbase-entitlement+jwt</code> grants.</p>
+    <main class="portal-main">
+      <div id="portal-banner" class="alert-banner" style="display:none;"></div>
+
+      <!-- SIGN-IN GATE -->
+      <section id="portal-signin-card" class="auth-card">
+        <h1>Sign in to TermBase</h1>
+        <p class="auth-sub">Manage synced devices, organizations, nested team vaults, and compliance audit logs.</p>
+
+        <div id="portal-google-wrap" style="display:none;">
+          <button id="btn-google-signin" class="btn btn-google" type="button">
+            <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64z"/>
+              <path fill="#34A853" d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.14-4.06 1.14-3.12 0-5.77-2.11-6.72-4.95H1.28v3.1A12 12 0 0 0 12 24z"/>
+              <path fill="#FBBC05" d="M5.28 14.28A7.22 7.22 0 0 1 4.9 12c0-.79.14-1.56.38-2.28V6.62H1.28A12 12 0 0 0 0 12c0 1.94.46 3.77 1.28 5.38l4-3.1z"/>
+              <path fill="#EA4335" d="M12 4.77c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.62l4 3.1C6.23 6.88 8.88 4.77 12 4.77z"/>
+            </svg>
+            <span>Continue with Google</span>
+          </button>
+          <div class="auth-divider"><span>or continue with email</span></div>
         </div>
-        <div class="card">
-          <h3>Org &amp; Team Vault RBAC</h3>
-          <p>Manage <code>owner</code>, <code>admin</code>, <code>member</code>, and <code>readonly</code> roles. Removing a member requires step-up auth (<code>max_age=0</code>) and triggers automatic E2EE Vault Key rotation.</p>
-        </div>
-        <div class="card" id="billing">
-          <h3>Audit Logs &amp; Swipe Billing</h3>
-          <p>Filter compliance audit logs by actor/action with 1-click CSV export, and manage USD/MVR Swipe subscriptions (hidden automatically on self-hosted origins).</p>
-        </div>
+
+        <form id="signin-form" class="auth-form">
+          <input id="signin-email" class="input" type="email" placeholder="you@company.com" autocomplete="email" required>
+          <button id="btn-pkce-signin" class="btn btn-primary" type="submit">Continue with Email &amp; Password</button>
+        </form>
+
+        <p style="margin:14px 0 0;font-size:12.5px;color:var(--tb-muted);">
+          Just want the native client? <a href="index.html#downloads">Download TermBase free</a> — no account required.
+        </p>
+        <p style="margin:8px 0 0;font-size:11.5px;color:var(--tb-muted);">
+          By signing in, you agree to our <a href="https://termbase.app/terms">Terms of Service</a> and <a href="https://termbase.app/privacy">Privacy Policy</a>.
+        </p>
+
+        <details class="subtle-details">
+          <summary>Using a self-hosted server?</summary>
+          <div class="subtle-details-body">
+            <input id="portal-origin" class="input mono" value="https://api.termbase.app" placeholder="https://termbase.yourdomain.com" aria-label="API Server URL">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button id="btn-check-server" class="btn btn-sm" type="button">Check Server</button>
+              <button id="btn-use-cloud" class="btn btn-sm" type="button">Use Default</button>
+              <span id="server-health-pill" class="badge badge-neutral mono">Checking…</span>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- AUTHENTICATED WORKSPACE -->
+      <div class="portal-authed-only">
+        <!-- 1. OVERVIEW -->
+        <section id="pane-overview" class="portal-pane active">
+          <div class="grid" style="margin-bottom:16px;">
+            <div class="card">
+              <div class="wb-field-label">Account</div>
+              <h3 id="ov-email" style="margin:4px 0;">—</h3>
+              <p id="ov-account-id" class="mono" style="font-size:11px;"></p>
+            </div>
+            <div class="card">
+              <div class="wb-field-label">Server Profile</div>
+              <h3 id="ov-profile" class="mono" style="margin:4px 0;">—</h3>
+              <p id="ov-server-url" class="mono" style="font-size:11.5px;"></p>
+            </div>
+            <div class="card">
+              <div class="wb-field-label">Signing Key (JWKS)</div>
+              <h3 id="ov-jwks-count" class="mono" style="margin:4px 0;">—</h3>
+              <p id="ov-jwks-kid" class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;"></p>
+            </div>
+          </div>
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+              <div>
+                <h3 style="margin:0;">Server Capabilities</h3>
+                <p style="font-size:12.5px;">Modules enabled on your active TermBase Cloud server.</p>
+              </div>
+              <button id="btn-reload-all" class="btn btn-sm" type="button">Refresh Data</button>
+            </div>
+            <div id="ov-features" class="feature-grid"></div>
+          </div>
+        </section>
+
+        <!-- 2. DEVICES -->
+        <section id="pane-devices" class="portal-pane">
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:10px;">Connected Devices (<span id="devices-count-label">0</span>)</h3>
+            <div class="data-table-wrap">
+              <table class="tb-grid">
+                <thead><tr><th>Name</th><th>Platform</th><th>Version</th><th>Status</th><th>Last Seen</th><th>Action</th></tr></thead>
+                <tbody id="devices-tbody"><tr><td colspan="6" class="null">No devices registered yet.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. E2EE SYNC VAULTS -->
+        <section id="pane-sync" class="portal-pane">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+              <div>
+                <h3 style="margin:0;">Zero-Knowledge Sync Vaults</h3>
+                <p style="font-size:12.5px;">Personal, organization, and nested team scopes synced under Suite <code>tb1</code>.</p>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <button id="btn-copy-token" class="btn btn-sm btn-primary" type="button">Copy Token for Desktop App</button>
+                <span id="sync-etag-badge" class="badge badge-neutral mono"></span>
+              </div>
+            </div>
+            <div class="data-table-wrap">
+              <table class="tb-grid">
+                <thead><tr><th>Scope</th><th>Role</th><th>Epoch</th><th>Head Revision</th><th>Key Rotation</th></tr></thead>
+                <tbody id="sync-tbody"><tr><td colspan="5" class="null">No sync scopes loaded.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. ORGANIZATIONS, NESTED TEAMS & INCOMING INVITATIONS -->
+        <section id="pane-orgs" class="portal-pane">
+          <div id="incoming-invites-card" class="card" style="display:none;margin-bottom:16px;border-color:rgba(34,197,94,0.48);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+              <h3 style="margin:0;">Pending Invitations for You</h3>
+              <span id="incoming-invites-badge" class="badge mono">0 pending</span>
+            </div>
+            <div class="data-table-wrap">
+              <table class="tb-grid">
+                <thead><tr><th>Kind</th><th>Workspace</th><th>Role</th><th>Invited By</th><th>Action</th></tr></thead>
+                <tbody id="incoming-invites-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:8px;">Create Organization</h3>
+            <form id="create-org-form" style="display:flex;flex-wrap:wrap;gap:8px;">
+              <input id="org-name" class="input" style="flex:1;min-width:180px;" placeholder="Organization Name (e.g. PixelHaven)" required>
+              <input id="org-slug" class="input mono" style="width:180px;" placeholder="pixelhaven" required>
+              <button class="btn btn-primary" type="submit">Create Organization</button>
+            </form>
+          </div>
+
+          <div class="card" style="margin-bottom:16px;">
+            <h3 style="margin-bottom:10px;">Your Organizations</h3>
+            <div class="data-table-wrap">
+              <table class="tb-grid">
+                <thead><tr><th>Name</th><th>Slug</th><th>Your Role</th><th>Seat Limit</th><th>Actions</th></tr></thead>
+                <tbody id="orgs-tbody"><tr><td colspan="5" class="null">You are not in any organization yet.</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="org-detail-card" class="card" style="display:none;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap;">
+              <h3 id="org-detail-title" style="margin:0;">Organization</h3>
+              <span id="org-detail-scope" class="badge mono"></span>
+            </div>
+
+            <form id="invite-form" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px;">
+              <input id="invite-email" class="input" type="email" style="flex:1;min-width:200px;" placeholder="teammate@company.com" required>
+              <select id="invite-role" class="select">
+                <option value="member">Member (Read &amp; Write)</option>
+                <option value="admin">Admin</option>
+                <option value="readonly">Read-Only</option>
+              </select>
+              <select id="invite-team" class="select"><option value="">Whole Organization</option></select>
+              <button class="btn btn-primary" type="submit">Send Invitation</button>
+            </form>
+
+            <div class="grid-2" style="margin-bottom:16px;">
+              <div>
+                <div class="wb-field-label" style="margin-bottom:6px;">Members</div>
+                <div class="data-table-wrap">
+                  <table class="tb-grid"><thead><tr><th>Email</th><th>Role</th><th>Action</th></tr></thead><tbody id="org-members-tbody"></tbody></table>
+                </div>
+              </div>
+              <div>
+                <div class="wb-field-label" style="margin-bottom:6px;">Pending Invitations</div>
+                <div class="data-table-wrap">
+                  <table class="tb-grid"><thead><tr><th>Email</th><th>Role</th><th>Scope</th><th>Action</th></tr></thead><tbody id="org-invites-tbody"></tbody></table>
+                </div>
+              </div>
+            </div>
+
+            <div style="border-top:1px solid var(--tb-border);padding-top:14px;">
+              <div class="wb-field-label" style="margin-bottom:8px;">Nested Team Vaults</div>
+              <form id="create-team-form" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+                <input id="team-name" class="input" style="flex:1;min-width:160px;" placeholder="Team Name (e.g. SRE)" required>
+                <input id="team-slug" class="input mono" style="width:150px;" placeholder="sre" required>
+                <select id="team-parent" class="select"><option value="">Top-Level Team</option></select>
+                <button class="btn btn-sm btn-primary" type="submit">Add Team Vault</button>
+              </form>
+              <div class="data-table-wrap">
+                <table class="tb-grid"><thead><tr><th>Team</th><th>Parent</th><th>Members</th><th>Sync Scope</th></tr></thead><tbody id="org-teams-tbody"></tbody></table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. AUDIT LOGS -->
+        <section id="pane-audit" class="portal-pane">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+              <h3 style="margin:0;">Compliance Audit Log</h3>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <select id="audit-org-select" class="select"></select>
+                <button id="btn-audit-refresh" class="btn btn-sm" type="button">Load</button>
+                <button id="btn-audit-csv" class="btn btn-sm btn-primary" type="button">Export CSV</button>
+              </div>
+            </div>
+            <div class="data-table-wrap">
+              <table class="tb-grid"><thead><tr><th>Time</th><th>Action</th><th>Target</th><th>Actor</th><th>IP</th></tr></thead><tbody id="audit-tbody"><tr><td colspan="5" class="null">Select an organization to inspect audit logs.</td></tr></tbody></table>
+            </div>
+          </div>
+        </section>
+
+        <!-- 6. SWIPE BILLING -->
+        <section id="pane-billing" class="portal-pane">
+          <div class="card" style="margin-bottom:16px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+              <div>
+                <div class="wb-field-label">Current Subscription</div>
+                <h3 id="sub-plan-label" style="margin:4px 0;">Free Local / Personal</h3>
+                <p id="sub-meta-line" class="mono" style="font-size:12px;"></p>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <div class="seg-group"><button class="seg-btn active" type="button" data-bill-cur="USD">USD</button><button class="seg-btn" type="button" data-bill-cur="MVR">MVR</button></div>
+              </div>
+            </div>
+          </div>
+          <div id="billing-plans-grid" class="pricing-grid" style="margin-bottom:16px;"></div>
+          <div id="billing-checkout-box" class="card" style="display:none;">
+            <h3 id="checkout-title" style="margin-bottom:8px;">Swipe Checkout</h3>
+            <div id="checkout-result" style="font-size:13px;"></div>
+          </div>
+        </section>
+
+        <!-- 7. SELF-HOST SETUP -->
+        <section id="pane-selfhost" class="portal-pane">
+          <div class="card">
+            <h3 style="margin-bottom:8px;">Server Discovery &amp; Air-Gap Status</h3>
+            <p style="margin-bottom:12px;">Switch API server origins anytime on the Sign In screen, or deploy <code>termbase-cloud</code> with <code>PROFILE=selfhosted</code>.</p>
+            <pre id="discovery-json" class="code-box mono">Loading…</pre>
+          </div>
+        </section>
       </div>
-    </div>
-  </main>
+    </main>
+  </div>
 
-  <script src="/site.js"></script>
+  <script src="/site.js?v=2"></script>
+  <script src="/portal.js?v=2"></script>
 </body>
 </html>

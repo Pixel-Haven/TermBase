@@ -1,57 +1,74 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Shell Composer &amp; Local MCP Server — TermBase</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Agents &amp; MCP Server — TermBase</title>
+  <meta name="description" content="Connect coding agents safely to TermBase via the local JSON-RPC 2.0 MCP server — zero secret exposure, Production Safe Mode gated.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css?v=2">
 </head>
 <body>
   <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand-link" href="/"><span>Term<span class="brand-accent">Base</span></span></a>
-      <nav class="nav-links">
-        <a href="/">Overview</a>
-        <a href="/docs.html">Docs</a>
-        <a href="/pricing.html">Pricing</a>
-        <a href="/portal.html">Account Portal</a>
-        <a class="active" href="/agents.html">AI &amp; MCP</a>
-        <a href="/donate.html">Donate</a>
-      </nav>
-    </div>
+    <a class="brand" href="index.html">
+      <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <rect x="6" y="10" width="52" height="44" rx="10" stroke="currentColor" stroke-width="4.5"/>
+        <path d="M18 26L28 34L18 42" stroke="#22C55E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M33 42H46" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+      </svg>
+      <span>TermBase</span>
+    </a>
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+    <nav id="primary-nav" class="nav">
+      <a href="index.html#downloads">Download</a>
+      <a href="pricing.html">Pricing</a>
+      <a href="docs.html">Docs</a>
+      <a class="active" href="agents.html">AI Agents</a>
+      <a class="btn btn-sm btn-donate" href="donate.html">Donate</a>
+      <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
+      <a class="btn btn-sm btn-primary" href="portal.html">Sign In</a>
+    </nav>
   </header>
 
-  <main class="section">
-    <div class="container" style="display:grid; gap:24px;">
-      <div>
-        <div class="badge">Safe-Mode Gated Local MCP · Zero Private Key Exposure</div>
-        <h2 style="margin-top:10px;">AI Agents &amp; Local MCP Integration</h2>
-        <p class="section-sub">Connect Claude Code, Cursor, Codex, or Antigravity to your approved TermBase inventory over local JSON-RPC 2.0 stdio without ever exposing SSH private keys, passphrases, or unguarded production shells.</p>
-      </div>
-
-      <div class="card">
-        <h3>MCP Server Configuration</h3>
-        <pre class="code-block"><code>{
+  <main class="container" style="max-width:860px;">
+    <article class="docs-content">
+      <span class="section-tag">MCP &amp; Shell Composer</span>
+      <h1>Built for Humans &amp; AI Agents</h1>
+      <p>Expose your saved SSH host inventory (never passwords or private keys) and Production Safe Mode evaluation to local coding agents via stdio JSON-RPC 2.0.</p>
+      <pre class="code-box mono">{
   "mcpServers": {
     "termbase": {
       "command": "termbase",
       "args": ["mcp", "serve"]
     }
   }
-}</code></pre>
-      </div>
+}</pre>
+      <h2>Available Machine-Readable References</h2>
+      <ul>
+        <li><a href="/llms.txt">/llms.txt</a> — concise index</li>
+        <li><a href="/llms-full.txt">/llms-full.txt</a> — full architecture &amp; security reference</li>
+        <li><a href="https://github.com/Pixel-Haven/TermBase/blob/main/core/openapi/v2.openapi.json" target="_blank" rel="noopener noreferrer">v2.openapi.json</a> — canonical OpenAPI 3.1 contract</li>
+      </ul>
+    </article>
+  </main>
 
-      <div class="grid-2">
-        <div class="card">
-          <h3>Available MCP Tools</h3>
-          <p><code>list_hosts</code> returns non-secret host metadata, environment tiers, and Safe Mode policies. <code>check_safemode</code> classifies risk (<code>read_only</code>, <code>mutating</code>, <code>destructive</code>) and requires local interactive approval on state-changing commands.</p>
-        </div>
-        <div class="card">
-          <h3>LLM Machine-Readable Docs</h3>
-          <p>Consume concise index at <a href="/llms.txt"><code>/llms.txt</code></a> or complete specification at <a href="/llms-full.txt"><code>/llms-full.txt</code></a>.</p>
-        </div>
+  <footer class="footer">
+    <div class="footer-inner">
+      <div><strong>TermBase</strong> by Pixel Haven · Apache-2.0 Open Source</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a><a href="pricing.html">Pricing</a><a href="docs.html">Docs</a>
+        <a href="privacy.html">Privacy</a><a href="terms.html">Terms</a>
+        <a href="https://github.com/Pixel-Haven/TermBase" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="portal.html">Sign In</a>
       </div>
     </div>
-  </main>
+  </footer>
+  <script src="/site.js?v=2"></script>
 </body>
 </html>

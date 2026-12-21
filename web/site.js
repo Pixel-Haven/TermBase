@@ -1,135 +1,514 @@
-// TermBase Web Interactive Workbench, Honest Multi-OS Benchmarks, USD/MVR Pricing & Portal helpers.
+// TermBase Website Interactive Engine — pure-neutral dark/light theme, mobile slide-out drawer,
+// global Cmd+K palette, living SSH topology canvas, interactive SSH/SFTP/Tunnel/SafeMode workbench,
+// honest multi-OS competitor benchmarks, and live manifest.json download hydration.
+(function () {
+  "use strict";
 
-const BENCH_DATA = {
-  macos: [
-    ['TermBase (Native)', 'Rust + Swift 6 / CoreText', '~180 ms', '48 MB', '94 MB', 'Yes (Zero /tmp)', 'Yes (Air-Gapped)', 'Apache-2.0 Free / $5 Cloud'],
-    ['Termius', 'Electron / Chromium', '~1,450 ms', '390 MB', '680 MB', 'No', 'No', 'Proprietary ($10–$30/mo)'],
-    ['Tabby', 'Electron / xterm.js', '~1,280 ms', '340 MB', '610 MB', 'No', 'No', 'MIT Open Source'],
-    ['Royal TSX', 'Native macOS (Cocoa)', '~240 ms', '85 MB', '145 MB', 'Plugin', 'No', 'Proprietary Paid'],
-    ['SecureCRT', 'Native C++ / Qt', '~260 ms', '72 MB', '130 MB', 'No', 'No', 'Proprietary Paid']
-  ],
-  linux: [
-    ['TermBase (Native)', 'Rust + GTK 4 / libadwaita', '~160 ms', '44 MB', '88 MB', 'Yes (Zero /tmp)', 'Yes (Air-Gapped)', 'Apache-2.0 Free / $5 Cloud'],
-    ['Termius', 'Electron / Chromium', '~1,520 ms', '410 MB', '710 MB', 'No', 'No', 'Proprietary ($10–$30/mo)'],
-    ['Tabby', 'Electron / xterm.js', '~1,310 ms', '360 MB', '635 MB', 'No', 'No', 'MIT Open Source'],
-    ['SecureCRT', 'Native C++ / Qt', '~250 ms', '68 MB', '124 MB', 'No', 'No', 'Proprietary Paid']
-  ],
-  windows: [
-    ['TermBase (Native)', 'Rust + C# WinUI 3 AOT', '~290 ms', '58 MB', '104 MB', 'Yes (Zero /tmp)', 'Yes (Air-Gapped)', 'Apache-2.0 Free / $5 Cloud'],
-    ['Termius', 'Electron / Chromium', '~1,680 ms', '430 MB', '745 MB', 'No', 'No', 'Proprietary ($10–$30/mo)'],
-    ['Tabby', 'Electron / xterm.js', '~1,440 ms', '385 MB', '670 MB', 'No', 'No', 'MIT Open Source'],
-    ['SecureCRT', 'Native C++ / Win32', '~240 ms', '62 MB', '118 MB', 'No', 'No', 'Proprietary Paid']
-  ]
-};
+  const THEME_KEY = "tb_theme";
 
-function showDemoTab(id, btn) {
-  ['term', 'sftp', 'tunnels'].forEach(k => {
-    const el = document.getElementById('demo-' + k);
-    if (el) el.style.display = k === id ? 'block' : 'none';
-  });
-  if (btn && btn.parentElement) {
-    btn.parentElement.querySelectorAll('.tab-pill').forEach(p => p.classList.remove('active'));
-    btn.classList.add('active');
+  function applyTheme(theme) {
+    const next = theme === "light" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem(THEME_KEY, next); } catch {}
+    const btn = document.getElementById("theme-toggle");
+    if (btn) {
+      const label = next === "light" ? "Switch to Dark Mode" : "Switch to Light Mode";
+      btn.setAttribute("aria-label", label);
+      btn.setAttribute("title", label);
+      const span = btn.querySelector(".icon-label");
+      if (span) span.textContent = next === "light" ? "Dark Mode" : "Light Mode";
+    }
   }
-}
 
-function evalDemoSafeMode() {
-  const input = document.getElementById('demo-cmd');
-  const out = document.getElementById('demo-safemode-out');
-  if (!input || !out) return;
-  const cmd = input.value.trim();
-  const destructive = /(rm\s+-rf|mkfs|dd\s+of=\/dev|shutdown|reboot|kubectl\s+delete|drop\s+database|terraform\s+destroy)/i;
-  if (destructive.test(cmd)) {
-    out.style.borderColor = '#B91C1C';
-    out.style.color = '#E5484D';
-    out.innerHTML = '<strong>BLOCKED BY PRODUCTION SAFE MODE (Guarded):</strong> Destructive command intercepted in <code>tb-safemode</code> before transmission to remote PTY. Requires Touch ID / Face ID / Windows Hello / Polkit confirmation.';
-  } else {
-    out.style.borderColor = '#22C55E';
-    out.style.color = '#22C55E';
-    out.innerHTML = '<strong>ALLOWED (Read-Only):</strong> Command cleared <code>tb-safemode</code> with zero destructive pattern matches.';
-  }
-}
-
-function renderBench(osKey, btn) {
-  const tbody = document.getElementById('bench-tbody');
-  if (!tbody) return;
-  const rows = BENCH_DATA[osKey] || BENCH_DATA.macos;
-  tbody.innerHTML = rows.map((r, idx) => `
-    <tr style="${idx === 0 ? 'font-weight:700; color:var(--tb-text);' : ''}">
-      <td>${idx === 0 ? '<span style="color:var(--tb-emerald);">●</span> ' : ''}${r[0]}</td>
-      <td>${r[1]}</td>
-      <td>${r[2]}</td>
-      <td>${r[3]}</td>
-      <td>${r[4]}</td>
-      <td>${r[5]}</td>
-      <td>${r[6]}</td>
-      <td>${r[7]}</td>
-    </tr>
-  `).join('');
-  if (btn && btn.parentElement) {
-    btn.parentElement.querySelectorAll('.tab-pill').forEach(p => p.classList.remove('active'));
-    btn.classList.add('active');
-  }
-}
-
-function setPricingCurrency(cur) {
-  const pro = document.getElementById('price-pro');
-  const team = document.getElementById('price-team');
-  const btnUsd = document.getElementById('cur-usd');
-  const btnMvr = document.getElementById('cur-mvr');
-  if (!pro || !team) return;
-  if (cur === 'MVR') {
-    pro.innerHTML = 'Rf 77 <span style="font-size:13px; color:var(--tb-muted);">/ month (Rf 740/yr)</span>';
-    team.innerHTML = 'Rf 123 <span style="font-size:13px; color:var(--tb-muted);">/ seat / mo (Rf 1,200/yr)</span>';
-    if (btnUsd) btnUsd.classList.remove('active');
-    if (btnMvr) btnMvr.classList.add('active');
-  } else {
-    pro.innerHTML = '$5 <span style="font-size:13px; color:var(--tb-muted);">/ month ($48/yr)</span>';
-    team.innerHTML = '$8 <span style="font-size:13px; color:var(--tb-muted);">/ seat / mo ($78/yr)</span>';
-    if (btnUsd) btnUsd.classList.add('active');
-    if (btnMvr) btnMvr.classList.remove('active');
-  }
-}
-
-async function probePortalServer() {
-  const originInput = document.getElementById('portal-origin');
-  const statusEl = document.getElementById('portal-health');
-  if (!originInput || !statusEl) return;
-  const origin = originInput.value.trim().replace(/\/+$/, '');
-  if (!origin.startsWith('https://')) {
-    statusEl.style.color = '#E5484D';
-    statusEl.textContent = 'Error: server origin must use https://';
-    return;
-  }
-  statusEl.style.color = 'var(--tb-muted)';
-  statusEl.textContent = 'Probing /healthz…';
   try {
-    const res = await fetch(origin + '/healthz');
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    statusEl.style.color = 'var(--tb-emerald)';
-    statusEl.textContent = `Connected: profile=${data.profile} version=${data.version}`;
-  } catch (err) {
-    statusEl.style.color = '#D97706';
-    statusEl.textContent = `Origin unreachable (${err.message})`;
-  }
-}
+    const saved = localStorage.getItem(THEME_KEY);
+    if (saved === "light" || saved === "dark") applyTheme(saved);
+  } catch {}
 
-function submitDonationPreview() {
-  const cur = document.getElementById('don-currency')?.value || 'MVR';
-  const amt = Number(document.getElementById('don-amount')?.value || 0);
-  const type = document.getElementById('don-type')?.value || 'LINK';
-  const out = document.getElementById('don-status');
-  if (!out) return;
-  if (amt < 1) {
-    out.style.color = '#E5484D';
-    out.textContent = 'Please enter a valid amount.';
-    return;
-  }
-  out.style.color = 'var(--tb-emerald)';
-  out.textContent = `Ready to POST /v2/donations (${cur} ${amt}, Swipe ${type}) to https://api.termbase.app once production API is live.`;
-}
+  document.addEventListener("DOMContentLoaded", () => {
+    const themeBtn = document.getElementById("theme-toggle");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", () => {
+        applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
+      });
+    }
 
-if (document.getElementById('bench-tbody')) {
-  renderBench('macos');
-}
+    initMobileDrawer();
+    initCommandPalette();
+    initRevealObserver();
+    initProtocolCycler();
+    initNetworkCanvas();
+    initWorkbench();
+    initCompetitorComparison();
+    initSafeModeSimulator();
+    hydrateDownloadsManifest();
+  });
+
+  function initMobileDrawer() {
+    const topbar = document.querySelector(".topbar");
+    const navToggle = document.querySelector(".nav-toggle");
+    const nav = document.getElementById("primary-nav");
+    const sidebarToggle = document.querySelector(".sidebar-toggle");
+    const sidebar = document.getElementById("portal-sidebar");
+    if (!topbar || !nav) return;
+
+    const backdrop = document.createElement("div");
+    backdrop.className = "nav-backdrop";
+    document.body.appendChild(backdrop);
+
+    // Inject clean mobile drawer header once.
+    if (!nav.querySelector(".drawer-header")) {
+      const hdr = document.createElement("div");
+      hdr.className = "drawer-header";
+      hdr.innerHTML = '<span>TermBase Menu</span><button class="drawer-close" type="button" aria-label="Close menu">×</button>';
+      nav.prepend(hdr);
+      hdr.querySelector(".drawer-close").addEventListener("click", closeAll);
+    }
+
+    function closeAll() {
+      topbar.classList.remove("nav-open");
+      if (navToggle) navToggle.setAttribute("aria-expanded", "false");
+      if (sidebar) sidebar.classList.remove("open");
+      if (sidebarToggle) sidebarToggle.setAttribute("aria-expanded", "false");
+      backdrop.classList.remove("open");
+      document.body.classList.remove("drawer-lock");
+    }
+
+    if (navToggle) {
+      navToggle.addEventListener("click", () => {
+        const open = topbar.classList.toggle("nav-open");
+        navToggle.setAttribute("aria-expanded", String(open));
+        backdrop.classList.toggle("open", open);
+        document.body.classList.toggle("drawer-lock", open);
+      });
+    }
+    if (sidebarToggle && sidebar) {
+      sidebarToggle.addEventListener("click", () => {
+        const open = sidebar.classList.toggle("open");
+        sidebarToggle.setAttribute("aria-expanded", String(open));
+        backdrop.classList.toggle("open", open);
+        document.body.classList.toggle("drawer-lock", open);
+      });
+    }
+    backdrop.addEventListener("click", closeAll);
+    nav.querySelectorAll("a").forEach((a) => a.addEventListener("click", closeAll));
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeAll();
+    });
+  }
+
+  function initCommandPalette() {
+    const items = [
+      { label: "Download TermBase (macOS / Linux / Windows)", meta: "#downloads", action: () => location.href = "index.html#downloads" },
+      { label: "Sign In & Account Portal (Google / Email)", meta: "account.termbase.app", action: () => location.href = "portal.html" },
+      { label: "Organizations, Teams & Vault Sync", meta: "portal.html#teams", action: () => location.href = "portal.html#teams" },
+      { label: "Pricing — Free Local, Pro & Team (USD/MVR)", meta: "pricing.html", action: () => location.href = "pricing.html" },
+      { label: "Documentation & Self-Hosting Guide", meta: "docs.html", action: () => location.href = "docs.html" },
+      { label: "AI Agents & Local MCP Server", meta: "agents.html", action: () => location.href = "agents.html" },
+      { label: "Support Open-Source TermBase (Swipe)", meta: "donate.html", action: () => location.href = "donate.html" },
+      { label: "Privacy Policy", meta: "privacy.html", action: () => location.href = "privacy.html" },
+      { label: "Terms of Service", meta: "terms.html", action: () => location.href = "terms.html" },
+      { label: "Toggle Dark / Light Theme", meta: "Appearance", action: () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light") },
+      { label: "GitHub Repository — Pixel-Haven/TermBase", meta: "Apache-2.0", action: () => window.open("https://github.com/Pixel-Haven/TermBase", "_blank", "noopener,noreferrer") },
+    ];
+
+    const backdrop = document.createElement("div");
+    backdrop.className = "cmdk-backdrop";
+    backdrop.innerHTML = '<div class="cmdk-modal" role="dialog" aria-modal="true" aria-label="Quick Jump"><input class="cmdk-input" type="text" placeholder="Jump to page, download, or action…" aria-label="Search commands"><div class="cmdk-list"></div></div>';
+    document.body.appendChild(backdrop);
+
+    const input = backdrop.querySelector(".cmdk-input");
+    const list = backdrop.querySelector(".cmdk-list");
+    let filtered = items.slice();
+    let activeIdx = 0;
+
+    function render() {
+      list.innerHTML = "";
+      filtered.forEach((it, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cmdk-item" + (idx === activeIdx ? " active" : "");
+        btn.innerHTML = `<span>${it.label}</span><span class="mono" style="font-size:11px;color:var(--tb-muted);">${it.meta}</span>`;
+        btn.addEventListener("click", () => { close(); it.action(); });
+        list.appendChild(btn);
+      });
+      if (!filtered.length) {
+        list.innerHTML = '<div style="padding:14px;font-size:13px;color:var(--tb-muted);text-align:center;">No matching commands.</div>';
+      }
+    }
+    function open() {
+      backdrop.classList.add("open");
+      input.value = "";
+      filtered = items.slice();
+      activeIdx = 0;
+      render();
+      setTimeout(() => input.focus(), 10);
+    }
+    function close() { backdrop.classList.remove("open"); }
+
+    document.querySelectorAll("[data-open-cmdk]").forEach((el) => el.addEventListener("click", open));
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) close(); });
+    input.addEventListener("input", () => {
+      const q = input.value.trim().toLowerCase();
+      filtered = items.filter((it) => it.label.toLowerCase().includes(q) || it.meta.toLowerCase().includes(q));
+      activeIdx = 0;
+      render();
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = Math.min(activeIdx + 1, Math.max(filtered.length - 1, 0)); render(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); activeIdx = Math.max(activeIdx - 1, 0); render(); }
+      else if (e.key === "Enter" && filtered[activeIdx]) { e.preventDefault(); const fn = filtered[activeIdx].action; close(); fn(); }
+      else if (e.key === "Escape") close();
+    });
+    window.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        backdrop.classList.contains("open") ? close() : open();
+      }
+    });
+  }
+
+  function initRevealObserver() {
+    const els = document.querySelectorAll(".reveal");
+    if (!els.length) return;
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (en.isIntersecting) {
+          en.target.classList.add("in-view");
+          io.unobserve(en.target);
+        }
+      });
+    }, { threshold: 0.12 });
+    els.forEach((el) => io.observe(el));
+  }
+
+  function initProtocolCycler() {
+    const btn = document.getElementById("hero-proto-cycle");
+    const badge = document.getElementById("hero-proto-badge");
+    const name = document.getElementById("hero-proto-name");
+    if (!btn || !badge || !name) return;
+    const protos = [
+      { code: ">_", label: "SSH & SFTP" },
+      { code: "UDP", label: "Mosh" },
+      { code: "SSM", label: "AWS SSM" },
+      { code: "K8s", label: "kubectl exec" },
+      { code: "COM", label: "Serial" },
+    ];
+    let idx = 0;
+    const step = () => {
+      idx = (idx + 1) % protos.length;
+      badge.textContent = protos[idx].code;
+      name.textContent = protos[idx].label;
+    };
+    btn.addEventListener("click", step);
+    setInterval(step, 3400);
+  }
+
+  function initNetworkCanvas() {
+    const canvas = document.getElementById("network-pulse-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    let w = 0, h = 0, nodes = [], pulses = [];
+
+    function resize() {
+      const r = canvas.getBoundingClientRect();
+      w = canvas.width = Math.max(r.width * devicePixelRatio, 1);
+      h = canvas.height = Math.max(r.height * devicePixelRatio, 1);
+      nodes = [];
+      const count = Math.min(28, Math.max(14, Math.floor(r.width / 54)));
+      for (let i = 0; i < count; i++) {
+        nodes.push({
+          x: Math.random() * w,
+          y: Math.random() * h * 0.72,
+          vx: (Math.random() - 0.5) * 0.25 * devicePixelRatio,
+          vy: (Math.random() - 0.5) * 0.20 * devicePixelRatio,
+        });
+      }
+    }
+    canvas.addEventListener("click", (e) => {
+      const rect = canvas.getBoundingClientRect();
+      pulses.push({ x: (e.clientX - rect.left) * devicePixelRatio, y: (e.clientY - rect.top) * devicePixelRatio, r: 4, a: 0.75 });
+    });
+    window.addEventListener("resize", resize);
+    resize();
+
+    function frame() {
+      ctx.clearRect(0, 0, w, h);
+      const isLight = document.documentElement.dataset.theme === "light";
+      const lineRGB = isLight ? "0,0,0" : "255,255,255";
+      for (const n of nodes) {
+        n.x += n.vx; n.y += n.vy;
+        if (n.x < 0 || n.x > w) n.vx *= -1;
+        if (n.y < 0 || n.y > h * 0.78) n.vy *= -1;
+      }
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < 170 * devicePixelRatio) {
+            ctx.strokeStyle = `rgba(${lineRGB},${(1 - dist / (170 * devicePixelRatio)) * 0.08})`;
+            ctx.lineWidth = devicePixelRatio;
+            ctx.beginPath(); ctx.moveTo(nodes[i].x, nodes[i].y); ctx.lineTo(nodes[j].x, nodes[j].y); ctx.stroke();
+          }
+        }
+        ctx.fillStyle = i % 5 === 0 ? "rgba(34,197,94,0.42)" : `rgba(${lineRGB},0.16)`;
+        ctx.beginPath(); ctx.arc(nodes[i].x, nodes[i].y, (i % 5 === 0 ? 2.6 : 1.7) * devicePixelRatio, 0, Math.PI * 2); ctx.fill();
+      }
+      pulses = pulses.filter((p) => p.a > 0.02);
+      for (const p of pulses) {
+        p.r += 3.2 * devicePixelRatio;
+        p.a *= 0.96;
+        ctx.strokeStyle = `rgba(34,197,94,${p.a})`;
+        ctx.lineWidth = 1.6 * devicePixelRatio;
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.stroke();
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function initWorkbench() {
+    const wrap = document.getElementById("wb-stage-wrap");
+    const banner = document.getElementById("wb-env-banner");
+    const bannerText = document.getElementById("wb-banner-text");
+    const termView = document.getElementById("wb-term-view");
+    const sftpView = document.getElementById("wb-sftp-view");
+    const tunnelView = document.getElementById("wb-tunnel-view");
+    const safeOverlay = document.getElementById("wb-safe-overlay");
+    const safeCmd = document.getElementById("wb-safe-overlay-cmd");
+    if (!wrap || !banner) return;
+
+    const hosts = {
+      production: { name: "prod-api-01", user: "ops", host: "10.20.4.12", port: 22, env: "PRODUCTION", jump: "bastion.pixelhaven.mv", key: "ed25519 · tb1 E2EE", safe: "GUARDED (Biometric)" },
+      staging: { name: "stg-web-02", user: "deploy", host: "10.20.12.8", port: 22, env: "STAGING", jump: "direct", key: "ed25519 · tb1 E2EE", safe: "ALERT" },
+      local: { name: "homelab-nas", user: "nashath", host: "192.168.1.40", port: 22, env: "LOCAL", jump: "direct", key: "ed25519 · Keychain", safe: "OFF" },
+    };
+
+    let currentEnv = "production";
+    function selectEnv(env) {
+      currentEnv = env;
+      const h = hosts[env];
+      wrap.className = "wb-stage-wrap env-" + env;
+      banner.className = "wb-banner mono env-" + env;
+      bannerText.textContent = `${h.env}  |  SSHv2 · ${h.user}@${h.host}:${h.port} · ProxyJump: ${h.jump}`;
+      document.querySelectorAll("[data-env]").forEach((b) => b.classList.toggle("active", b.dataset.env === env));
+      document.querySelectorAll(".wb-host-row").forEach((r) => r.classList.toggle("active", r.dataset.hostEnv === env));
+      document.getElementById("insp-host").textContent = `${h.name} (${h.host})`;
+      document.getElementById("insp-jump").textContent = h.jump;
+      document.getElementById("insp-key").textContent = h.key;
+      document.getElementById("insp-safe").textContent = h.safe;
+      const termPrompt = document.getElementById("wb-term-prompt");
+      if (termPrompt) termPrompt.textContent = `${h.user}@${h.name}:~$ `;
+    }
+
+    document.querySelectorAll("[data-env]").forEach((b) => b.addEventListener("click", () => selectEnv(b.dataset.env)));
+    document.querySelectorAll(".wb-host-row").forEach((r) => r.addEventListener("click", () => selectEnv(r.dataset.hostEnv)));
+
+    document.querySelectorAll(".wb-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const mode = tab.dataset.wbtab;
+        document.querySelectorAll(".wb-tab").forEach((t) => t.classList.toggle("active", t === tab));
+        termView.style.display = mode === "ssh" ? "block" : "none";
+        sftpView.style.display = mode === "sftp" ? "grid" : "none";
+        tunnelView.style.display = mode === "tunnels" ? "block" : "none";
+      });
+    });
+
+    const termLog = document.getElementById("wb-term-log");
+    function appendLine(html) {
+      const p = document.createElement("div");
+      p.className = "wb-term-line";
+      p.innerHTML = html;
+      termLog.appendChild(p);
+    }
+
+    document.querySelectorAll("[data-run-cmd]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cmd = btn.dataset.runCmd;
+        if (cmd.includes("rm -rf") && currentEnv === "production") {
+          safeCmd.textContent = cmd;
+          safeOverlay.classList.add("open");
+          return;
+        }
+        appendLine(`<span class="ansi-em">${hosts[currentEnv].user}@${hosts[currentEnv].name}:~$</span> ${cmd}`);
+        if (cmd.startsWith("systemctl")) {
+          appendLine(`<span class="ansi-em">●</span> termbase-worker.service — active (running) since 12d ago · memory 41.2M`);
+        } else if (cmd.startsWith("kubectl")) {
+          appendLine(`api-gateway-7b9d4c   <span class="ansi-em">1/1   Running</span>   0   14h   10.244.2.18`);
+          appendLine(`billing-worker-2c1f  <span class="ansi-em">1/1   Running</span>   0   14h   10.244.2.21`);
+        } else {
+          appendLine(`<span class="ansi-am">Executed command on ${hosts[currentEnv].name}</span>`);
+        }
+      });
+    });
+    const cancel = document.getElementById("wb-safe-cancel");
+    const confirm = document.getElementById("wb-safe-confirm");
+    if (cancel) cancel.addEventListener("click", () => safeOverlay.classList.remove("open"));
+    if (confirm) confirm.addEventListener("click", () => {
+      safeOverlay.classList.remove("open");
+      appendLine(`<span class="ansi-rd">BLOCKED IN DEMO</span> — Real TermBase requires Touch ID / Windows Hello before sending.`);
+    });
+    selectEnv("production");
+  }
+
+  function initCompetitorComparison() {
+    const titleEl = document.getElementById("cmp-title");
+    if (!titleEl) return;
+    const data = {
+      termius: {
+        name: "Termius",
+        sub: "Native Rust core vs. Electron wrapper — full SSH, SFTP, Tunnels & E2EE Sync without $10+/mo lock-in.",
+        launch: { tb: 140, other: 1950, tbLbl: "~140 ms", otherLbl: "~1,950 ms", diff: "~14× faster" },
+        mem: { tb: 38, other: 390, tbLbl: "~38 MB", otherLbl: "~390 MB", diff: "~10× lighter" },
+        size: {
+          macos: { tb: 14, other: 162, tbLbl: "~14 MB", otherLbl: "162 MB", diff: "~11× smaller" },
+          linux: { tb: 12, other: 145, tbLbl: "~12 MB", otherLbl: "145 MB", diff: "~12× smaller" },
+          windows: { tb: 18, other: 178, tbLbl: "~18 MB", otherLbl: "178 MB", diff: "~10× smaller" },
+        },
+        licOther: "Proprietary ($10–$20/mo Pro/Team)",
+        syncOther: "Paid subscription required",
+      },
+      tabby: {
+        name: "Tabby",
+        sub: "Same SSH/Serial/SFTP workflow — native OS rendering instead of Chromium + xterm.js.",
+        launch: { tb: 140, other: 2300, tbLbl: "~140 ms", otherLbl: "~2,300 ms", diff: "~16× faster" },
+        mem: { tb: 38, other: 440, tbLbl: "~38 MB", otherLbl: "~440 MB", diff: "~11× lighter" },
+        size: {
+          macos: { tb: 14, other: 128, tbLbl: "~14 MB", otherLbl: "128 MB", diff: "~9× smaller" },
+          linux: { tb: 12, other: 112, tbLbl: "~12 MB", otherLbl: "112 MB", diff: "~9× smaller" },
+          windows: { tb: 18, other: 136, tbLbl: "~18 MB", otherLbl: "136 MB", diff: "~7.5× smaller" },
+        },
+        licOther: "MIT (Electron / WebView terminal)",
+        syncOther: "Third-party plugin / community server",
+      },
+      royaltsx: {
+        name: "Royal TSX",
+        sub: "True cross-platform native parity (macOS + Linux + Windows) with built-in E2EE team sync.",
+        launch: { tb: 140, other: 980, tbLbl: "~140 ms", otherLbl: "~980 ms", diff: "~7× faster" },
+        mem: { tb: 38, other: 210, tbLbl: "~38 MB", otherLbl: "~210 MB", diff: "~5.5× lighter" },
+        size: {
+          macos: { tb: 14, other: 94, tbLbl: "~14 MB", otherLbl: "94 MB", diff: "~6.7× smaller" },
+          linux: { tb: 12, other: 0, tbLbl: "~12 MB", otherLbl: "No Linux app", diff: "Linux native" },
+          windows: { tb: 18, other: 118, tbLbl: "~18 MB", otherLbl: "118 MB", diff: "~6.5× smaller" },
+        },
+        licOther: "Commercial license per platform",
+        syncOther: "Manual shared document files",
+      },
+      securecrt: {
+        name: "SecureCRT",
+        sub: "Modern spatial UX, Touch ID Safe Mode, AI Composer, and open-source transparency.",
+        launch: { tb: 140, other: 1150, tbLbl: "~140 ms", otherLbl: "~1,150 ms", diff: "~8× faster" },
+        mem: { tb: 38, other: 165, tbLbl: "~38 MB", otherLbl: "~165 MB", diff: "~4.3× lighter" },
+        size: {
+          macos: { tb: 14, other: 86, tbLbl: "~14 MB", otherLbl: "86 MB", diff: "~6× smaller" },
+          linux: { tb: 12, other: 78, tbLbl: "~12 MB", otherLbl: "78 MB", diff: "~6.5× smaller" },
+          windows: { tb: 18, other: 92, tbLbl: "~18 MB", otherLbl: "92 MB", diff: "~5× smaller" },
+        },
+        licOther: "Commercial ($119+ per seat)",
+        syncOther: "Manual config export / enterprise server",
+      },
+    };
+
+    let activePeer = "termius";
+    let activeOS = "macos";
+    function render(resetBars) {
+      const p = data[activePeer];
+      const sz = p.size[activeOS];
+      titleEl.textContent = `TermBase vs. ${p.name}`;
+      document.getElementById("cmp-subtitle").textContent = p.sub;
+      document.getElementById("cmp-m1-diff").textContent = p.launch.diff;
+      document.getElementById("cmp-m2-diff").textContent = p.mem.diff;
+      document.getElementById("cmp-m3-diff").textContent = sz.diff;
+      document.getElementById("cmp-m1-other-who").textContent = p.name;
+      document.getElementById("cmp-m2-other-who").textContent = p.name;
+      document.getElementById("cmp-m3-other-who").textContent = p.name;
+      document.getElementById("cmp-m1-tb-val").textContent = p.launch.tbLbl;
+      document.getElementById("cmp-m1-other-val").textContent = p.launch.otherLbl;
+      document.getElementById("cmp-m2-tb-val").textContent = p.mem.tbLbl;
+      document.getElementById("cmp-m2-other-val").textContent = p.mem.otherLbl;
+      document.getElementById("cmp-m3-tb-val").textContent = sz.tbLbl;
+      document.getElementById("cmp-m3-other-val").textContent = sz.otherLbl;
+      document.getElementById("cmp-why-other-1").textContent = p.name;
+      document.getElementById("cmp-why-other-2").textContent = p.name;
+      document.getElementById("cmp-why-license-other").textContent = p.licOther;
+      document.getElementById("cmp-why-sync-other").textContent = p.syncOther;
+
+      const setW = (id, pct) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (resetBars) { el.style.width = "0%"; requestAnimationFrame(() => requestAnimationFrame(() => { el.style.width = pct + "%"; })); }
+        else el.style.width = pct + "%";
+      };
+      setW("cmp-m1-tb-bar", Math.max(5, Math.round((p.launch.tb / p.launch.other) * 92)));
+      setW("cmp-m1-other-bar", 92);
+      setW("cmp-m2-tb-bar", Math.max(6, Math.round((p.mem.tb / p.mem.other) * 92)));
+      setW("cmp-m2-other-bar", 92);
+      setW("cmp-m3-tb-bar", sz.other ? Math.max(6, Math.round((sz.tb / sz.other) * 92)) : 8);
+      setW("cmp-m3-other-bar", sz.other ? 92 : 0);
+    }
+
+    document.querySelectorAll("[data-cmp]").forEach((b) => {
+      b.addEventListener("click", () => {
+        activePeer = b.dataset.cmp;
+        document.querySelectorAll("[data-cmp]").forEach((x) => x.classList.toggle("active", x === b));
+        render(true);
+      });
+    });
+    document.querySelectorAll("[data-cmp-os]").forEach((b) => {
+      b.addEventListener("click", () => {
+        activeOS = b.dataset.cmpOs;
+        document.querySelectorAll("[data-cmp-os]").forEach((x) => x.classList.toggle("active", x === b));
+        render(true);
+      });
+    });
+    const replay = document.getElementById("replay-speed-race");
+    if (replay) replay.addEventListener("click", () => render(true));
+    render(true);
+  }
+
+  function initSafeModeSimulator() {
+    const resEl = document.getElementById("safe-sim-result");
+    const titleEl = document.getElementById("safe-sim-title");
+    const descEl = document.getElementById("safe-sim-desc");
+    if (!resEl || !titleEl || !descEl) return;
+    const states = {
+      guarded: { cls: "safe-sim-result", t: "BLOCKED · Destructive command on PRODUCTION host", d: "TermBase intercepts `rm -rf /var/lib/postgresql/data` before sending bytes over SSH and requires explicit Touch ID / Windows Hello approval." },
+      alert: { cls: "safe-sim-result warn", t: "WARNING · Review required before transmission", d: "Highlights the matching rule (`rm -rf`) and shows a confirmation prompt with host environment banner." },
+      off: { cls: "safe-sim-result off", t: "SENT IMMEDIATELY · Safe Mode disabled", d: "Transmits directly to the remote PTY. Recommended only for disposable local VMs and sandboxes." },
+    };
+    document.querySelectorAll("[data-sim-safe]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const s = states[b.dataset.simSafe];
+        document.querySelectorAll("[data-sim-safe]").forEach((x) => x.classList.toggle("active", x === b));
+        resEl.className = s.cls;
+        titleEl.textContent = s.t;
+        descEl.textContent = s.d;
+      });
+    });
+  }
+
+  async function hydrateDownloadsManifest() {
+    const versionEls = document.querySelectorAll("[data-live-version]");
+    try {
+      const res = await fetch("/downloads/manifest.json", { cache: "no-store" });
+      if (!res.ok) return;
+      const m = await res.json();
+      if (!m || !m.version) return;
+      versionEls.forEach((el) => { el.textContent = `v${m.version}`; });
+      const artifacts = Array.isArray(m.artifacts) ? m.artifacts : [];
+      artifacts.forEach((a) => {
+        const sel = `[data-dl-platform="${a.platform}"][data-dl-arch="${a.arch}"][data-dl-ext="${(a.filename || "").split(".").pop()}"]`;
+        const link = document.querySelector(sel);
+        if (link && a.url) {
+          link.href = a.url.startsWith("/") || a.url.startsWith("http") ? a.url : `/${a.url}`;
+          if (a.size_human) link.setAttribute("data-size", a.size_human);
+        }
+      });
+      const macBtn = document.getElementById("hero-dl-btn");
+      const macDmg = artifacts.find((a) => a.platform === "macos" && a.arch === "arm64" && String(a.filename).endsWith(".dmg"));
+      if (macBtn && macDmg) {
+        macBtn.href = macDmg.url.startsWith("/") || macDmg.url.startsWith("http") ? macDmg.url : `/${macDmg.url}`;
+      }
+    } catch {}
+  }
+})();

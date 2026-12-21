@@ -1,187 +1,394 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TermBase — Connect at native speed. Own the vault.</title>
-  <meta name="description" content="Open-source (Apache-2.0), clean-room native SSH, SFTP, Mosh, Telnet, Serial, and Zero-Knowledge E2EE Vault platform by PixelHaven. Zero Electron." />
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TermBase — Native SSH, SFTP, Tunnels &amp; E2EE Vaults</title>
+  <meta name="description" content="Open-source Apache-2.0 native SSH, SFTP, Mosh, Telnet, Serial, AWS SSM, and kubectl exec workbench with zero-knowledge E2EE sync for macOS, Linux, and Windows.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css?v=2">
 </head>
 <body>
   <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand-link" href="/">
-        <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
-          <rect x="3" y="3" width="58" height="58" rx="14" fill="#1A1A1A" stroke="#F2F2F2" stroke-width="2.5"/>
-          <rect x="18" y="12" width="28" height="5" rx="2.5" fill="#3A3A3A"/>
-          <rect x="11" y="18" width="42" height="34" rx="7" fill="#161616" stroke="#383838" stroke-width="2"/>
-          <path d="M19 28L29 35L19 42" stroke="#22C55E" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
-          <rect x="33" y="39" width="13" height="4.5" rx="2.25" fill="#F2F2F2"/>
+    <div class="brand-group">
+      <a class="brand" href="index.html">
+        <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect x="6" y="10" width="52" height="44" rx="10" stroke="currentColor" stroke-width="4.5"/>
+          <path d="M18 26L28 34L18 42" stroke="#22C55E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M33 42H46" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
         </svg>
-        <span>Term<span class="brand-accent">Base</span></span>
+        <span>TermBase</span>
       </a>
-      <nav class="nav-links">
-        <a class="active" href="/">Overview</a>
-        <a href="#benchmarks">Benchmarks</a>
-        <a href="/docs.html">Docs &amp; Self-Host</a>
-        <a href="/pricing.html">Pricing</a>
-        <a href="/portal.html">Account Portal</a>
-        <a href="/agents.html">AI &amp; MCP</a>
-        <a href="/donate.html">Donate</a>
-      </nav>
-      <a class="btn btn-primary" href="/downloads/latest">Download v1.0</a>
+      <a class="version-pill mono" href="#downloads" title="Latest TermBase release">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span data-live-version>v1.0.0</span>
+      </a>
     </div>
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+    <nav id="primary-nav" class="nav">
+      <button class="cmdk-trigger" type="button" data-open-cmdk title="Quick Jump (⌘K)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <span>Quick Jump</span>
+        <span class="kbd-cap">⌘K</span>
+      </button>
+      <a href="#downloads">Download</a>
+      <a href="pricing.html">Pricing</a>
+      <a href="docs.html">Docs</a>
+      <a class="nav-link-icon" href="agents.html"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg><span>AI Agents</span></a>
+      <a class="btn btn-sm btn-donate" href="donate.html"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg><span>Donate</span></a>
+      <a class="btn btn-sm btn-icon" href="https://github.com/Pixel-Haven/TermBase" target="_blank" rel="noopener noreferrer" aria-label="GitHub Repository"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.67.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg><span class="icon-label">GitHub</span></a>
+      <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
+      <a class="btn btn-sm btn-primary" href="portal.html">Sign In</a>
+    </nav>
   </header>
 
-  <main>
-    <section class="hero">
-      <div class="container">
-        <div class="badge">Apache-2.0 Open Source · Zero Electron · Rust Core + Native OS UI · PixelHaven</div>
-        <h1>Connect at native speed.<br />Own the vault.</h1>
-        <p>
-          TermBase is a clean-room native SSH, dual-pane SFTP, Mosh, Telnet, Serial, AWS SSM, and Kubernetes terminal workbench across macOS, iOS, Linux, and Windows—with Zero-Knowledge Suite <code>tb1</code> E2EE Personal &amp; Org/Team Vaults you can use on TermBase Cloud or self-host completely air-gapped.
-        </p>
-        <div style="display:flex; flex-wrap:wrap; gap:10px;">
-          <a class="btn btn-primary" href="/downloads/TermBase-macos-arm64.dmg">Download for macOS</a>
-          <a class="btn" href="/downloads/TermBase-linux.flatpak">Linux (GTK 4 / Flatpak)</a>
-          <a class="btn" href="/downloads/TermBase-win-x64.msix">Windows (WinUI 3 AOT)</a>
-          <a class="btn" href="/docs.html#selfhost">Self-Host (Docker / Helm)</a>
+  <section class="tb-hero">
+    <canvas id="network-pulse-canvas" class="network-canvas" aria-hidden="true"></canvas>
+    <div class="tb-hero-scrim" aria-hidden="true"></div>
+
+    <div class="tb-hero-inner">
+      <div class="tb-hero-center">
+        <div class="hero-kicker mono">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span><strong>Apache-2.0 Open Source</strong> · Zero Electron · Native Rust Core</span>
         </div>
-      </div>
-    </section>
 
-    <!-- Interactive Workbench Demo -->
-    <section class="section" id="demo">
-      <div class="container">
-        <h2>Interactive Native Workbench Preview</h2>
-        <p class="section-sub">Test TermBase's Production Safe Mode command guard, Remote ⇄ Remote zero-disk SFTP streaming, and visual 3-node Port Forwarding right in your browser.</p>
+        <h1>
+          <span class="hero-h1-row">
+            <span>Connect</span>
+            <button id="hero-proto-cycle" class="proto-cycle-btn" type="button" title="Click to switch protocol">
+              <span id="hero-proto-badge" class="proto-cycle-badge">&gt;_</span>
+              <span id="hero-proto-name">SSH &amp; SFTP</span>
+            </button>
+          </span><br>
+          <span>at native speed.</span>
+        </h1>
 
-        <div class="card" style="padding:0; overflow:hidden;">
-          <div style="background:var(--tb-rail); border-bottom:1px solid var(--tb-border); padding:8px 12px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;">
-            <div class="tabs-row" style="margin:0;">
-              <button class="tab-pill active" onclick="showDemoTab('term', this)">prod-api-01 (PROD)</button>
-              <button class="tab-pill" onclick="showDemoTab('sftp', this)">Dual-Pane SFTP</button>
-              <button class="tab-pill" onclick="showDemoTab('tunnels', this)">Port Forwarding (3)</button>
-            </div>
-            <span class="mono" style="font-size:11px; color:var(--tb-emerald);">Suite tb1 E2EE · 48 MB RSS</span>
-          </div>
-
-          <div id="demo-term">
-            <div style="background:var(--tb-prod-bg); border-bottom:1px solid #B91C1C; padding:6px 12px; font-size:11px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;" class="mono">
-              <span><span class="pill-prod">PRODUCTION</span> SSHv2 (Ed25519) · deploy@prod-api-01 (via bastion-sg) · Safe Mode: Guarded</span>
-              <span>DEC 2026 · 120 FPS</span>
-            </div>
-            <div style="background:var(--tb-canvas); padding:16px; font-size:12px;" class="mono">
-              <div style="color:var(--tb-muted);">deploy@prod-api-01:/srv/termbase$ systemctl is-active termbase-cloud</div>
-              <div style="color:var(--tb-emerald); margin-bottom:10px;">active</div>
-              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                <span style="color:var(--tb-emerald);">deploy@prod-api-01$</span>
-                <input id="demo-cmd" type="text" value="sudo rm -rf /var/lib/postgresql/data/*" style="flex:1; min-width:240px;" />
-                <button class="btn btn-danger" onclick="evalDemoSafeMode()">Run Command</button>
-              </div>
-              <div id="demo-safemode-out" style="margin-top:12px; padding:10px; border-radius:6px; border:1px solid var(--tb-border); background:var(--tb-panel); color:var(--tb-muted);">
-                Click <strong>Run Command</strong> to test TermBase's <code>tb-safemode</code> pre-PTY destructive command interceptor.
-              </div>
-            </div>
-          </div>
-
-          <div id="demo-sftp" style="display:none; padding:16px; background:var(--tb-canvas);">
-            <div style="display:flex; justify-content:space-between; margin-bottom:10px; font-size:12px;">
-              <strong>Direct Remote ⇄ Remote Streaming (Zero Local /tmp Staging)</strong>
-              <span class="mono" style="color:var(--tb-emerald);">62.4 MB/s · 4 MiB in-memory ring</span>
-            </div>
-            <div class="grid-2">
-              <div class="card">
-                <div class="mono" style="font-size:12px; margin-bottom:8px;">Source: prod-api-01 (/srv/backups)</div>
-                <div class="mono" style="font-size:12px; color:var(--tb-emerald);">pg-snapshot-2026-12-21.zst · 1.42 GiB · 0600</div>
-              </div>
-              <div class="card">
-                <div class="mono" style="font-size:12px; margin-bottom:8px;">Destination: db-backup-eu (/mnt/archive)</div>
-                <div class="mono" style="font-size:12px; color:var(--tb-muted);">Streamed directly via pipelined SFTP channels</div>
-              </div>
-            </div>
-          </div>
-
-          <div id="demo-tunnels" style="display:none; padding:16px; background:var(--tb-canvas);">
-            <div class="mono" style="font-size:12px; display:grid; gap:10px;">
-              <div class="card">[ Local 127.0.0.1:5432 ] ──▶ [ SSH bastion-sg ] ──▶ [ db-primary.internal:5432 ] · <span style="color:var(--tb-emerald);">Active (-L)</span></div>
-              <div class="card">[ Local SOCKS5 :1080 ] ──▶ [ SSH bastion-sg ] ──▶ [ Dynamic Corporate VPC ] · <span style="color:var(--tb-emerald);">Active (-D)</span></div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Honest Multi-OS Benchmarks -->
-    <section class="section" id="benchmarks">
-      <div class="container">
-        <h2>Honest Multi-OS Benchmarks</h2>
-        <p class="section-sub">
-          Reproducible open-source benchmark suite (<a href="/docs.html#benchmarks"><code>benchmarks/run_benchmarks.sh</code></a>). We report real numbers honestly—including where proprietary native C++/Swift tools tie on cold start or idle RAM—while highlighting open-source Apache-2.0 licensing, cross-OS native parity, and zero-knowledge E2EE vault sync.
+        <p class="tb-hero-sub">
+          One clean-room native workbench for SSH, dual-pane SFTP, Mosh, Telnet, Serial, Port Forwarding, AWS SSM, and <code>kubectl exec</code> — with biometric Production Safe Mode and zero-knowledge <code>tb1</code> E2EE vaults.
         </p>
 
-        <div class="tabs-row">
-          <button class="tab-pill active" onclick="renderBench('macos', this)">macOS (Apple Silicon)</button>
-          <button class="tab-pill" onclick="renderBench('linux', this)">Linux (x64 / Wayland)</button>
-          <button class="tab-pill" onclick="renderBench('windows', this)">Windows 11 (x64)</button>
+        <div class="tb-hero-actions">
+          <a id="hero-dl-btn" class="btn btn-pill btn-primary" href="#downloads">Download TermBase</a>
+          <button class="btn btn-pill btn-glass" type="button" data-open-cmdk><span>Explore with</span><span class="kbd-cap">⌘K</span></button>
+          <a class="btn btn-pill btn-glass" href="portal.html">Open Cloud Portal</a>
+        </div>
+        <div class="hero-micro-hint">Click the background mesh to send a keepalive pulse, or test Safe Mode inside the live workbench below.</div>
+      </div>
+
+      <!-- INTERACTIVE 5-ZONE MULTI-PROTOCOL WORKBENCH -->
+      <div id="workbench">
+        <div class="wb-controls">
+          <div class="seg-group" role="tablist" aria-label="Host Environment">
+            <button class="seg-btn active" data-env="production" type="button">Production</button>
+            <button class="seg-btn" data-env="staging" type="button">Staging</button>
+            <button class="seg-btn" data-env="local" type="button">Local</button>
+          </div>
+          <span class="badge badge-neutral mono">Pure-Neutral Charcoal · Zero WebView</span>
         </div>
 
-        <div style="overflow-x:auto; border:1px solid var(--tb-border); border-radius:8px;">
-          <table>
-            <thead>
-              <tr>
-                <th>Client</th>
-                <th>Stack</th>
-                <th>Cold Start</th>
-                <th>Idle RAM (1 sess)</th>
-                <th>Idle RAM (10 sess)</th>
-                <th>SFTP Remote⇄Remote</th>
-                <th>Self-Host E2EE</th>
-                <th>License &amp; Cost</th>
-              </tr>
-            </thead>
-            <tbody id="bench-tbody" class="mono"></tbody>
-          </table>
+        <div id="wb-stage-wrap" class="wb-stage-wrap env-production">
+          <div class="wb-aura" aria-hidden="true"></div>
+          <div class="wb-frame">
+            <div class="wb-toolbar">
+              <div class="wb-dots" aria-hidden="true">
+                <span class="wb-dot" style="background:#FF5F56;"></span>
+                <span class="wb-dot" style="background:#FFBD2E;"></span>
+                <span class="wb-dot" style="background:#27C93F;"></span>
+              </div>
+              <div class="wb-tabstrip">
+                <button class="wb-tab active" data-wbtab="ssh" type="button">&gt;_ SSH Terminal</button>
+                <button class="wb-tab" data-wbtab="sftp" type="button">⇄ Dual-Pane SFTP</button>
+                <button class="wb-tab" data-wbtab="tunnels" type="button">⇢ Port Forwarding</button>
+              </div>
+              <span class="badge mono" style="font-size:10px;">tb1 E2EE</span>
+            </div>
+
+            <div id="wb-env-banner" class="wb-banner mono env-production">
+              <span id="wb-banner-text">PRODUCTION  |  SSHv2 · ops@10.20.4.12:22 · ProxyJump: bastion.pixelhaven.mv</span>
+              <span>SAFE MODE</span>
+            </div>
+
+            <div class="wb-body">
+              <aside class="wb-sidebar">
+                <div class="wb-sidebar-lbl">Vaults &amp; Hosts</div>
+                <button class="wb-host-row active" data-host-env="production" type="button">
+                  <span style="display:flex;align-items:center;gap:7px;"><span class="env-dot prod"></span><span>prod-api-01</span></span>
+                  <span class="mono" style="font-size:10px;color:var(--tb-muted);">SSH</span>
+                </button>
+                <button class="wb-host-row" data-host-env="staging" type="button">
+                  <span style="display:flex;align-items:center;gap:7px;"><span class="env-dot stg"></span><span>stg-web-02</span></span>
+                  <span class="mono" style="font-size:10px;color:var(--tb-muted);">MOSH</span>
+                </button>
+                <button class="wb-host-row" data-host-env="local" type="button">
+                  <span style="display:flex;align-items:center;gap:7px;"><span class="env-dot local"></span><span>homelab-nas</span></span>
+                  <span class="mono" style="font-size:10px;color:var(--tb-muted);">SFTP</span>
+                </button>
+                <div class="wb-sidebar-lbl" style="margin-top:10px;">Team Vaults</div>
+                <div style="padding:5px 9px;font-size:11.5px;color:var(--tb-muted);">↳ Platform SRE <span class="mono" style="font-size:10px;">(4)</span></div>
+                <div style="padding:5px 9px;font-size:11.5px;color:var(--tb-muted);">↳ Edge Bastions <span class="mono" style="font-size:10px;">(2)</span></div>
+              </aside>
+
+              <div class="wb-center">
+                <div id="wb-term-view" class="wb-term-view mono">
+                  <div id="wb-term-log">
+                    <div class="wb-term-line ansi-dm">Connected via rustls/russh · Ed25519 host key verified (SHA256:9xQ4…k8Lm)</div>
+                    <div class="wb-term-line ansi-cy">Welcome to Ubuntu 24.04.2 LTS (GNU/Linux 6.8.0-55-generic aarch64)</div>
+                    <div class="wb-term-line"><span class="ansi-em">ops@prod-api-01:~$</span> uptime</div>
+                    <div class="wb-term-line"> 11:42:08 up 48 days, 3:17,  1 user,  load average: 0.14, 0.18, 0.12</div>
+                  </div>
+                  <div class="wb-term-line" style="margin-top:6px;"><span id="wb-term-prompt" class="ansi-em">ops@prod-api-01:~$ </span><span class="term-cursor"></span></div>
+                </div>
+
+                <div id="wb-sftp-view" class="wb-sftp-grid mono" style="display:none;">
+                  <div class="wb-sftp-pane">
+                    <div class="wb-sftp-head"><span>LOCAL · ~/Releases/</span><span>macOS</span></div>
+                    <div class="wb-sftp-row"><span>📁 configs/</span><span class="ansi-dm">—</span></div>
+                    <div class="wb-sftp-row"><span>app.tar.gz</span><span class="ansi-em">14.2 MB</span></div>
+                    <div class="wb-sftp-row"><span>deploy.sh</span><span class="ansi-dm">4.1 KB</span></div>
+                    <div class="wb-sftp-row"><span>nginx.conf</span><span class="ansi-dm">2.8 KB</span></div>
+                  </div>
+                  <div class="wb-sftp-pane">
+                    <div class="wb-sftp-head"><span>REMOTE · /srv/termbase/</span><span>4 MiB Stream</span></div>
+                    <div class="wb-sftp-row"><span>📁 releases/</span><span class="ansi-dm">—</span></div>
+                    <div class="wb-sftp-row"><span>current.tar.gz</span><span class="ansi-cy">14.1 MB</span></div>
+                    <div class="wb-sftp-row"><span>.env.prod</span><span class="ansi-am">0600</span></div>
+                    <div class="wb-sftp-row"><span>SHA256SUMS</span><span class="ansi-dm">1.2 KB</span></div>
+                  </div>
+                </div>
+
+                <div id="wb-tunnel-view" class="wb-term-view mono" style="display:none;">
+                  <div class="wb-term-line ansi-em">ACTIVE PORT FORWARDS (Crash-Safe Teardown Ledger Armed)</div>
+                  <div class="wb-term-line" style="margin-top:10px;">[-L Local]    127.0.0.1:15432 → db-internal:5432    <span class="ansi-em">● ACTIVE</span>  184 KB/s</div>
+                  <div class="wb-term-line">[-D Dynamic]  127.0.0.1:1080  → SOCKS5 proxy        <span class="ansi-em">● ACTIVE</span>  12.4 KB/s</div>
+                  <div class="wb-term-line">[-R Remote]   bastion:9090    → localhost:9090      <span class="ansi-am">○ PAUSED</span>  —</div>
+                </div>
+
+                <div class="wb-prompt-bar">
+                  <span class="mono" style="font-size:10.5px;color:var(--tb-muted);">TRY:</span>
+                  <button class="wb-cmd-btn" type="button" data-run-cmd="systemctl status termbase-worker">systemctl status</button>
+                  <button class="wb-cmd-btn" type="button" data-run-cmd="kubectl get pods -n prod">kubectl get pods</button>
+                  <button class="wb-cmd-btn danger" type="button" data-run-cmd="sudo rm -rf /var/lib/postgresql/data">rm -rf (test Safe Mode)</button>
+                </div>
+              </div>
+
+              <aside class="wb-inspector">
+                <div class="wb-field"><div class="wb-field-label">Host</div><div id="insp-host" class="wb-field-val mono">prod-api-01 (10.20.4.12)</div></div>
+                <div class="wb-field"><div class="wb-field-label">ProxyJump</div><div id="insp-jump" class="wb-field-val mono">bastion.pixelhaven.mv</div></div>
+                <div class="wb-field"><div class="wb-field-label">Keyring</div><div id="insp-key" class="wb-field-val mono">ed25519 · tb1 E2EE</div></div>
+                <div class="wb-field"><div class="wb-field-label">Safe Mode</div><div id="insp-safe" class="wb-field-val mono">GUARDED (Biometric)</div></div>
+                <div class="wb-field"><div class="wb-field-label">CLI / MCP</div><div class="wb-field-val mono">termbase mcp serve</div></div>
+              </aside>
+            </div>
+
+            <div id="wb-safe-overlay" class="wb-safe-overlay" role="dialog" aria-modal="true" aria-labelledby="wb-safe-title">
+              <div class="wb-safe-dialog">
+                <div class="wb-safe-head">
+                  <div class="wb-safe-shield-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                  </div>
+                  <div>
+                    <div id="wb-safe-title" style="font-size:14.5px;font-weight:800;color:var(--tb-text-strong);">Production Safe Mode Intercept</div>
+                    <div style="font-size:12px;color:var(--tb-muted);">Destructive command blocked before leaving your machine.</div>
+                  </div>
+                </div>
+                <pre id="wb-safe-overlay-cmd" class="code-box mono" style="margin-bottom:14px;color:var(--tb-prod-accent);"></pre>
+                <div style="display:flex;justify-content:flex-end;gap:8px;">
+                  <button id="wb-safe-cancel" class="btn btn-sm" type="button">Abort Safely</button>
+                  <button id="wb-safe-confirm" class="btn btn-sm btn-danger" type="button">Verify with Touch ID</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main class="container">
+    <!-- HONEST BENCHMARK COMPARISON + SAFE MODE SIMULATOR -->
+    <section id="features" class="section" style="padding-top:16px;">
+      <div class="section-head reveal">
+        <div>
+          <span class="section-tag">Honest Engineering</span>
+          <h2>Native speed. Open source. Zero paywalls.</h2>
+          <p>Compare native Rust + OS rendering directly against Electron terminals and proprietary SSH clients across macOS, Linux, and Windows.</p>
+        </div>
+      </div>
+
+      <div class="bento-grid">
+        <div class="bento-tile bento-span-7 reveal">
+          <div class="bento-head">
+            <div>
+              <h3 id="cmp-title">TermBase vs. Termius</h3>
+              <p id="cmp-subtitle">Native Rust core vs. Electron wrapper — full SSH, SFTP, Tunnels &amp; E2EE Sync without $10+/mo lock-in.</p>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <div class="seg-group" role="tablist" aria-label="Compare SSH client">
+                <button class="seg-btn active" type="button" data-cmp="termius">Termius</button>
+                <button class="seg-btn" type="button" data-cmp="tabby">Tabby</button>
+                <button class="seg-btn" type="button" data-cmp="royaltsx">Royal TSX</button>
+                <button class="seg-btn" type="button" data-cmp="securecrt">SecureCRT</button>
+              </div>
+              <button id="replay-speed-race" class="btn btn-sm" type="button" title="Replay animation">↻</button>
+            </div>
+          </div>
+
+          <div class="race-list">
+            <div>
+              <div class="race-metric-label"><span>Cold Launch Time (Target)</span><span id="cmp-m1-diff" class="race-metric-diff mono">~14× faster</span></div>
+              <div class="race-row"><span class="race-who tb">TermBase</span><div class="race-track"><div id="cmp-m1-tb-bar" class="race-fill tb"></div></div><span id="cmp-m1-tb-val" class="race-val tb mono">~140 ms</span></div>
+              <div class="race-row"><span id="cmp-m1-other-who" class="race-who">Termius</span><div class="race-track"><div id="cmp-m1-other-bar" class="race-fill other"></div></div><span id="cmp-m1-other-val" class="race-val mono">~1,950 ms</span></div>
+            </div>
+            <div>
+              <div class="race-metric-label"><span>Idle Memory Footprint (Target)</span><span id="cmp-m2-diff" class="race-metric-diff mono">~10× lighter</span></div>
+              <div class="race-row"><span class="race-who tb">TermBase</span><div class="race-track"><div id="cmp-m2-tb-bar" class="race-fill tb"></div></div><span id="cmp-m2-tb-val" class="race-val tb mono">~38 MB</span></div>
+              <div class="race-row"><span id="cmp-m2-other-who" class="race-who">Termius</span><div class="race-track"><div id="cmp-m2-other-bar" class="race-fill other"></div></div><span id="cmp-m2-other-val" class="race-val mono">~390 MB</span></div>
+            </div>
+            <div>
+              <div class="race-metric-label">
+                <span>Installer Size
+                  <span class="cmp-os-group" role="tablist" aria-label="Operating System">
+                    <button class="cmp-os-btn active" type="button" data-cmp-os="macos">macOS</button>
+                    <button class="cmp-os-btn" type="button" data-cmp-os="linux">Linux</button>
+                    <button class="cmp-os-btn" type="button" data-cmp-os="windows">Windows</button>
+                  </span>
+                </span>
+                <span id="cmp-m3-diff" class="race-metric-diff mono">~11× smaller</span>
+              </div>
+              <div class="race-row"><span class="race-who tb">TermBase</span><div class="race-track"><div id="cmp-m3-tb-bar" class="race-fill tb"></div></div><span id="cmp-m3-tb-val" class="race-val tb mono">~14 MB</span></div>
+              <div class="race-row"><span id="cmp-m3-other-who" class="race-who">Termius</span><div class="race-track"><div id="cmp-m3-other-bar" class="race-fill other"></div></div><span id="cmp-m3-other-val" class="race-val mono">162 MB</span></div>
+            </div>
+
+            <div class="cmp-why-grid">
+              <div class="cmp-why-card">
+                <div class="cmp-why-kicker mono">License &amp; Architecture</div>
+                <div class="cmp-why-line"><span class="cmp-why-tag tb">TermBase</span><span>Apache-2.0 · Native OS · zero Electron</span></div>
+                <div class="cmp-why-line"><span id="cmp-why-other-1" class="cmp-why-tag">Termius</span><span id="cmp-why-license-other">Proprietary ($10–$20/mo Pro/Team)</span></div>
+              </div>
+              <div class="cmp-why-card">
+                <div class="cmp-why-kicker mono">Zero-Knowledge Sync</div>
+                <div class="cmp-why-line"><span class="cmp-why-tag tb">TermBase</span><span>tb1 E2EE · Cloud or self-host free</span></div>
+                <div class="cmp-why-line"><span id="cmp-why-other-2" class="cmp-why-tag">Termius</span><span id="cmp-why-sync-other">Paid subscription required</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bento-tile bento-span-5 reveal" style="--reveal-delay:80ms;">
+          <div class="bento-head">
+            <div>
+              <h3>Safe Mode Simulator</h3>
+              <p>Every command passes through <code>tb-safemode</code> before bytes hit the SSH channel.</p>
+            </div>
+          </div>
+          <div class="seg-group" role="tablist" style="width:100%;">
+            <button class="seg-btn active" type="button" data-sim-safe="guarded" style="flex:1;">Guarded</button>
+            <button class="seg-btn" type="button" data-sim-safe="alert" style="flex:1;">Alert</button>
+            <button class="seg-btn" type="button" data-sim-safe="off" style="flex:1;">Off</button>
+          </div>
+          <div class="safe-sim-box">
+            <div class="safe-sim-cmd mono">$ sudo rm -rf /var/lib/postgresql/data</div>
+            <div id="safe-sim-result" class="safe-sim-result">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="flex-shrink:0;margin-top:2px;" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <div>
+                <div id="safe-sim-title" class="safe-sim-title">BLOCKED · Destructive command on PRODUCTION host</div>
+                <div id="safe-sim-desc">TermBase intercepts <code>rm -rf /var/lib/postgresql/data</code> before sending bytes over SSH and requires explicit Touch ID / Windows Hello approval.</div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Key Pillars -->
+    <!-- DOWNLOADS -->
+    <section id="downloads" class="section">
+      <div class="section-head reveal">
+        <div>
+          <span class="section-tag">Cross-Platform Native Releases</span>
+          <h2>Download TermBase <span data-live-version class="mono" style="font-size:0.65em;color:var(--tb-emerald);">v1.0.0</span></h2>
+          <p>Signed installers built from the same Rust core. Links hydrate automatically from <code>/downloads/manifest.json</code> and redirect to GitHub Releases.</p>
+        </div>
+        <a class="btn btn-sm" href="/downloads/manifest.json" target="_blank" rel="noopener noreferrer">Signed manifest.json ↗</a>
+      </div>
+
+      <div class="dl-grid reveal">
+        <div class="dl-card">
+          <h3>macOS</h3>
+          <div class="dl-meta">Swift 6 + AppKit / SwiftUI · CoreText · Touch ID Safe Mode</div>
+          <div class="dl-btns">
+            <a class="btn btn-primary btn-sm" data-dl-platform="macos" data-dl-arch="arm64" data-dl-ext="dmg" href="/downloads/latest">Apple Silicon (.dmg)</a>
+            <a class="btn btn-sm" data-dl-platform="macos" data-dl-arch="arm64" data-dl-ext="zip" href="/downloads/latest">OTA Zip</a>
+          </div>
+        </div>
+        <div class="dl-card">
+          <h3>Linux</h3>
+          <div class="dl-meta">Rust + GTK 4 + libadwaita · Polkit · amd64 &amp; arm64</div>
+          <div class="dl-btns">
+            <a class="btn btn-primary btn-sm" data-dl-platform="linux" data-dl-arch="amd64" data-dl-ext="gz" href="/downloads/latest">amd64 (.tar.gz)</a>
+            <a class="btn btn-sm" data-dl-platform="linux" data-dl-arch="arm64" data-dl-ext="gz" href="/downloads/latest">arm64 (.tar.gz)</a>
+          </div>
+        </div>
+        <div class="dl-card">
+          <h3>Windows</h3>
+          <div class="dl-meta">C# + WinUI 3 + Native AOT · Windows Hello Safe Mode</div>
+          <div class="dl-btns">
+            <a class="btn btn-primary btn-sm" data-dl-platform="windows" data-dl-arch="x64" data-dl-ext="zip" href="/downloads/latest">x86_64 (.zip)</a>
+          </div>
+        </div>
+        <div class="dl-card">
+          <h3>CLI &amp; Self-Hosted Cloud</h3>
+          <div class="dl-meta"><code>termbase</code> CLI/MCP + <code>termbase-cloud</code> (Go 1.26 + PG 18)</div>
+          <div class="dl-btns">
+            <a class="btn btn-sm" href="https://github.com/Pixel-Haven/TermBase/releases/latest" target="_blank" rel="noopener noreferrer">All Release Assets ↗</a>
+            <a class="btn btn-sm" href="docs.html#self-hosting">Self-Host Guide</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECURITY PILLARS -->
     <section class="section">
-      <div class="container">
-        <h2>Built for SREs, Platform Teams &amp; Air-Gapped Enterprises</h2>
-        <div class="grid-3">
-          <div class="card">
-            <h3>Zero-Knowledge Suite <code>tb1</code></h3>
-            <p>HPKE X25519 + AES-256-GCM + Ed25519 over <code>aws-lc-rs</code>. Destination-bound secret envelopes refuse credential release if a tampered server redirects host, port, or jump chain.</p>
-          </div>
-          <div class="card">
-            <h3>Personal + Org/Team Vaults</h3>
-            <p>4-tier RBAC (<code>owner</code>, <code>admin</code>, <code>member</code>, <code>readonly</code>), automatic Vault Key rotation on member removal, SAS device verification, and CSV/JSON compliance audit logs.</p>
-          </div>
-          <div class="card">
-            <h3>Dual-Mode Air-Gapped Cloud</h3>
-            <p>Connect to managed <code>api.termbase.app</code> or switch at runtime to your own Go + PostgreSQL 18 <code>termbase-cloud</code> (<code>PROFILE=selfhosted</code>) with zero external egress.</p>
-          </div>
+      <div class="grid reveal">
+        <div class="card">
+          <h3>Suite <code>tb1</code> Zero-Knowledge</h3>
+          <p>HPKE X25519 + AES-256-GCM + Ed25519 + HKDF-SHA256. Keys, passwords, and snippets leave your device encrypted only.</p>
+        </div>
+        <div class="card">
+          <h3>Orgs &amp; Nested Team Vaults</h3>
+          <p>4-tier RBAC (owner, admin, member, readonly), nested team hierarchies, verified invitations, and automatic key-rotation alerts.</p>
+        </div>
+        <div class="card">
+          <h3>100% Air-Gapped Self-Hosting</h3>
+          <p><code>PROFILE=selfhosted</code> unmounts billing (404), disables external AI/Google calls by default, and runs cleanly on your PostgreSQL 18.</p>
         </div>
       </div>
     </section>
   </main>
 
-  <footer class="site-footer">
-    <div class="container" style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px;">
-      <div>TermBase by PixelHaven · Apache License 2.0 · <code>https://termbase.app</code></div>
-      <div style="display:flex; gap:16px;">
-        <a href="/docs.html">Docs</a>
-        <a href="/pricing.html">Pricing</a>
-        <a href="/portal.html">Account Portal</a>
-        <a href="/agents.html">AI &amp; MCP</a>
-        <a href="/llms.txt">llms.txt</a>
-        <a href="/donate.html">Donate</a>
+  <footer class="footer">
+    <div class="footer-inner">
+      <div><strong>TermBase</strong> by <a href="https://pixelhaven.mv/" target="_blank" rel="noopener noreferrer" style="color:var(--tb-text-strong);text-decoration:none;">Pixel Haven</a> · Apache-2.0 Open Source</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="pricing.html">Pricing</a>
+        <a href="docs.html">Docs</a>
+        <a href="agents.html">AI Agents</a>
+        <a href="donate.html">Donate</a>
+        <a href="privacy.html">Privacy</a>
+        <a href="terms.html">Terms</a>
+        <a href="https://github.com/Pixel-Haven/TermBase" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="portal.html">Sign In</a>
       </div>
     </div>
   </footer>
 
-  <script src="/site.js"></script>
+  <script src="/site.js?v=2"></script>
 </body>
 </html>

@@ -1,57 +1,86 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Documentation &amp; Self-Hosting — TermBase</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Documentation — TermBase</title>
+  <meta name="description" content="TermBase architecture, Suite tb1 zero-knowledge E2EE, self-hosting with PROFILE=selfhosted, Google Sign-In setup, and CLI/MCP reference.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css?v=2">
 </head>
 <body>
   <header class="topbar">
-    <div class="container topbar-inner">
-      <a class="brand-link" href="/"><span>Term<span class="brand-accent">Base</span></span></a>
-      <nav class="nav-links">
-        <a href="/">Overview</a>
-        <a class="active" href="/docs.html">Docs &amp; Self-Host</a>
-        <a href="/pricing.html">Pricing</a>
-        <a href="/portal.html">Account Portal</a>
-        <a href="/agents.html">AI &amp; MCP</a>
-        <a href="/donate.html">Donate</a>
-      </nav>
-    </div>
+    <a class="brand" href="index.html">
+      <svg width="24" height="24" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+        <rect x="6" y="10" width="52" height="44" rx="10" stroke="currentColor" stroke-width="4.5"/>
+        <path d="M18 26L28 34L18 42" stroke="#22C55E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M33 42H46" stroke="currentColor" stroke-width="5" stroke-linecap="round"/>
+      </svg>
+      <span>TermBase</span>
+    </a>
+    <button class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="primary-nav">
+      <svg class="icon-menu" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+      <svg class="icon-close" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+    </button>
+    <nav id="primary-nav" class="nav">
+      <a href="index.html#downloads">Download</a>
+      <a href="pricing.html">Pricing</a>
+      <a class="active" href="docs.html">Docs</a>
+      <a href="agents.html">AI Agents</a>
+      <a class="btn btn-sm btn-donate" href="donate.html">Donate</a>
+      <button id="theme-toggle" class="btn btn-sm btn-icon" type="button" aria-label="Switch to Light Mode"><svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg><svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span class="icon-label">Light Mode</span></button>
+      <a class="btn btn-sm btn-primary" href="portal.html">Sign In</a>
+    </nav>
   </header>
 
-  <main class="section">
-    <div class="container" style="display:grid; gap:28px;">
-      <section id="selfhost">
-        <h2>Air-Gapped Self-Hosting (`PROFILE=selfhosted`)</h2>
-        <p class="section-sub">Deploy the single open-source Go 1.26 + PostgreSQL 18 container with zero outbound network calls to <code>*.termbase.app</code>, zero telemetry, and billing strictly unmounted.</p>
-        <pre class="code-block"><code># 1. Start PostgreSQL 18 + termbase-cloud locally
-docker compose -f cloud/deploy/docker-compose.yml up -d
+  <main class="container" style="max-width:860px;">
+    <article class="docs-content">
+      <span class="section-tag">Documentation</span>
+      <h1>TermBase Docs &amp; Self-Hosting</h1>
+      <p>Clean-room native SSH, SFTP, Mosh, Telnet, Serial, AWS SSM, and <code>kubectl exec</code> powered by one shared Rust core and optional Go 1.26 + PostgreSQL 18 sync server.</p>
 
-# 2. Bootstrap initial self-hosted Owner &amp; Organization
-docker compose -f cloud/deploy/docker-compose.yml exec termbase-cloud \
-  /termbase-cloud bootstrap --email owner@acme.internal --org "Acme Corp" --slug acme</code></pre>
-      </section>
+      <h2 id="self-hosting">Air-Gapped Self-Hosting (<code>PROFILE=selfhosted</code>)</h2>
+      <pre class="code-box mono">docker run -d --name termbase-cloud \
+  -p 8080:8080 \
+  -e PROFILE=selfhosted \
+  -e PUBLIC_ORIGIN=https://termbase.internal \
+  -e DATABASE_URL=postgres://tb:secret@pg18:5432/termbase?sslmode=disable \
+  -e SIGNING_ED25519_SEED_B64=$(openssl rand -base64 32) \
+  ghcr.io/pixel-haven/termbase-cloud:latest
 
-      <section id="crypto">
-        <h2>Suite <code>v1</code> (<code>tb1</code>) Zero-Knowledge E2EE</h2>
-        <p class="section-sub">100% standard RFC primitives over <code>aws-lc-rs</code>: X25519 + HKDF-SHA256 + AES-256-GCM + Ed25519. Every SSH private key and host password is encrypted in a destination-bound <code>secret_envelope</code> binding protocol, hostname, port, username, and jump-chain hash.</p>
-      </section>
+# Bootstrap initial owner account + password + default org:
+termbase-cloud bootstrap \
+  --email admin@company.internal \
+  --password 'StrongPassword#2026' \
+  --org 'Acme Infra' --slug acme</pre>
 
-      <section id="importers">
-        <h2>One-Click Importers &amp; CLI</h2>
-        <pre class="code-block"><code>termbase import ssh-config ~/.ssh/config
-termbase import termius-json ./termius-export.json
-termbase safemode check "sudo rm -rf /var/lib/postgresql"
-termbase keygen recovery</code></pre>
-      </section>
+      <h2>Google Sign-In (Optional OIDC + PKCE)</h2>
+      <p>Set <code>GOOGLE_OAUTH_CLIENT_ID</code> and <code>GOOGLE_OAUTH_CLIENT_SECRET</code> to enable <strong>Continue with Google</strong>. Leave them unset for strictly offline/password-only air-gapped servers.</p>
+      <ul>
+        <li>Authorized redirect URI: <code>https://api.termbase.app/oauth/google/callback</code></li>
+        <li>Consent screen logo: <code>https://termbase.app/logo.png</code></li>
+        <li>Privacy &amp; Terms: <code>https://termbase.app/privacy</code>, <code>https://termbase.app/terms</code></li>
+      </ul>
 
-      <section id="benchmarks">
-        <h2>Reproducing Multi-OS Benchmarks</h2>
-        <pre class="code-block"><code>./benchmarks/run_benchmarks.sh</code></pre>
-      </section>
-    </div>
+      <h2>Suite <code>tb1</code> Zero-Knowledge Security</h2>
+      <p>Every credential and private key is sealed client-side with HPKE X25519 + AES-256-GCM + Ed25519 signatures + HKDF-SHA256 before sync pushes signed with RFC 9449 DPoP proofs.</p>
+    </article>
   </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <div><strong>TermBase</strong> by Pixel Haven · Apache-2.0 Open Source</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a><a href="pricing.html">Pricing</a><a href="docs.html">Docs</a>
+        <a href="privacy.html">Privacy</a><a href="terms.html">Terms</a>
+        <a href="https://github.com/Pixel-Haven/TermBase" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="portal.html">Sign In</a>
+      </div>
+    </div>
+  </footer>
+  <script src="/site.js?v=2"></script>
 </body>
 </html>

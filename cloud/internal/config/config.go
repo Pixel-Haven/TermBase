@@ -58,7 +58,7 @@ type Config struct {
 }
 
 // DefaultVersion is overridden at release build time via -ldflags.
-const DefaultVersion = "0.1.0-dev"
+var DefaultVersion = "1.0.0"
 
 // LoadFromEnv loads and validates Config from environment variables.
 func LoadFromEnv() (Config, error) {

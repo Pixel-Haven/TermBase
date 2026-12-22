@@ -1,10 +1,10 @@
 {
   "version": "0.1.0",
   "latest_version": "0.1.0",
-  "build_number": 8,
-  "commit": "353d64b",
-  "built_at": "2026-12-22T12:17:00Z",
-  "release_notes": "TermBase v0.1.0 (build 8): fixed macOS OTA Install & Relaunch (force-dismisses update sheet + detached ditto swap with codesign verification, atomic rollback, LaunchServices refresh, and relaunch retries); upgraded RDP CredSSP/NTLMv2 with RFC 5929 tls-server-end-point Channel Bindings (EPA/CBT), MsvAvTargetName (TERMSRV/<host>), verbatim Win11 80-byte MsvAvSingleHost TargetInfo preservation, and non-secret NTLM_CHALLENGE wire diagnostics.",
+  "build_number": 9,
+  "commit": "d718543",
+  "built_at": "2026-12-22T15:54:00Z",
+  "release_notes": "TermBase v0.1.0 (build 9): fixed RDP DeactivateAll reactivation freeze after initial desktop render (full CapabilitiesExchange + ConnectionFinalization + stage.reactivate), fixed remote disconnect detection (e.g. local sign-in takeover on Windows PC), fixed software cursor redraw + packet arrival timestamps + pending dynamic desktop resize across macOS/Linux/Windows, added full XT Set 1 keyboard/modifier/hover/scroll support across all native canvases, and trimmed CredSSP retries to max 2 attempts to prevent Windows 11 account lockout.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -36,9 +36,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 10058639,
+      "size_bytes": 10071124,
       "size_human": "9.6 MB",
-      "sha256": "658458ef8c5534e86af6efc44a084c501ed757261d09df5bea0e4997724330ab"
+      "sha256": "47d0c0743200cbfd82c06302871dfe624f1d3befb42cab602d5165646fb14b21"
     },
     {
       "filename": "TermBase-0.1.0-macos-arm64.zip",
@@ -47,9 +47,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon OTA Archive (.zip)",
-      "size_bytes": 8916596,
+      "size_bytes": 8927533,
       "size_human": "8.5 MB",
-      "sha256": "6cb670b0590b91913482bdd6402791096ca743a19b47511a01e5731c9e1bf8b6"
+      "sha256": "104ab3d01d1d6dea182f6f93372510743f2770d757c2b2189fed42fb4fb8ec99"
     },
     {
       "filename": "TermBase-0.1.0-windows-x86_64.zip",
@@ -91,9 +91,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 4881656,
+      "size_bytes": 4881690,
       "size_human": "4.7 MB",
-      "sha256": "13c2d13b4497a827d23035b72d28c16d3c8352dfc7768fb10cda3fe4b716fbea"
+      "sha256": "6d83da99ab03573b6b502f39e3e0004ba3f81add45807c3ef7588204e5866541"
     },
     {
       "filename": "termbase-cli-0.1.0-windows-x86_64.zip",

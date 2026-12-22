@@ -253,3 +253,40 @@ import Testing
     #expect(reloaded.groups.count == 2)
     #expect(reloaded.hosts.first(where: { $0.id == "h-eu-1" })?.groupId == "grp-prod")
 }
+
+@MainActor
+@Test func selfContainedAesGcmVaultDuplicatesHostSecretsAndGroups() {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tb-vault-dup-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let vaultFile = dir.appendingPathComponent("vault.json").path
+    let state = TermBaseAppState(vaultPath: vaultFile)
+    let grpA = SavedGroup(id: "grp-a", name: "Folder A", environment: .local)
+    let grpB = SavedGroup(id: "grp-b", name: "Folder B", environment: .staging)
+    state.upsertGroup(grpA)
+    state.upsertGroup(grpB)
+
+    let host = SavedHost(id: "h-orig", groupId: "grp-a", label: "Orbit", username: "admin", address: "10.0.0.10", port: 3389, protocolKind: .rdp, groupName: "Folder A", rdpConfig: RdpHostConfig())
+    state.upsertHost(host, password: "vault-only-password")
+    #expect(state.hostPassword(for: "h-orig") == "vault-only-password")
+
+    // Duplicate in same group
+    let dupSame = state.duplicateHost("h-orig")
+    #expect(dupSame != nil)
+    #expect(dupSame?.label == "Orbit Copy")
+    #expect(dupSame?.groupId == "grp-a")
+    #expect(state.hostPassword(for: dupSame!.id) == "vault-only-password")
+
+    // Ctrl+Drag/Drop duplicate directly into Folder B
+    let dupIntoB = state.duplicateHost("h-orig", intoGroupId: "grp-b", useSourceGroup: false)
+    #expect(dupIntoB != nil)
+    #expect(dupIntoB?.groupId == "grp-b")
+    #expect(dupIntoB?.groupName == "Folder B")
+    #expect(state.hostPassword(for: dupIntoB!.id) == "vault-only-password")
+
+    // Deleting original does not remove duplicate's encrypted secret
+    state.deleteHost(id: "h-orig")
+    #expect(state.hostPassword(for: "h-orig") == nil)
+    #expect(state.hostPassword(for: dupIntoB!.id) == "vault-only-password")
+}

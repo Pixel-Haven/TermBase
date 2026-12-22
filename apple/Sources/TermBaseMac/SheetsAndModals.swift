@@ -424,12 +424,12 @@ struct HostEditorSheet: View {
                 settingsRow("Password") {
                     HStack(spacing: 6) {
                         if showPassword {
-                            TextField("Saved in macOS Keychain", text: $password)
+                            TextField("Encrypted in TermBase Vault", text: $password)
                                 .textFieldStyle(.plain)
                                 .multilineTextAlignment(.trailing)
                                 .font(.system(size: 13))
                         } else {
-                            SecureField("Saved in macOS Keychain", text: $password)
+                            SecureField("Encrypted in TermBase Vault", text: $password)
                                 .textFieldStyle(.plain)
                                 .multilineTextAlignment(.trailing)
                                 .font(.system(size: 13))
@@ -447,7 +447,7 @@ struct HostEditorSheet: View {
                     }
                 }
             }
-            settingsFootnote("Passwords and private keys are stored exclusively in macOS Keychain (ThisDeviceOnly) — never written to plaintext vault JSON.")
+            settingsFootnote("Passwords and private keys are encrypted locally with AES-256-GCM inside TermBase's own self-contained vault (0600) — zero Apple Keychain or third-party dependency.")
         } else {
             settingsFootnote("Local PTY spawns your interactive login shell ($SHELL) in your home directory with truecolor xterm-256color support.")
         }
@@ -789,6 +789,10 @@ struct HostEditorSheet: View {
                 }
                 if let existing {
                     Divider()
+                    Button("Duplicate Host") {
+                        state.duplicateHost(existing.id)
+                        dismiss()
+                    }
                     Button("Delete Host", role: .destructive) {
                         state.deleteHost(id: existing.id)
                         dismiss()
@@ -1496,7 +1500,7 @@ struct AiComposerSheet: View {
                 Spacer()
                 Button {
                     if !apiKey.isEmpty {
-                        KeychainHygiene.saveSecret(apiKey, account: "ai:\(state.aiProvider)", service: "app.termbase.ai")
+                        state.saveAISecret(apiKey, provider: state.aiProvider)
                     }
                     copied = false
                     state.composeAICommand(prompt: prompt, apiKey: apiKey.isEmpty ? nil : apiKey, host: activeHost)

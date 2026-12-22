@@ -429,7 +429,7 @@ struct KeychainPanel: View {
                     Button("Password") { kind = "password" }
                 }
                 tbInputField("Default user", text: $username, width: 120, mono: true, palette: p)
-                SecureField("Secret / PEM (macOS Keychain)", text: $secret)
+                SecureField("Secret / PEM (TermBase AES-256-GCM Vault)", text: $secret)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .padding(.horizontal, 8)
@@ -439,7 +439,7 @@ struct KeychainPanel: View {
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 TBAccentIconButton(
                     systemImage: "plus",
-                    tooltip: "Save Keychain Identity",
+                    tooltip: "Save Reusable Identity",
                     accent: p.brandEmerald.swiftUIColor,
                     width: 30,
                     height: 28,
@@ -458,10 +458,16 @@ struct KeychainPanel: View {
             if state.keychainItems.isEmpty {
                 tbEmptyState(
                     icon: "key.fill",
-                    title: "No Keychain identities yet",
-                    message: "Store reusable SSH keys and passwords securely in your macOS Keychain and assign them to any host.",
+                    title: "No reusable Keychain identities yet",
+                    message: "Create reusable SSH keys and passwords encrypted inside TermBase's own AES-256-GCM vault (zero Apple Keychain dependency) and assign them to any number of hosts.",
                     palette: p
                 )
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button("New Password Identity") { kind = "password" }
+                    Button("New Ed25519 SSH Key") { kind = "ed25519" }
+                    Button("New RSA SSH Key") { kind = "rsa" }
+                }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 8) {
@@ -477,14 +483,24 @@ struct KeychainPanel: View {
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(item.label).font(.system(size: 13, weight: .semibold))
-                                    Text("\(item.kind.uppercased()) · \(item.defaultUsername.isEmpty ? "any user" : item.defaultUsername)")
+                                    Text("\(item.kind.uppercased()) · \(item.defaultUsername.isEmpty ? "any user" : item.defaultUsername) · AES-256-GCM")
                                         .font(.system(size: 11.5, design: .monospaced))
                                         .foregroundStyle(p.muted.swiftUIColor)
                                 }
                                 Spacer()
                                 TBChromeIconButton(
+                                    systemImage: "doc.on.doc",
+                                    tooltip: "Duplicate Identity",
+                                    palette: p,
+                                    width: 28,
+                                    height: 26,
+                                    iconSize: 11
+                                ) {
+                                    state.duplicateKeychainEntry(id: item.id)
+                                }
+                                TBChromeIconButton(
                                     systemImage: "trash",
-                                    tooltip: "Delete Keychain Identity",
+                                    tooltip: "Delete Identity",
                                     palette: p,
                                     accent: EnvironmentTier.production.accentHex.swiftUIColor,
                                     width: 28,
@@ -499,9 +515,21 @@ struct KeychainPanel: View {
                             .background(p.panel.swiftUIColor)
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .contextMenu {
+                                Button("Duplicate Identity") { state.duplicateKeychainEntry(id: item.id) }
+                                Divider()
+                                Button("Delete Identity", role: .destructive) { state.deleteKeychainEntry(id: item.id) }
+                            }
                         }
                     }
                     .padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 420, alignment: .top)
+                }
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button("New Password Identity") { kind = "password" }
+                    Button("New Ed25519 SSH Key") { kind = "ed25519" }
+                    Button("New RSA SSH Key") { kind = "rsa" }
                 }
             }
         }

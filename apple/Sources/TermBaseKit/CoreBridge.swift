@@ -404,6 +404,59 @@ public enum NativeStorage {
     }
 }
 
+/// Self-contained Rust AES-256-GCM encrypted local secret vault (`secrets.tbvault`).
+/// Eliminates third-party OS keychain dependencies across macOS, Linux, and Windows.
+public enum NativeSecretVault {
+    @discardableResult
+    public static func set(
+        _ value: String,
+        account: String,
+        namespace: String = "host-secrets",
+        vaultPath: String? = nil
+    ) -> Bool {
+        let raw = withOptionalCString(vaultPath) { cPath in
+            namespace.withCString { cNs in
+                account.withCString { cAcct in
+                    value.withCString { cVal in
+                        consumeCString(tb_secret_set_json(cPath, cNs, cAcct, cVal))
+                    }
+                }
+            }
+        }
+        return (parseJSONDict(raw)?["ok"] as? Bool) == true
+    }
+
+    public static func get(
+        account: String,
+        namespace: String = "host-secrets",
+        vaultPath: String? = nil
+    ) -> String? {
+        let raw = withOptionalCString(vaultPath) { cPath in
+            namespace.withCString { cNs in
+                account.withCString { cAcct in
+                    consumeCString(tb_secret_get_json(cPath, cNs, cAcct))
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) == true else { return nil }
+        return dict["value"] as? String
+    }
+
+    public static func delete(
+        account: String,
+        namespace: String = "host-secrets",
+        vaultPath: String? = nil
+    ) {
+        _ = withOptionalCString(vaultPath) { cPath in
+            namespace.withCString { cNs in
+                account.withCString { cAcct in
+                    consumeCString(tb_secret_delete_json(cPath, cNs, cAcct))
+                }
+            }
+        }
+    }
+}
+
 /// Clean-room multi-competitor connection importer backed by Rust `tb-import`.
 public enum NativeImport {
     public static func supportedFormats() -> [ImportFormatOption] {

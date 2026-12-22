@@ -25,7 +25,10 @@ use tb_safemode::SafeModeGuard;
 use tb_serial::list_ports;
 use tb_sftp::SftpClient;
 use tb_ssh::{KnownHostsStore, SshAuth, SshClient, SshConnectParams};
-use tb_storage::{LocalVaultDocument, load_vault, save_vault_atomic};
+use tb_storage::{
+    LocalVaultDocument, delete_local_secret, load_local_secret, load_vault, save_local_secret,
+    save_vault_atomic,
+};
 use tb_term::{TermCell, TerminalDimensions, TerminalEmulator};
 use tb_tunnel::{TunnelTelemetry, run_dynamic_socks5, run_local_forward};
 use zeroize::Zeroizing;
@@ -296,6 +299,77 @@ pub unsafe extern "C" fn tb_storage_save_json(
         Ok(()) => {
             rust_to_c_string(json!({ "ok": true, "path": path.to_string_lossy() }).to_string())
         }
+        Err(e) => err_json(e),
+    }
+}
+
+/// Encrypts and saves a secret in TermBase's self-contained AES-256-GCM `secrets.tbvault`.
+///
+/// # Safety
+/// `vault_path_utf8` may be null; `namespace_utf8`, `account_utf8`, and `value_utf8` must be valid UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_secret_set_json(
+    vault_path_utf8: *const c_char,
+    namespace_utf8: *const c_char,
+    account_utf8: *const c_char,
+    value_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(ns), Some(acct), Some(val)) = (
+        c_str_to_rust(namespace_utf8),
+        c_str_to_rust(account_utf8),
+        c_str_to_rust(value_utf8),
+    ) else {
+        return err_json("namespace, account, and value are required");
+    };
+    let path = c_str_to_rust(vault_path_utf8).map_or_else(default_vault_path, PathBuf::from);
+    let secret = Zeroizing::new(val);
+    match save_local_secret(&path, &ns, &acct, &secret) {
+        Ok(()) => rust_to_c_string(json!({ "ok": true }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Decrypts and retrieves a secret from TermBase's self-contained AES-256-GCM `secrets.tbvault`.
+///
+/// # Safety
+/// `vault_path_utf8` may be null; `namespace_utf8` and `account_utf8` must be valid UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_secret_get_json(
+    vault_path_utf8: *const c_char,
+    namespace_utf8: *const c_char,
+    account_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(ns), Some(acct)) = (c_str_to_rust(namespace_utf8), c_str_to_rust(account_utf8))
+    else {
+        return err_json("namespace and account are required");
+    };
+    let path = c_str_to_rust(vault_path_utf8).map_or_else(default_vault_path, PathBuf::from);
+    match load_local_secret(&path, &ns, &acct) {
+        Ok(Some(val)) => rust_to_c_string(json!({ "ok": true, "value": val.as_str() }).to_string()),
+        Ok(None) => {
+            rust_to_c_string(json!({ "ok": true, "value": serde_json::Value::Null }).to_string())
+        }
+        Err(e) => err_json(e),
+    }
+}
+
+/// Deletes a secret entry from TermBase's self-contained AES-256-GCM `secrets.tbvault`.
+///
+/// # Safety
+/// `vault_path_utf8` may be null; `namespace_utf8` and `account_utf8` must be valid UTF-8.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_secret_delete_json(
+    vault_path_utf8: *const c_char,
+    namespace_utf8: *const c_char,
+    account_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(ns), Some(acct)) = (c_str_to_rust(namespace_utf8), c_str_to_rust(account_utf8))
+    else {
+        return err_json("namespace and account are required");
+    };
+    let path = c_str_to_rust(vault_path_utf8).map_or_else(default_vault_path, PathBuf::from);
+    match delete_local_secret(&path, &ns, &acct) {
+        Ok(()) => rust_to_c_string(json!({ "ok": true }).to_string()),
         Err(e) => err_json(e),
     }
 }

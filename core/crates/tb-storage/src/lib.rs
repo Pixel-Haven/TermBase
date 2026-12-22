@@ -5,9 +5,17 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+/// Self-contained AES-256-GCM local secret vault (`secrets.tbvault`).
+pub mod secrets;
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
+
+pub use secrets::{
+    copy_local_secret, delete_local_secret, load_local_secret, save_local_secret,
+    secret_master_key_path, secret_vault_path,
+};
 
 use serde::{Deserialize, Serialize};
 use tb_core::{

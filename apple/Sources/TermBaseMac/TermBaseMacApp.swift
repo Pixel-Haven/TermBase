@@ -3,6 +3,7 @@ import AppKit
 import CTermBaseFFI
 import SwiftUI
 import TermBaseKit
+import UniformTypeIdentifiers
 
 // MARK: - Shared 2026 Pure-Neutral Chrome Primitives
 
@@ -468,17 +469,123 @@ private struct TBWorkspaceTabPill: View {
     }
 }
 
+private struct TBHostDropDelegate: DropDelegate {
+    @Binding var isTargeted: Bool
+    @Binding var isCopying: Bool
+    let onDropHost: @MainActor (String, Bool) -> Void
+
+    static func isControlHeld() -> Bool {
+        CGEventSource.flagsState(.combinedSessionState).contains(.maskControl)
+            || NSEvent.modifierFlags.contains(.control)
+    }
+
+    func validateDrop(info: DropInfo) -> Bool {
+        info.hasItemsConforming(to: [.plainText])
+    }
+
+    func dropEntered(info: DropInfo) {
+        isTargeted = true
+        isCopying = Self.isControlHeld()
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        let copying = Self.isControlHeld()
+        if isCopying != copying { isCopying = copying }
+        return DropProposal(operation: copying ? .copy : .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        isTargeted = false
+        isCopying = false
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let shouldCopy = Self.isControlHeld()
+        isTargeted = false
+        isCopying = false
+        let providers = info.itemProviders(for: [.plainText])
+        guard let provider = providers.first else { return false }
+        let callback = onDropHost
+        provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+            let text: String?
+            if let data = item as? Data {
+                text = String(data: data, encoding: .utf8)
+            } else if let str = item as? String {
+                text = str
+            } else if let nsStr = item as? NSString {
+                text = nsStr as String
+            } else {
+                text = nil
+            }
+            guard let text, text.hasPrefix("termbase-host:") else { return }
+            let hostId = String(text.dropFirst("termbase-host:".count))
+            guard !hostId.isEmpty else { return }
+            Task { @MainActor in
+                callback(hostId, shouldCopy)
+            }
+        }
+        return true
+    }
+}
+
+private struct TBBreadcrumbDropTarget<Label: View>: View {
+    let palette: TermBasePalette
+    let onTap: () -> Void
+    let onDropHost: @MainActor (String, Bool) -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var isTargeted = false
+    @State private var isCopying = false
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 4) {
+                label()
+                if isTargeted {
+                    Text(isCopying ? "+ Copy" : "Move")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(palette.brandEmerald.swiftUIColor)
+                }
+            }
+            .padding(.horizontal, isTargeted ? 6 : 2)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(isTargeted ? palette.brandEmerald.swiftUIColor.opacity(0.16) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .stroke(isTargeted ? palette.brandEmerald.swiftUIColor : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onDrop(
+            of: [.plainText],
+            delegate: TBHostDropDelegate(
+                isTargeted: $isTargeted,
+                isCopying: $isCopying,
+                onDropHost: onDropHost
+            )
+        )
+    }
+}
+
 private struct TBGroupCard: View {
     let group: SavedGroup
     let hostCount: Int
     let subgroupCount: Int
     let palette: TermBasePalette
     let onOpen: () -> Void
+    let onNewHost: () -> Void
     let onNewSubgroup: () -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
+    let onDropHost: @MainActor (String, Bool) -> Void
 
     @State private var isHovered = false
+    @State private var isDropTargeted = false
+    @State private var isDropCopying = false
 
     private var accentColor: Color {
         group.environment?.accentHex.swiftUIColor ?? palette.brandEmerald.swiftUIColor
@@ -488,11 +595,11 @@ private struct TBGroupCard: View {
         HStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(accentColor.opacity(isHovered ? 0.22 : 0.14))
+                    .fill(accentColor.opacity(isDropTargeted ? 0.30 : (isHovered ? 0.22 : 0.14)))
                     .frame(width: 38, height: 38)
-                Image(systemName: "folder.fill")
+                Image(systemName: isDropTargeted ? (isDropCopying ? "plus.rectangle.on.folder.fill" : "folder.fill.badge.plus") : "folder.fill")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(accentColor)
+                    .foregroundStyle(isDropTargeted ? palette.brandEmerald.swiftUIColor : accentColor)
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -507,15 +614,27 @@ private struct TBGroupCard: View {
                             .frame(width: 6, height: 6)
                     }
                 }
-                Text(subtitleText)
+                Text(isDropTargeted ? (isDropCopying ? "Release to duplicate here (Ctrl)" : "Release to move here (hold Ctrl to duplicate)") : subtitleText)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.muted.swiftUIColor)
+                    .foregroundStyle(isDropTargeted ? palette.brandEmerald.swiftUIColor : palette.muted.swiftUIColor)
                     .lineLimit(1)
             }
 
             Spacer(minLength: 4)
 
-            if isHovered {
+            if isDropTargeted {
+                HStack(spacing: 4) {
+                    Image(systemName: isDropCopying ? "doc.on.doc.fill" : "arrow.down.to.line")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(isDropCopying ? "Duplicate" : "Move")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                .foregroundStyle(palette.brandEmerald.swiftUIColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(palette.brandEmerald.swiftUIColor.opacity(0.16))
+                .clipShape(Capsule())
+            } else if isHovered {
                 TBChromeIconButton(
                     systemImage: "slider.horizontal.3",
                     tooltip: "Edit Group Settings",
@@ -533,21 +652,39 @@ private struct TBGroupCard: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(isHovered ? palette.hover.swiftUIColor : palette.panel.swiftUIColor)
+        .background(
+            isDropTargeted
+                ? palette.brandEmerald.swiftUIColor.opacity(0.10)
+                : (isHovered ? palette.hover.swiftUIColor : palette.panel.swiftUIColor)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(isHovered ? palette.subtle.swiftUIColor : palette.border.swiftUIColor, lineWidth: 1)
+                .stroke(
+                    isDropTargeted
+                        ? palette.brandEmerald.swiftUIColor
+                        : (isHovered ? palette.subtle.swiftUIColor : palette.border.swiftUIColor),
+                    lineWidth: isDropTargeted ? 2 : 1
+                )
         )
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(perform: onOpen)
+        .onDrop(
+            of: [.plainText],
+            delegate: TBHostDropDelegate(
+                isTargeted: $isDropTargeted,
+                isCopying: $isDropCopying,
+                onDropHost: onDropHost
+            )
+        )
         .contextMenu {
-            Button("Open Group") { onOpen() }
-            Button("New Subgroup…") { onNewSubgroup() }
-            Button("Edit Group…") { onEdit() }
+            Button("Open Folder") { onOpen() }
+            Button("New Connection in Folder…") { onNewHost() }
+            Button("New Subfolder…") { onNewSubgroup() }
+            Button("Edit Folder…") { onEdit() }
             Divider()
-            Button("Delete Group", role: .destructive) { onDelete() }
+            Button("Delete Folder", role: .destructive) { onDelete() }
         }
     }
 
@@ -570,7 +707,9 @@ private struct TBHostGridCard: View {
     let onConnect: () -> Void
     let onSftp: () -> Void
     let onEdit: () -> Void
+    let onDuplicate: () -> Void
     let onMoveToGroup: (String?) -> Void
+    let onDuplicateToGroup: (String?) -> Void
     let onDelete: () -> Void
 
     @State private var isHovered = false
@@ -657,6 +796,16 @@ private struct TBHostGridCard: View {
 
                 HStack(spacing: 5) {
                     TBChromeIconButton(
+                        systemImage: "doc.on.doc",
+                        tooltip: "Duplicate Connection",
+                        palette: palette,
+                        width: 28,
+                        height: 26,
+                        iconSize: 11,
+                        action: onDuplicate
+                    )
+
+                    TBChromeIconButton(
                         systemImage: "slider.horizontal.3",
                         tooltip: "Edit Host Settings",
                         palette: palette,
@@ -709,14 +858,18 @@ private struct TBHostGridCard: View {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(count: 2, perform: onConnect)
+        .onDrag {
+            NSItemProvider(object: "termbase-host:\(host.id)" as NSString)
+        }
         .contextMenu {
             Button("Connect") { onConnect() }
             if host.protocolKind == .ssh {
                 Button("Open SFTP Browser") { onSftp() }
             }
-            Button("Edit Host…") { onEdit() }
-            Menu("Move to Group") {
-                Button("None (Top Level)") { onMoveToGroup(nil) }
+            Button("Edit Connection…") { onEdit() }
+            Button("Duplicate Connection") { onDuplicate() }
+            Menu("Move to Folder") {
+                Button("All Hosts (Top Level)") { onMoveToGroup(nil) }
                 if !allGroups.isEmpty {
                     Divider()
                     ForEach(allGroups.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { grp in
@@ -724,8 +877,17 @@ private struct TBHostGridCard: View {
                     }
                 }
             }
+            Menu("Duplicate into Folder") {
+                Button("All Hosts (Top Level)") { onDuplicateToGroup(nil) }
+                if !allGroups.isEmpty {
+                    Divider()
+                    ForEach(allGroups.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { grp in
+                        Button(grp.name) { onDuplicateToGroup(grp.id) }
+                    }
+                }
+            }
             Divider()
-            Button("Delete Host", role: .destructive) { onDelete() }
+            Button("Delete Connection", role: .destructive) { onDelete() }
         }
     }
 }
@@ -739,7 +901,9 @@ private struct TBHostDirectoryCard: View {
     let onConnect: () -> Void
     let onSftp: () -> Void
     let onEdit: () -> Void
+    let onDuplicate: () -> Void
     let onMoveToGroup: (String?) -> Void
+    let onDuplicateToGroup: (String?) -> Void
     let onDelete: () -> Void
 
     @State private var isHovered = false
@@ -810,6 +974,16 @@ private struct TBHostDirectoryCard: View {
                 .fixedSize()
 
                 TBChromeIconButton(
+                    systemImage: "doc.on.doc",
+                    tooltip: "Duplicate Connection",
+                    palette: palette,
+                    width: 28,
+                    height: 26,
+                    iconSize: 11,
+                    action: onDuplicate
+                )
+
+                TBChromeIconButton(
                     systemImage: "slider.horizontal.3",
                     tooltip: "Edit Host Settings",
                     palette: palette,
@@ -856,14 +1030,18 @@ private struct TBHostDirectoryCard: View {
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(count: 2, perform: onConnect)
+        .onDrag {
+            NSItemProvider(object: "termbase-host:\(host.id)" as NSString)
+        }
         .contextMenu {
             Button("Connect") { onConnect() }
             if host.protocolKind == .ssh {
                 Button("Open SFTP Browser") { onSftp() }
             }
-            Button("Edit Host…") { onEdit() }
-            Menu("Move to Group") {
-                Button("None (Top Level)") { onMoveToGroup(nil) }
+            Button("Edit Connection…") { onEdit() }
+            Button("Duplicate Connection") { onDuplicate() }
+            Menu("Move to Folder") {
+                Button("All Hosts (Top Level)") { onMoveToGroup(nil) }
                 if !allGroups.isEmpty {
                     Divider()
                     ForEach(allGroups.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { grp in
@@ -871,8 +1049,17 @@ private struct TBHostDirectoryCard: View {
                     }
                 }
             }
+            Menu("Duplicate into Folder") {
+                Button("All Hosts (Top Level)") { onDuplicateToGroup(nil) }
+                if !allGroups.isEmpty {
+                    Divider()
+                    ForEach(allGroups.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { grp in
+                        Button(grp.name) { onDuplicateToGroup(grp.id) }
+                    }
+                }
+            }
             Divider()
-            Button("Delete Host", role: .destructive) { onDelete() }
+            Button("Delete Connection", role: .destructive) { onDelete() }
         }
     }
 }
@@ -1625,6 +1812,16 @@ struct MacWorkspaceRootView: View {
                         }
                         .buttonStyle(.plain)
                         .focusEffectDisabled()
+                        .contextMenu {
+                            Button("Connect") { state.openHostTab(host) }
+                            Button("Edit Connection…") {
+                                state.editingHost = host
+                                state.newHostSheetVisible = true
+                            }
+                            Button("Duplicate Connection") { state.duplicateHost(host.id) }
+                            Divider()
+                            Button("Delete Connection", role: .destructive) { state.deleteHost(id: host.id) }
+                        }
                     }
                 }
                 .padding(.horizontal, 8)
@@ -2288,9 +2485,17 @@ struct MacWorkspaceRootView: View {
                         state.activeGroupId = crumbs.dropLast().last?.id
                     }
 
-                    Button {
-                        state.activeGroupId = nil
-                    } label: {
+                    TBBreadcrumbDropTarget(
+                        palette: p,
+                        onTap: { state.activeGroupId = nil },
+                        onDropHost: { hostId, shouldCopy in
+                            if shouldCopy {
+                                state.duplicateHost(hostId, intoGroupId: nil, useSourceGroup: false)
+                            } else {
+                                state.moveHost(hostId, toGroupId: nil)
+                            }
+                        }
+                    ) {
                         HStack(spacing: 4) {
                             Image(systemName: "square.grid.2x2")
                                 .font(.system(size: 10.5))
@@ -2299,22 +2504,26 @@ struct MacWorkspaceRootView: View {
                         }
                         .foregroundStyle(p.muted.swiftUIColor)
                     }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
 
                     ForEach(crumbs) { grp in
                         Image(systemName: "chevron.right")
                             .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(p.subtle.swiftUIColor)
-                        Button {
-                            state.activeGroupId = grp.id
-                        } label: {
+                        TBBreadcrumbDropTarget(
+                            palette: p,
+                            onTap: { state.activeGroupId = grp.id },
+                            onDropHost: { hostId, shouldCopy in
+                                if shouldCopy {
+                                    state.duplicateHost(hostId, intoGroupId: grp.id, useSourceGroup: false)
+                                } else {
+                                    state.moveHost(hostId, toGroupId: grp.id)
+                                }
+                            }
+                        ) {
                             Text(grp.name)
                                 .font(.system(size: 12, weight: grp.id == activeGid ? .semibold : .medium))
                                 .foregroundStyle(grp.id == activeGid ? p.text.swiftUIColor : p.muted.swiftUIColor)
                         }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
                     }
 
                     Spacer()
@@ -2385,133 +2594,198 @@ struct MacWorkspaceRootView: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .contextMenu { hostsEmptyAreaContextMenu() }
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        // GROUPS Section (Termius-Style Cards Grid)
-                        if !visibleGroups.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack(spacing: 6) {
-                                    Text("GROUPS")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                        .tracking(0.6)
-                                        .foregroundStyle(p.muted.swiftUIColor)
-                                    Text("\(visibleGroups.count)")
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(p.subtle.swiftUIColor)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(p.panel.swiftUIColor)
-                                        .clipShape(Capsule())
-                                    Spacer()
-                                }
-
-                                LazyVGrid(
-                                    columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)],
-                                    spacing: 12
-                                ) {
-                                    ForEach(visibleGroups) { grp in
-                                        TBGroupCard(
-                                            group: grp,
-                                            hostCount: state.recursiveHostCount(in: grp.id),
-                                            subgroupCount: state.childSubgroupCount(in: grp.id),
-                                            palette: p,
-                                            onOpen: {
-                                                state.searchQuery = ""
-                                                state.activeGroupId = grp.id
-                                            },
-                                            onNewSubgroup: {
-                                                state.activeGroupId = grp.id
-                                                state.editingGroup = nil
-                                                state.newGroupSheetVisible = true
-                                            },
-                                            onEdit: {
-                                                state.editingGroup = grp
-                                                state.newGroupSheetVisible = true
-                                            },
-                                            onDelete: {
-                                                state.deleteGroup(id: grp.id)
-                                            }
-                                        )
+                GeometryReader { geo in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            // GROUPS Section (Termius-Style Cards Grid — Drag Hosts onto Groups; Ctrl+Drop Duplicates)
+                            if !visibleGroups.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 6) {
+                                        Text("GROUPS")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .tracking(0.6)
+                                            .foregroundStyle(p.muted.swiftUIColor)
+                                        Text("\(visibleGroups.count)")
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(p.subtle.swiftUIColor)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(p.panel.swiftUIColor)
+                                            .clipShape(Capsule())
+                                        Spacer()
                                     }
-                                }
-                            }
-                        }
 
-                        // HOSTS Section (Termius-Style Cards Grid by default, or List)
-                        if !visibleHosts.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack(spacing: 6) {
-                                    Text("HOSTS")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                        .tracking(0.6)
-                                        .foregroundStyle(p.muted.swiftUIColor)
-                                    Text("\(visibleHosts.count)")
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(p.subtle.swiftUIColor)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(p.panel.swiftUIColor)
-                                        .clipShape(Capsule())
-                                    Spacer()
-                                }
-
-                                if state.hostsViewMode == .cards {
                                     LazyVGrid(
                                         columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)],
                                         spacing: 12
                                     ) {
-                                        ForEach(visibleHosts) { host in
-                                            TBHostGridCard(
-                                                host: host,
-                                                groupLabel: isSearching ? state.groupDisplayName(for: host) : nil,
-                                                allGroups: state.groups,
-                                                isConnected: isHostConnected(host.id),
+                                        ForEach(visibleGroups) { grp in
+                                            TBGroupCard(
+                                                group: grp,
+                                                hostCount: state.recursiveHostCount(in: grp.id),
+                                                subgroupCount: state.childSubgroupCount(in: grp.id),
                                                 palette: p,
-                                                onConnect: { state.openHostTab(host) },
-                                                onSftp: { state.openSftpTab(host: host) },
-                                                onEdit: {
-                                                    state.editingHost = host
+                                                onOpen: {
+                                                    state.searchQuery = ""
+                                                    state.activeGroupId = grp.id
+                                                },
+                                                onNewHost: {
+                                                    state.activeGroupId = grp.id
+                                                    state.editingHost = nil
                                                     state.newHostSheetVisible = true
                                                 },
-                                                onMoveToGroup: { targetGid in
-                                                    state.moveHost(host.id, toGroupId: targetGid)
+                                                onNewSubgroup: {
+                                                    state.activeGroupId = grp.id
+                                                    state.editingGroup = nil
+                                                    state.newGroupSheetVisible = true
                                                 },
-                                                onDelete: { state.deleteHost(id: host.id) }
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    LazyVStack(spacing: 8) {
-                                        ForEach(visibleHosts) { host in
-                                            TBHostDirectoryCard(
-                                                host: host,
-                                                groupLabel: state.groupDisplayName(for: host),
-                                                allGroups: state.groups,
-                                                isConnected: isHostConnected(host.id),
-                                                palette: p,
-                                                onConnect: { state.openHostTab(host) },
-                                                onSftp: { state.openSftpTab(host: host) },
                                                 onEdit: {
-                                                    state.editingHost = host
-                                                    state.newHostSheetVisible = true
+                                                    state.editingGroup = grp
+                                                    state.newGroupSheetVisible = true
                                                 },
-                                                onMoveToGroup: { targetGid in
-                                                    state.moveHost(host.id, toGroupId: targetGid)
+                                                onDelete: {
+                                                    state.deleteGroup(id: grp.id)
                                                 },
-                                                onDelete: { state.deleteHost(id: host.id) }
+                                                onDropHost: { hostId, shouldCopy in
+                                                    if shouldCopy {
+                                                        state.duplicateHost(hostId, intoGroupId: grp.id, useSourceGroup: false)
+                                                    } else {
+                                                        state.moveHost(hostId, toGroupId: grp.id)
+                                                    }
+                                                }
                                             )
                                         }
                                     }
                                 }
                             }
+
+                            // HOSTS Section (Termius-Style Cards Grid by default, or List)
+                            if !visibleHosts.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 6) {
+                                        Text("HOSTS")
+                                            .font(.system(size: 10.5, weight: .bold))
+                                            .tracking(0.6)
+                                            .foregroundStyle(p.muted.swiftUIColor)
+                                        Text("\(visibleHosts.count)")
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(p.subtle.swiftUIColor)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(p.panel.swiftUIColor)
+                                            .clipShape(Capsule())
+                                        Spacer()
+                                    }
+
+                                    if state.hostsViewMode == .cards {
+                                        LazyVGrid(
+                                            columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)],
+                                            spacing: 12
+                                        ) {
+                                            ForEach(visibleHosts) { host in
+                                                TBHostGridCard(
+                                                    host: host,
+                                                    groupLabel: isSearching ? state.groupDisplayName(for: host) : nil,
+                                                    allGroups: state.groups,
+                                                    isConnected: isHostConnected(host.id),
+                                                    palette: p,
+                                                    onConnect: { state.openHostTab(host) },
+                                                    onSftp: { state.openSftpTab(host: host) },
+                                                    onEdit: {
+                                                        state.editingHost = host
+                                                        state.newHostSheetVisible = true
+                                                    },
+                                                    onDuplicate: {
+                                                        state.duplicateHost(host.id)
+                                                    },
+                                                    onMoveToGroup: { targetGid in
+                                                        state.moveHost(host.id, toGroupId: targetGid)
+                                                    },
+                                                    onDuplicateToGroup: { targetGid in
+                                                        state.duplicateHost(host.id, intoGroupId: targetGid, useSourceGroup: false)
+                                                    },
+                                                    onDelete: { state.deleteHost(id: host.id) }
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        LazyVStack(spacing: 8) {
+                                            ForEach(visibleHosts) { host in
+                                                TBHostDirectoryCard(
+                                                    host: host,
+                                                    groupLabel: state.groupDisplayName(for: host),
+                                                    allGroups: state.groups,
+                                                    isConnected: isHostConnected(host.id),
+                                                    palette: p,
+                                                    onConnect: { state.openHostTab(host) },
+                                                    onSftp: { state.openSftpTab(host: host) },
+                                                    onEdit: {
+                                                        state.editingHost = host
+                                                        state.newHostSheetVisible = true
+                                                    },
+                                                    onDuplicate: {
+                                                        state.duplicateHost(host.id)
+                                                    },
+                                                    onMoveToGroup: { targetGid in
+                                                        state.moveHost(host.id, toGroupId: targetGid)
+                                                    },
+                                                    onDuplicateToGroup: { targetGid in
+                                                        state.duplicateHost(host.id, intoGroupId: targetGid, useSourceGroup: false)
+                                                    },
+                                                    onDelete: { state.deleteHost(id: host.id) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .topLeading)
+                        .contentShape(Rectangle())
+                        .contextMenu { hostsEmptyAreaContextMenu() }
                     }
-                    .padding(16)
                 }
             }
         }
         .background(p.canvas.swiftUIColor)
+    }
+
+    @ViewBuilder
+    private func hostsEmptyAreaContextMenu() -> some View {
+        Button("New Connection…") {
+            state.editingHost = nil
+            state.newHostSheetVisible = true
+        }
+        Button(state.activeGroupId == nil ? "New Folder / Group…" : "New Subfolder…") {
+            state.editingGroup = nil
+            state.newGroupSheetVisible = true
+        }
+        Button("New Local Shell") {
+            state.openLocalShellTab()
+        }
+        Button("Import Connections…") {
+            state.importSheetVisible = true
+        }
+        Divider()
+        if state.hostsViewMode == .cards {
+            Button("Switch to Compact List View") { state.hostsViewMode = .list }
+        } else {
+            Button("Switch to Card Grid View") { state.hostsViewMode = .cards }
+        }
+        if let activeGid = state.activeGroupId {
+            Divider()
+            let crumbs = state.groupBreadcrumbs(for: activeGid)
+            Button("Back to Parent Folder") {
+                state.activeGroupId = crumbs.dropLast().last?.id
+            }
+            Button("All Hosts") {
+                state.activeGroupId = nil
+            }
+        }
     }
 
     // MARK: - Active Terminal Workspace (Auto-Closes Cleanly on Exit)

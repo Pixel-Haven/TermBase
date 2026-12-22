@@ -145,13 +145,55 @@ public final class TermBaseAppState {
         } else {
             self.authProviders = AuthProvidersInfo(google: !self.isSelfHosted, password: true)
         }
-        if let savedToken = KeychainHygiene.loadSecret(account: "oauth-access-token", service: "app.termbase.cloud"),
-           !savedToken.isEmpty
-        {
+        if let savedToken = self.loadVaultSecret(
+            account: "oauth-access-token",
+            namespace: "cloud",
+            legacyService: "app.termbase.cloud"
+        ), !savedToken.isEmpty {
             self.accessToken = savedToken
             self.syncStatusText = "Signed in (tb1)"
             self.restoreCachedCloudProfile()
         }
+    }
+
+    // MARK: - Self-Contained AES-256-GCM Secret Vault (Zero OS Keychain Dependency)
+
+    @discardableResult
+    private func saveVaultSecret(_ value: String, account: String, namespace: String = "host-secrets") -> Bool {
+        NativeSecretVault.set(value, account: account, namespace: namespace, vaultPath: vaultPath)
+    }
+
+    private func loadVaultSecret(
+        account: String,
+        namespace: String = "host-secrets",
+        legacyService: String = "app.termbase.host-secrets"
+    ) -> String? {
+        if let value = NativeSecretVault.get(account: account, namespace: namespace, vaultPath: vaultPath), !value.isEmpty {
+            return value
+        }
+        // One-time silent migration from legacy Apple Keychain entries into TermBase's
+        // self-contained AES-256-GCM vault so existing passwords/tokens keep working without re-entry.
+        if let legacy = KeychainHygiene.loadSecret(account: account, service: legacyService), !legacy.isEmpty {
+            if NativeSecretVault.set(legacy, account: account, namespace: namespace, vaultPath: vaultPath) {
+                KeychainHygiene.deleteSecret(account: account, service: legacyService)
+            }
+            return legacy
+        }
+        return nil
+    }
+
+    private func deleteVaultSecret(
+        account: String,
+        namespace: String = "host-secrets",
+        legacyService: String = "app.termbase.host-secrets"
+    ) {
+        NativeSecretVault.delete(account: account, namespace: namespace, vaultPath: vaultPath)
+        KeychainHygiene.deleteSecret(account: account, service: legacyService)
+    }
+
+    public func saveAISecret(_ apiKey: String, provider: String) {
+        guard !apiKey.isEmpty else { return }
+        saveVaultSecret(apiKey, account: "ai:\(provider)", namespace: "ai")
     }
 
     private struct CachedCloudProfile: Codable {
@@ -302,13 +344,90 @@ public final class TermBaseAppState {
 
     public func moveHost(_ hostId: String, toGroupId targetGroupId: String?) {
         guard let idx = hosts.firstIndex(where: { $0.id == hostId }) else { return }
+        let previousGroupId = resolvedGroupId(for: hosts[idx])
+        if previousGroupId == targetGroupId { return }
+        let label = hosts[idx].label
         hosts[idx].groupId = targetGroupId
         if let targetGroupId, let grp = groups.first(where: { $0.id == targetGroupId }) {
             hosts[idx].groupName = grp.name
+            saveVault()
+            showToast("Moved \"\(label)\" into \(grp.name)")
         } else {
             hosts[idx].groupName = hosts[idx].protocolKind == .localPty ? "Local" : "General"
+            saveVault()
+            showToast("Moved \"\(label)\" to All Hosts")
         }
+    }
+
+    @discardableResult
+    public func duplicateHost(
+        _ hostId: String,
+        intoGroupId targetGroupId: String? = nil,
+        useSourceGroup: Bool = true
+    ) -> SavedHost? {
+        guard let source = hosts.first(where: { $0.id == hostId }) else { return nil }
+        let effectiveGroupId = useSourceGroup ? resolvedGroupId(for: source) : targetGroupId
+        let effectiveGroupName: String
+        if let gid = effectiveGroupId, let grp = groups.first(where: { $0.id == gid }) {
+            effectiveGroupName = grp.name
+        } else {
+            effectiveGroupName = source.protocolKind == .localPty ? "Local" : "General"
+        }
+
+        let baseLabel = source.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidateBase = baseLabel.isEmpty ? "Host" : baseLabel
+        var newLabel = "\(candidateBase) Copy"
+        var suffix = 2
+        while hosts.contains(where: {
+            resolvedGroupId(for: $0) == effectiveGroupId
+                && $0.label.caseInsensitiveCompare(newLabel) == .orderedSame
+        }) {
+            newLabel = "\(candidateBase) Copy \(suffix)"
+            suffix += 1
+        }
+
+        let newId = "host-\(UUID().uuidString.prefix(8).lowercased())"
+        let copy = SavedHost(
+            id: newId,
+            vaultId: source.vaultId,
+            groupId: effectiveGroupId,
+            label: newLabel,
+            username: source.username,
+            address: source.address,
+            port: source.port,
+            protocolKind: source.protocolKind,
+            environment: source.environment,
+            safeMode: source.safeMode,
+            groupName: effectiveGroupName,
+            jumpSummary: source.jumpSummary,
+            keychainItemId: source.keychainItemId,
+            tags: source.tags,
+            favorite: source.favorite,
+            notes: source.notes,
+            agentForwarding: source.agentForwarding,
+            keepaliveSeconds: source.keepaliveSeconds,
+            preConnectHook: source.preConnectHook,
+            postDisconnectHook: source.postDisconnectHook,
+            rdpConfig: source.rdpConfig
+        )
+        hosts.append(copy)
+
+        // Clone encrypted direct credentials in TermBase's self-contained AES-256-GCM vault.
+        if let pw = loadVaultSecret(account: "host:\(source.id):password"), !pw.isEmpty {
+            saveVaultSecret(pw, account: "host:\(newId):password")
+        }
+        if let pem = loadVaultSecret(account: "host:\(source.id):key"), !pem.isEmpty {
+            saveVaultSecret(pem, account: "host:\(newId):key")
+        }
+
+        selectedHostID = newId
         saveVault()
+        if let gid = effectiveGroupId, let grp = groups.first(where: { $0.id == gid }), !useSourceGroup {
+            showToast("Duplicated \"\(source.label)\" into \(grp.name)")
+        } else {
+            showToast("Duplicated \"\(source.label)\" as \"\(newLabel)\"")
+        }
+        return copy
     }
 
     private func ensureNamedGroupExists(named rawName: String, env: EnvironmentTier? = nil) -> SavedGroup? {
@@ -431,15 +550,13 @@ public final class TermBaseAppState {
             hosts.append(resolved)
         }
         if let password, !password.isEmpty {
-            let st = KeychainHygiene.saveSecretWithStatus(password, account: "host:\(resolved.id):password")
-            if st != errSecSuccess {
-                showToast("Warning: macOS Keychain could not save host password (status \(st))")
+            if !saveVaultSecret(password, account: "host:\(resolved.id):password") {
+                showToast("Warning: TermBase encrypted vault could not save host password")
             }
         }
         if let keyPem, !keyPem.isEmpty {
-            let st = KeychainHygiene.saveSecretWithStatus(keyPem, account: "host:\(resolved.id):key")
-            if st != errSecSuccess {
-                showToast("Warning: macOS Keychain could not save private key (status \(st))")
+            if !saveVaultSecret(keyPem, account: "host:\(resolved.id):key") {
+                showToast("Warning: TermBase encrypted vault could not save private key")
             }
         }
         hostRevision[resolved.id] = (hostRevision[resolved.id] ?? 0) + 1
@@ -453,13 +570,13 @@ public final class TermBaseAppState {
             if case let .terminal(hid) = $0.kind { return hid == id }
             return false
         }
-        KeychainHygiene.deleteSecret(account: "host:\(id):password")
-        KeychainHygiene.deleteSecret(account: "host:\(id):key")
+        deleteVaultSecret(account: "host:\(id):password")
+        deleteVaultSecret(account: "host:\(id):key")
         saveVault()
     }
 
     public func hostPassword(for hostID: String) -> String? {
-        if let direct = KeychainHygiene.loadSecret(account: "host:\(hostID):password"), !direct.isEmpty {
+        if let direct = loadVaultSecret(account: "host:\(hostID):password"), !direct.isEmpty {
             return direct
         }
         if let host = hosts.first(where: { $0.id == hostID }),
@@ -467,13 +584,13 @@ public final class TermBaseAppState {
            let entry = keychainItems.first(where: { $0.id == kcId }),
            entry.kind == "password"
         {
-            return KeychainHygiene.loadSecret(account: "key:\(kcId)")
+            return loadVaultSecret(account: "key:\(kcId)")
         }
         return nil
     }
 
     public func hostKeyPem(for hostID: String) -> String? {
-        if let direct = KeychainHygiene.loadSecret(account: "host:\(hostID):key"), !direct.isEmpty {
+        if let direct = loadVaultSecret(account: "host:\(hostID):key"), !direct.isEmpty {
             return direct
         }
         if let host = hosts.first(where: { $0.id == hostID }),
@@ -481,7 +598,7 @@ public final class TermBaseAppState {
            let entry = keychainItems.first(where: { $0.id == kcId }),
            entry.kind != "password"
         {
-            return KeychainHygiene.loadSecret(account: "key:\(kcId)")
+            return loadVaultSecret(account: "key:\(kcId)")
         }
         return nil
     }
@@ -624,14 +741,29 @@ public final class TermBaseAppState {
     public func addKeychainEntry(_ entry: KeychainEntry, secret: String?) {
         keychainItems.append(entry)
         if let secret, !secret.isEmpty {
-            KeychainHygiene.saveSecret(secret, account: "key:\(entry.id)")
+            saveVaultSecret(secret, account: "key:\(entry.id)")
         }
         saveVault()
     }
 
+    public func duplicateKeychainEntry(id: String) {
+        guard let src = keychainItems.first(where: { $0.id == id }) else { return }
+        let copy = KeychainEntry(
+            label: "\(src.label) Copy",
+            kind: src.kind,
+            defaultUsername: src.defaultUsername
+        )
+        keychainItems.append(copy)
+        if let sec = loadVaultSecret(account: "key:\(src.id)"), !sec.isEmpty {
+            saveVaultSecret(sec, account: "key:\(copy.id)")
+        }
+        saveVault()
+        showToast("Duplicated identity \"\(src.label)\"")
+    }
+
     public func deleteKeychainEntry(id: String) {
         keychainItems.removeAll { $0.id == id }
-        KeychainHygiene.deleteSecret(account: "key:\(id)")
+        deleteVaultSecret(account: "key:\(id)")
         saveVault()
     }
 
@@ -908,7 +1040,7 @@ public final class TermBaseAppState {
             switch res {
             case let .success(token):
                 self.accessToken = token
-                KeychainHygiene.saveSecret(token, account: "oauth-access-token", service: "app.termbase.cloud")
+                self.saveVaultSecret(token, account: "oauth-access-token", namespace: "cloud")
                 self.syncStatusText = "Signed in (tb1)"
                 self.refreshCloudAccount()
             case let .failure(err):
@@ -1011,7 +1143,7 @@ public final class TermBaseAppState {
         activeVaultRole = .owner
         syncStatusText = "Local Vault"
         clearCachedCloudProfile()
-        KeychainHygiene.deleteSecret(account: "oauth-access-token", service: "app.termbase.cloud")
+        deleteVaultSecret(account: "oauth-access-token", namespace: "cloud", legacyService: "app.termbase.cloud")
     }
 
     // MARK: - Inline AI Shell Composer (`tb-ai` + `tb-safemode`)
@@ -1020,7 +1152,9 @@ public final class TermBaseAppState {
         let env = host?.environment ?? .default
         let prov = aiProvider
         let base = aiBaseUrl.isEmpty ? nil : aiBaseUrl
-        let key = (apiKey?.isEmpty == false) ? apiKey : (prov == "cloudflare" ? accessToken : KeychainHygiene.loadSecret(account: "ai:\(prov)", service: "app.termbase.ai"))
+        let key = (apiKey?.isEmpty == false)
+            ? apiKey
+            : (prov == "cloudflare" ? accessToken : loadVaultSecret(account: "ai:\(prov)", namespace: "ai", legacyService: "app.termbase.ai"))
         aiLoading = true
         aiError = nil
         aiResult = nil

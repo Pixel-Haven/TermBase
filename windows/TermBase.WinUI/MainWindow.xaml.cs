@@ -8,6 +8,8 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using TermBase.WinUI.Interop;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.ApplicationModel.DataTransfer.DragDrop;
 using Windows.Security.Credentials;
 using Windows.System;
 using Windows.UI;
@@ -17,7 +19,7 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int AppBuildNumber = 9;
+    private const int AppBuildNumber = 10;
     private const string VaultResourceName = "app.termbase.cloud";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
     private string _serverOrigin = "https://api.termbase.app";
@@ -35,6 +37,7 @@ public sealed partial class MainWindow : Window
     private ushort _rdpLastResizeW = 0;
     private ushort _rdpLastResizeH = 0;
     private string _rdpLastLabel = "";
+    private string _rdpLastHostId = "";
     private string _rdpLastAddr = "";
     private ushort _rdpLastPort = 3389;
     private string _rdpLastUser = "";
@@ -74,6 +77,37 @@ public sealed partial class MainWindow : Window
         _ = CheckForUpdatesAsync(interactive: false);
     }
 
+    private static bool SetVaultSecret(string ns, string account, string value)
+    {
+        var raw = NativeBridge.ConsumeString(NativeBridge.SecretSetJson(null, ns, account, value));
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            return doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean();
+        }
+        catch { return false; }
+    }
+
+    private static string? GetVaultSecret(string ns, string account)
+    {
+        var raw = NativeBridge.ConsumeString(NativeBridge.SecretGetJson(null, ns, account));
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.TryGetProperty("value", out var vEl) && vEl.ValueKind == JsonValueKind.String)
+                return vEl.GetString();
+        }
+        catch { }
+        return null;
+    }
+
+    private static void DeleteVaultSecret(string ns, string account)
+    {
+        _ = NativeBridge.ConsumeString(NativeBridge.SecretDeleteJson(null, ns, account));
+    }
+
     private void LoadPersistedCloudSession()
     {
         try
@@ -91,10 +125,24 @@ public sealed partial class MainWindow : Window
                     _cachedAccountEmail = cache.Email ?? "";
                 }
             }
+            var selfHostedTok = GetVaultSecret("cloud", "oauth-access-token");
+            if (!string.IsNullOrWhiteSpace(selfHostedTok))
+            {
+                _accessToken = selfHostedTok;
+                return;
+            }
+            // One-time silent migration from legacy Windows Credential Manager into TermBase AES-256-GCM vault
             var vault = new PasswordVault();
             var cred = vault.Retrieve(VaultResourceName, _serverOrigin);
             cred.RetrievePassword();
-            if (!string.IsNullOrWhiteSpace(cred.Password)) _accessToken = cred.Password;
+            if (!string.IsNullOrWhiteSpace(cred.Password))
+            {
+                _accessToken = cred.Password;
+                if (SetVaultSecret("cloud", "oauth-access-token", cred.Password))
+                {
+                    try { vault.Remove(cred); } catch { }
+                }
+            }
         }
         catch
         {
@@ -142,15 +190,33 @@ public sealed partial class MainWindow : Window
 
         if (_currentSection == "Hosts")
         {
+            MainScrollViewer.ContextFlyout = BuildEmptyAreaContextFlyout();
             var query = SearchBox.Text?.Trim().ToLowerInvariant() ?? string.Empty;
             var isSearching = !string.IsNullOrEmpty(query);
 
-            // Breadcrumb bar when inside a group
+            // Breadcrumb bar when inside a group (also a drop target: Drop = Move, Ctrl+Drop = Duplicate)
             if (!string.IsNullOrEmpty(_activeGroupId) && !isSearching)
             {
                 var crumbs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 8) };
-                var backBtn = new Button { Content = "← All Hosts", Background = Solid("#232323"), Foreground = Solid("#22C55E"), Padding = new Thickness(10, 4, 10, 4) };
+                var backBtn = new Button { Content = "← All Hosts", Background = Solid("#232323"), Foreground = Solid("#22C55E"), Padding = new Thickness(10, 4, 10, 4), AllowDrop = true };
                 backBtn.Click += (_, _) => { _activeGroupId = null; RenderSection(); };
+                backBtn.DragOver += (_, args) =>
+                {
+                    var isCtrl = args.Modifiers.HasFlag(DragDropModifiers.Control);
+                    args.AcceptedOperation = isCtrl ? DataPackageOperation.Copy : DataPackageOperation.Move;
+                    args.DragUIOverride.Caption = isCtrl ? "Duplicate into All Hosts" : "Move to All Hosts";
+                };
+                backBtn.Drop += async (_, args) =>
+                {
+                    if (!args.DataView.Contains(StandardDataFormats.Text)) return;
+                    var text = await args.DataView.GetTextAsync();
+                    if (!text.StartsWith("termbase-host:", StringComparison.Ordinal)) return;
+                    var hid = text["termbase-host:".Length..];
+                    if (args.Modifiers.HasFlag(DragDropModifiers.Control))
+                        DuplicateHost(hid, null, useSourceGroup: false);
+                    else
+                        MoveHostToGroup(hid, null);
+                };
                 crumbs.Children.Add(backBtn);
                 var activeName = _groups
                     .Where(g => g.TryGetProperty("id", out var idEl) && idEl.GetString() == _activeGroupId)
@@ -160,7 +226,7 @@ public sealed partial class MainWindow : Window
                 MainContentPanel.Children.Add(crumbs);
             }
 
-            // Termius-style Groups Card Grid
+            // Termius-style Groups Card Grid (Drop Target: Move / Ctrl+Drop Duplicate + Right-click Menu)
             var visibleGroups = new List<JsonElement>();
             foreach (var g in _groups)
             {
@@ -202,13 +268,46 @@ public sealed partial class MainWindow : Window
                         BorderBrush = Solid("#333333"),
                         BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(10),
-                        Padding = new Thickness(14, 12, 14, 12)
+                        Padding = new Thickness(14, 12, 14, 12),
+                        AllowDrop = true
                     };
                     var box = new StackPanel { Spacing = 3 };
                     box.Children.Add(new TextBlock { Text = $"📁  {gname}", Foreground = Solid("#E5E5E5"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 13.5 });
                     box.Children.Add(new TextBlock { Text = $"{hostCount} {(hostCount == 1 ? "host" : "hosts")}", Foreground = Solid("#8E8E8E"), FontSize = 11.5 });
                     btn.Content = box;
                     btn.Click += (_, _) => { _activeGroupId = gid; RenderSection(); };
+                    btn.DragOver += (_, args) =>
+                    {
+                        var isCtrl = args.Modifiers.HasFlag(DragDropModifiers.Control);
+                        args.AcceptedOperation = isCtrl ? DataPackageOperation.Copy : DataPackageOperation.Move;
+                        args.DragUIOverride.Caption = isCtrl ? $"Duplicate into {gname}" : $"Move to {gname}";
+                    };
+                    btn.Drop += async (_, args) =>
+                    {
+                        if (!args.DataView.Contains(StandardDataFormats.Text)) return;
+                        var text = await args.DataView.GetTextAsync();
+                        if (!text.StartsWith("termbase-host:", StringComparison.Ordinal)) return;
+                        var hid = text["termbase-host:".Length..];
+                        if (args.Modifiers.HasFlag(DragDropModifiers.Control))
+                            DuplicateHost(hid, gid, useSourceGroup: false);
+                        else
+                            MoveHostToGroup(hid, gid);
+                    };
+                    var gMenu = new MenuFlyout();
+                    var mOpen = new MenuFlyoutItem { Text = "Open Folder" };
+                    mOpen.Click += (_, _) => { _activeGroupId = gid; RenderSection(); };
+                    var mNewConn = new MenuFlyoutItem { Text = "New Connection in Folder…" };
+                    mNewConn.Click += (_, _) => { _activeGroupId = gid; OnNewHostClick(this, new RoutedEventArgs()); };
+                    var mNewSub = new MenuFlyoutItem { Text = "New Subfolder…" };
+                    mNewSub.Click += (_, _) => { _activeGroupId = gid; OnNewGroupClick(this, new RoutedEventArgs()); };
+                    var mDel = new MenuFlyoutItem { Text = "Delete Folder" };
+                    mDel.Click += (_, _) => DeleteGroupById(gid);
+                    gMenu.Items.Add(mOpen);
+                    gMenu.Items.Add(mNewConn);
+                    gMenu.Items.Add(mNewSub);
+                    gMenu.Items.Add(new MenuFlyoutSeparator());
+                    gMenu.Items.Add(mDel);
+                    btn.ContextFlyout = gMenu;
                     return (FrameworkElement)btn;
                 }).ToList(), columns: 3);
                 MainContentPanel.Children.Add(gGrid);
@@ -271,7 +370,7 @@ public sealed partial class MainWindow : Window
         {
             "SFTP" => "Dual-pane SFTP file browser for browsing, uploading, and managing files on your SSH servers.",
             "Port Forwarding" => "Create Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) tunnels to reach private services securely.",
-            "Keychain" => "Reusable SSH keys and credentials encrypted locally in Windows Credential Manager.",
+            "Keychain" => "Reusable SSH keys and passwords encrypted inside TermBase's own AES-256-GCM vault (zero Windows Credential Manager dependency).",
             "Snippets" => "Reusable command templates ready to run in a single terminal or broadcast across panes.",
             "Workspaces" => "Saved split-pane terminal layouts restored in one click.",
             "Known Hosts" => "Verified SSH server key fingerprints pinned automatically on first connection.",
@@ -302,7 +401,8 @@ public sealed partial class MainWindow : Window
             MainScrollViewer.Visibility = Visibility.Collapsed;
             RdpHostPanel.Visibility = Visibility.Visible;
             RdpBannerText.Text = $"RDP · {user}@{addr}:{_rdpLastPort} · TLS + NLA · Connecting…";
-            _rdpHandle = NativeBridge.RdpSessionOpen(addr, _rdpLastPort, null, user, null, 1280, 800, 1, 1);
+            var rdpPass = string.IsNullOrEmpty(_rdpLastHostId) ? null : GetVaultSecret("host-secrets", $"host:{_rdpLastHostId}:password");
+            _rdpHandle = NativeBridge.RdpSessionOpen(addr, _rdpLastPort, null, user, rdpPass, 1280, 800, 1, 1);
             if (_rdpHandle != nint.Zero)
             {
                 _rdpTimer.Start();
@@ -647,8 +747,164 @@ public sealed partial class MainWindow : Window
         RenderSection();
     }
 
+    private MenuFlyout BuildEmptyAreaContextFlyout()
+    {
+        var menu = new MenuFlyout();
+        var newConn = new MenuFlyoutItem { Text = "New Connection…" };
+        newConn.Click += OnNewHostClick;
+        var newFolder = new MenuFlyoutItem { Text = string.IsNullOrEmpty(_activeGroupId) ? "New Folder / Group…" : "New Subfolder…" };
+        newFolder.Click += OnNewGroupClick;
+        var imp = new MenuFlyoutItem { Text = "Import Connections…" };
+        imp.Click += OnImportHostsClick;
+        var toggleView = new MenuFlyoutItem { Text = _cardGridMode ? "Switch to List View" : "Switch to Card Grid View" };
+        toggleView.Click += OnToggleViewModeClick;
+        menu.Items.Add(newConn);
+        menu.Items.Add(newFolder);
+        menu.Items.Add(imp);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(toggleView);
+        if (!string.IsNullOrEmpty(_activeGroupId))
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var allHosts = new MenuFlyoutItem { Text = "All Hosts" };
+            allHosts.Click += (_, _) => { _activeGroupId = null; RenderSection(); };
+            menu.Items.Add(allHosts);
+        }
+        return menu;
+    }
+
+    private JsonObject LoadOrCreateVaultObject()
+    {
+        var existingRaw = NativeBridge.ConsumeString(NativeBridge.StorageLoadJson(null));
+        return (!string.IsNullOrWhiteSpace(existingRaw) ? JsonNode.Parse(existingRaw)?.AsObject() : null)
+            ?? new JsonObject
+            {
+                ["schema_version"] = 1,
+                ["core_version"] = AppVersion,
+                ["vaults"] = new JsonArray(),
+                ["groups"] = new JsonArray(),
+                ["hosts"] = new JsonArray(),
+                ["keychain_items"] = new JsonArray(),
+                ["tunnels"] = new JsonArray(),
+                ["snippets"] = new JsonArray(),
+                ["workspaces"] = new JsonArray()
+            };
+    }
+
+    private void MoveHostToGroup(string hostId, string? targetGroupId)
+    {
+        try
+        {
+            var vaultObj = LoadOrCreateVaultObject();
+            if (vaultObj["hosts"] is not JsonArray hostsArr) return;
+            foreach (var node in hostsArr)
+            {
+                if (node is JsonObject obj && string.Equals(obj["id"]?.GetValue<string>(), hostId, StringComparison.Ordinal))
+                {
+                    obj["group_id"] = string.IsNullOrEmpty(targetGroupId) ? null : JsonValue.Create(targetGroupId);
+                    _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+                    LoadVaultHosts();
+                    RenderSection();
+                    return;
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void DuplicateHost(string hostId, string? targetGroupId, bool useSourceGroup)
+    {
+        try
+        {
+            var vaultObj = LoadOrCreateVaultObject();
+            if (vaultObj["hosts"] is not JsonArray hostsArr) return;
+            JsonObject? srcObj = null;
+            foreach (var node in hostsArr)
+            {
+                if (node is JsonObject obj && string.Equals(obj["id"]?.GetValue<string>(), hostId, StringComparison.Ordinal))
+                {
+                    srcObj = obj;
+                    break;
+                }
+            }
+            if (srcObj is null) return;
+            var copyObj = JsonNode.Parse(srcObj.ToJsonString())?.AsObject();
+            if (copyObj is null) return;
+            var newId = $"host-{Guid.NewGuid():N}";
+            var baseLabel = srcObj["label"]?.GetValue<string>() ?? "Host";
+            copyObj["id"] = newId;
+            copyObj["label"] = $"{baseLabel} Copy";
+            if (!useSourceGroup)
+            {
+                copyObj["group_id"] = string.IsNullOrEmpty(targetGroupId) ? null : JsonValue.Create(targetGroupId);
+            }
+            hostsArr.Add(copyObj);
+            var pw = GetVaultSecret("host-secrets", $"host:{hostId}:password");
+            if (!string.IsNullOrEmpty(pw)) SetVaultSecret("host-secrets", $"host:{newId}:password", pw);
+            var key = GetVaultSecret("host-secrets", $"host:{hostId}:key");
+            if (!string.IsNullOrEmpty(key)) SetVaultSecret("host-secrets", $"host:{newId}:key", key);
+            _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            LoadVaultHosts();
+            RenderSection();
+            TerminalStatusText.Text = $"Duplicated \"{baseLabel}\".";
+        }
+        catch { }
+    }
+
+    private void DeleteHostById(string hostId)
+    {
+        try
+        {
+            var vaultObj = LoadOrCreateVaultObject();
+            if (vaultObj["hosts"] is not JsonArray hostsArr) return;
+            for (int i = hostsArr.Count - 1; i >= 0; i--)
+            {
+                if (hostsArr[i] is JsonObject obj && string.Equals(obj["id"]?.GetValue<string>(), hostId, StringComparison.Ordinal))
+                {
+                    hostsArr.RemoveAt(i);
+                }
+            }
+            DeleteVaultSecret("host-secrets", $"host:{hostId}:password");
+            DeleteVaultSecret("host-secrets", $"host:{hostId}:key");
+            _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            LoadVaultHosts();
+            RenderSection();
+        }
+        catch { }
+    }
+
+    private void DeleteGroupById(string groupId)
+    {
+        try
+        {
+            var vaultObj = LoadOrCreateVaultObject();
+            if (vaultObj["groups"] is JsonArray groupsArr)
+            {
+                for (int i = groupsArr.Count - 1; i >= 0; i--)
+                {
+                    if (groupsArr[i] is JsonObject obj && string.Equals(obj["id"]?.GetValue<string>(), groupId, StringComparison.Ordinal))
+                        groupsArr.RemoveAt(i);
+                }
+            }
+            if (vaultObj["hosts"] is JsonArray hostsArr)
+            {
+                foreach (var node in hostsArr)
+                {
+                    if (node is JsonObject obj && string.Equals(obj["group_id"]?.GetValue<string>(), groupId, StringComparison.Ordinal))
+                        obj["group_id"] = null;
+                }
+            }
+            if (_activeGroupId == groupId) _activeGroupId = null;
+            _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            LoadVaultHosts();
+            RenderSection();
+        }
+        catch { }
+    }
+
     private FrameworkElement BuildHostCardElement(JsonElement h)
     {
+        var hid = h.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
         var label = h.TryGetProperty("label", out var l) ? l.GetString() ?? "host" : "host";
         var addr = h.TryGetProperty("address", out var a) ? a.GetString() ?? "" : "";
         var proto = h.TryGetProperty("protocol", out var p) ? p.GetString() ?? "ssh" : "ssh";
@@ -662,8 +918,49 @@ public sealed partial class MainWindow : Window
             BorderBrush = Solid("#333333"),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(14, 12, 14, 12)
+            Padding = new Thickness(14, 12, 14, 12),
+            CanDrag = true
         };
+        card.DragStarting += (_, args) =>
+        {
+            args.Data.SetText($"termbase-host:{hid}");
+            args.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Copy;
+        };
+
+        var ctx = new MenuFlyout();
+        var mConn = new MenuFlyoutItem { Text = "Connect" };
+        mConn.Click += (_, _) => { _rdpLastHostId = hid; LaunchHostStatus(label, proto, addr, port, user); };
+        var mDup = new MenuFlyoutItem { Text = "Duplicate Connection" };
+        mDup.Click += (_, _) => DuplicateHost(hid, null, useSourceGroup: true);
+        var mMoveSub = new MenuFlyoutSubItem { Text = "Move to Folder" };
+        var mMoveRoot = new MenuFlyoutItem { Text = "All Hosts (Top Level)" };
+        mMoveRoot.Click += (_, _) => MoveHostToGroup(hid, null);
+        mMoveSub.Items.Add(mMoveRoot);
+        var mDupSub = new MenuFlyoutSubItem { Text = "Duplicate into Folder" };
+        var mDupRoot = new MenuFlyoutItem { Text = "All Hosts (Top Level)" };
+        mDupRoot.Click += (_, _) => DuplicateHost(hid, null, useSourceGroup: false);
+        mDupSub.Items.Add(mDupRoot);
+        foreach (var g in _groups)
+        {
+            var gid = g.TryGetProperty("id", out var gi) ? gi.GetString() ?? "" : "";
+            var gname = g.TryGetProperty("name", out var gn) ? gn.GetString() ?? "Group" : "Group";
+            var mvItem = new MenuFlyoutItem { Text = gname };
+            mvItem.Click += (_, _) => MoveHostToGroup(hid, gid);
+            mMoveSub.Items.Add(mvItem);
+            var dpItem = new MenuFlyoutItem { Text = gname };
+            dpItem.Click += (_, _) => DuplicateHost(hid, gid, useSourceGroup: false);
+            mDupSub.Items.Add(dpItem);
+        }
+        var mDel = new MenuFlyoutItem { Text = "Delete Connection" };
+        mDel.Click += (_, _) => DeleteHostById(hid);
+        ctx.Items.Add(mConn);
+        ctx.Items.Add(mDup);
+        ctx.Items.Add(mMoveSub);
+        ctx.Items.Add(mDupSub);
+        ctx.Items.Add(new MenuFlyoutSeparator());
+        ctx.Items.Add(mDel);
+        card.ContextFlyout = ctx;
+
         var outer = new StackPanel { Spacing = 10 };
         var top = new Grid();
         top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -690,6 +987,23 @@ public sealed partial class MainWindow : Window
         bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bottom.Children.Add(new TextBlock { Text = proto.ToUpperInvariant(), Foreground = Solid("#8E8E8E"), FontFamily = new FontFamily("Consolas"), FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center });
 
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var dupBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE8C8", FontSize = 11 },
+            Background = Solid("#1E1E1E"),
+            BorderBrush = Solid("#333333"),
+            BorderThickness = new Thickness(1),
+            Foreground = Solid("#E5E5E5"),
+            Width = 28,
+            Height = 26,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(6)
+        };
+        ToolTipService.SetToolTip(dupBtn, $"Duplicate {label}");
+        dupBtn.Click += (_, _) => DuplicateHost(hid, null, useSourceGroup: true);
+        actions.Children.Add(dupBtn);
+
         var btn = new Button
         {
             Content = new FontIcon { Glyph = "\uE768", FontSize = 11 },
@@ -701,9 +1015,10 @@ public sealed partial class MainWindow : Window
             CornerRadius = new CornerRadius(6)
         };
         ToolTipService.SetToolTip(btn, $"Connect to {label}");
-        Grid.SetColumn(btn, 1);
-        btn.Click += (_, _) => LaunchHostStatus(label, proto, addr, port, user);
-        bottom.Children.Add(btn);
+        btn.Click += (_, _) => { _rdpLastHostId = hid; LaunchHostStatus(label, proto, addr, port, user); };
+        actions.Children.Add(btn);
+        Grid.SetColumn(actions, 1);
+        bottom.Children.Add(actions);
 
         outer.Children.Add(top);
         outer.Children.Add(new Border { Height = 1, Background = Solid("#333333") });
@@ -815,7 +1130,9 @@ public sealed partial class MainWindow : Window
         var addrBox = new TextBox { Header = "Host / IP Address", PlaceholderText = "10.0.1.25 or server.example.com" };
         var portBox = new TextBox { Header = "Port", Text = "22" };
         var userBox = new TextBox { Header = "Username", PlaceholderText = "root or Administrator" };
-        var groupBox = new TextBox { Header = "Group", Text = "General" };
+        var passBox = new PasswordBox { Header = "Password (TermBase AES-256-GCM Vault)", PlaceholderText = "Optional" };
+        var initialGroup = string.IsNullOrEmpty(_activeGroupId) ? "General" : _activeGroupId;
+        var groupBox = new TextBox { Header = "Group", Text = initialGroup };
 
         var envCombo = new ComboBox { Header = "Environment", HorizontalAlignment = HorizontalAlignment.Stretch };
         var envs = new[] { ("local", "Local"), ("development", "Development"), ("staging", "Staging"), ("production", "Production (Safe Mode Guarded)") };
@@ -844,6 +1161,7 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(addrBox);
         panel.Children.Add(portBox);
         panel.Children.Add(userBox);
+        panel.Children.Add(passBox);
         panel.Children.Add(groupBox);
         panel.Children.Add(envCombo);
         panel.Children.Add(preHookBox);
@@ -889,9 +1207,10 @@ public sealed partial class MainWindow : Window
             var hostsArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
             vaultObj["hosts"] = hostsArr;
 
+            var newHostId = $"host-{Guid.NewGuid():N}";
             var hostNode = new JsonObject
             {
-                ["id"] = $"host-{Guid.NewGuid():N}",
+                ["id"] = newHostId,
                 ["vault_id"] = "personal",
                 ["group_id"] = string.IsNullOrWhiteSpace(groupBox.Text) ? "General" : groupBox.Text.Trim(),
                 ["label"] = label,
@@ -905,6 +1224,10 @@ public sealed partial class MainWindow : Window
                 ["agent_forwarding"] = false,
                 ["tags"] = new JsonArray()
             };
+            if (!string.IsNullOrEmpty(passBox.Password))
+            {
+                SetVaultSecret("host-secrets", $"host:{newHostId}:password", passBox.Password);
+            }
             if (!string.IsNullOrWhiteSpace(preHookBox.Text)) hostNode["pre_connect_hook"] = preHookBox.Text.Trim();
             if (!string.IsNullOrWhiteSpace(postHookBox.Text)) hostNode["post_disconnect_hook"] = postHookBox.Text.Trim();
             if (protoWire == "rdp")

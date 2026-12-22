@@ -50,7 +50,7 @@ fn launch_gtk_app() -> ExitCode {
     use gtk4::prelude::*;
     use libadwaita as adw;
     use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
-    use state::SidebarSection;
+    use state::{DuplicateTargetGroup, SidebarSection};
     use tb_core::{Host, Protocol, TunnelDirection};
     use tb_pty::LocalPtySession;
 
@@ -178,6 +178,56 @@ fn launch_gtk_app() -> ExitCode {
             .vexpand(true)
             .child(&hosts_canvas)
             .build();
+        // Right-click empty-area context menu on the Hosts & Groups canvas
+        {
+            let ctx_click = gtk4::GestureClick::new();
+            ctx_click.set_button(3);
+            let scroll_parent = host_scroll.clone();
+            let new_host_b = new_host_btn.clone();
+            let new_rdp_b = new_rdp_btn.clone();
+            let new_grp_b = new_group_btn.clone();
+            let imp_b = import_btn.clone();
+            let stack_c = stack.clone();
+            ctx_click.connect_pressed(move |_, _, x, y| {
+                let pop = gtk4::Popover::new();
+                pop.set_parent(&scroll_parent);
+                #[allow(clippy::cast_possible_truncation)]
+                pop.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                pop.set_has_arrow(false);
+                let menu_box = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                let actions: [(&str, gtk4::Button); 4] = [
+                    ("New Connection…", new_host_b.clone()),
+                    ("New Folder / Group…", new_grp_b.clone()),
+                    ("New RDP Host…", new_rdp_b.clone()),
+                    ("Import Connections…", imp_b.clone()),
+                ];
+                for (title, target_btn) in actions {
+                    let b = gtk4::Button::with_label(title);
+                    b.add_css_class("flat");
+                    let p_ref = pop.clone();
+                    b.connect_clicked(move |_| {
+                        p_ref.popdown();
+                        target_btn.emit_clicked();
+                    });
+                    menu_box.append(&b);
+                }
+                let term_btn = gtk4::Button::with_label("Open Local Shell");
+                term_btn.add_css_class("flat");
+                {
+                    let p_ref = pop.clone();
+                    let st_c = stack_c.clone();
+                    term_btn.connect_clicked(move |_| {
+                        p_ref.popdown();
+                        st_c.set_visible_child_name("Terminal");
+                    });
+                }
+                menu_box.append(&term_btn);
+                pop.set_child(Some(&menu_box));
+                pop.connect_closed(gtk4::WidgetExt::unparent);
+                pop.popup();
+            });
+            hosts_canvas.add_controller(ctx_click);
+        }
         hosts_box.append(&host_scroll);
         stack.add_named(&hosts_box, Some("Hosts"));
 
@@ -535,6 +585,8 @@ fn launch_gtk_app() -> ExitCode {
             let rdp_was_connected = Rc::clone(&rdp_was_connected);
             let rdp_banner = rdp_banner.clone();
             let rdp_rt = Rc::clone(&rdp_rt);
+            let new_group_b = new_group_btn.clone();
+            let new_host_b = new_host_btn.clone();
             let self_ref = Rc::clone(&render_hosts);
             Rc::new(move |filter: &str| {
                 while let Some(child) = breadcrumb_bar.first_child() {
@@ -550,7 +602,7 @@ fn launch_gtk_app() -> ExitCode {
                 let st = state.borrow();
                 let active_gid = st.active_group_id.clone();
 
-                // Breadcrumb bar when drilled into a group
+                // Breadcrumb bar when drilled into a group (also a drop target to move/Ctrl-duplicate to All Hosts)
                 if let Some(ref gid) = active_gid
                     && q.is_empty()
                 {
@@ -567,6 +619,37 @@ fn launch_gtk_app() -> ExitCode {
                             }
                         });
                     }
+                    {
+                        let drop = gtk4::DropTarget::new(
+                            String::static_type(),
+                            gtk4::gdk::DragAction::MOVE | gtk4::gdk::DragAction::COPY,
+                        );
+                        let st_d = Rc::clone(&state);
+                        let r_ref = Rc::clone(&self_ref);
+                        drop.connect_drop(move |target, val, _, _| {
+                            let Ok(payload) = val.get::<String>() else {
+                                return false;
+                            };
+                            let Some(host_id) = payload.strip_prefix("termbase-host:") else {
+                                return false;
+                            };
+                            let is_copy = target.current_drop().is_some_and(|d| {
+                                d.actions() == gtk4::gdk::DragAction::COPY
+                            });
+                            if is_copy {
+                                let _ = st_d
+                                    .borrow_mut()
+                                    .duplicate_host(host_id, DuplicateTargetGroup::TopLevel);
+                            } else {
+                                let _ = st_d.borrow_mut().move_host(host_id, None);
+                            }
+                            if let Some(f) = r_ref.borrow().as_ref() {
+                                f("");
+                            }
+                            true
+                        });
+                        all_btn.add_controller(drop);
+                    }
                     breadcrumb_bar.append(&all_btn);
                     let group_title = st
                         .doc
@@ -580,7 +663,7 @@ fn launch_gtk_app() -> ExitCode {
                     breadcrumb_bar.set_visible(false);
                 }
 
-                // Render Groups cards
+                // Render Groups cards (with DropTarget: drop = Move, Ctrl+drop = Duplicate)
                 let mut visible_group_count = 0usize;
                 for grp in &st.doc.groups {
                     let matches = if q.is_empty() {
@@ -627,13 +710,142 @@ fn launch_gtk_app() -> ExitCode {
                             }
                         });
                     }
+                    {
+                        let drop = gtk4::DropTarget::new(
+                            String::static_type(),
+                            gtk4::gdk::DragAction::MOVE | gtk4::gdk::DragAction::COPY,
+                        );
+                        let st_d = Rc::clone(&state);
+                        let target_gid = grp.id.clone();
+                        let r_ref = Rc::clone(&self_ref);
+                        drop.connect_drop(move |target, val, _, _| {
+                            let Ok(payload) = val.get::<String>() else {
+                                return false;
+                            };
+                            let Some(host_id) = payload.strip_prefix("termbase-host:") else {
+                                return false;
+                            };
+                            let is_copy = target.current_drop().is_some_and(|d| {
+                                d.actions() == gtk4::gdk::DragAction::COPY
+                            });
+                            if is_copy {
+                                let _ = st_d.borrow_mut().duplicate_host(
+                                    host_id,
+                                    DuplicateTargetGroup::Group(target_gid.clone()),
+                                );
+                            } else {
+                                let _ = st_d
+                                    .borrow_mut()
+                                    .move_host(host_id, Some(target_gid.clone()));
+                            }
+                            if let Some(f) = r_ref.borrow().as_ref() {
+                                f("");
+                            }
+                            true
+                        });
+                        gcard.add_controller(drop);
+                    }
+                    {
+                        let gctx = gtk4::GestureClick::new();
+                        gctx.set_button(3);
+                        let parent_w = gcard.clone();
+                        let st_m = Rc::clone(&state);
+                        let r_ref = Rc::clone(&self_ref);
+                        let gid_c = grp.id.clone();
+                        let new_h_b = new_host_b.clone();
+                        let new_g_b = new_group_b.clone();
+                        gctx.connect_pressed(move |g, _, x, y| {
+                            g.set_state(gtk4::EventSequenceState::Claimed);
+                            let pop = gtk4::Popover::new();
+                            pop.set_parent(&parent_w);
+                            #[allow(clippy::cast_possible_truncation)]
+                            pop.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                            pop.set_has_arrow(false);
+                            let box_m = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+
+                            let open_b = gtk4::Button::with_label("Open Folder");
+                            open_b.add_css_class("flat");
+                            {
+                                let p_ref = pop.clone();
+                                let st_c = Rc::clone(&st_m);
+                                let r_c = Rc::clone(&r_ref);
+                                let gid_v = gid_c.clone();
+                                open_b.connect_clicked(move |_| {
+                                    p_ref.popdown();
+                                    st_c.borrow_mut().active_group_id = Some(gid_v.clone());
+                                    if let Some(f) = r_c.borrow().as_ref() {
+                                        f("");
+                                    }
+                                });
+                            }
+                            box_m.append(&open_b);
+
+                            let new_conn = gtk4::Button::with_label("New Connection in Folder…");
+                            new_conn.add_css_class("flat");
+                            {
+                                let p_ref = pop.clone();
+                                let st_c = Rc::clone(&st_m);
+                                let gid_v = gid_c.clone();
+                                let hb = new_h_b.clone();
+                                new_conn.connect_clicked(move |_| {
+                                    p_ref.popdown();
+                                    st_c.borrow_mut().active_group_id = Some(gid_v.clone());
+                                    hb.emit_clicked();
+                                });
+                            }
+                            box_m.append(&new_conn);
+
+                            let new_sub = gtk4::Button::with_label("New Subfolder…");
+                            new_sub.add_css_class("flat");
+                            {
+                                let p_ref = pop.clone();
+                                let st_c = Rc::clone(&st_m);
+                                let gid_v = gid_c.clone();
+                                let gb = new_g_b.clone();
+                                new_sub.connect_clicked(move |_| {
+                                    p_ref.popdown();
+                                    st_c.borrow_mut().active_group_id = Some(gid_v.clone());
+                                    gb.emit_clicked();
+                                });
+                            }
+                            box_m.append(&new_sub);
+
+                            let del_b = gtk4::Button::with_label("Delete Folder");
+                            del_b.add_css_class("flat");
+                            {
+                                let p_ref = pop.clone();
+                                let st_c = Rc::clone(&st_m);
+                                let r_c = Rc::clone(&r_ref);
+                                let gid_v = gid_c.clone();
+                                del_b.connect_clicked(move |_| {
+                                    p_ref.popdown();
+                                    let _ = st_c.borrow_mut().delete_group(&gid_v);
+                                    if let Some(f) = r_c.borrow().as_ref() {
+                                        f("");
+                                    }
+                                });
+                            }
+                            box_m.append(&del_b);
+
+                            pop.set_child(Some(&box_m));
+                            pop.connect_closed(gtk4::WidgetExt::unparent);
+                            pop.popup();
+                        });
+                        gcard.add_controller(gctx);
+                    }
                     groups_flow.insert(&gcard, -1);
                 }
                 groups_hdr.set_visible(visible_group_count > 0);
                 groups_flow.set_visible(visible_group_count > 0);
                 groups_hdr.set_text(&format!("GROUPS ({visible_group_count})"));
 
-                // Render Host cards
+                // Render Host cards (Draggable into Groups; Ctrl+Drop Duplicates; Right-click Context Menu)
+                let all_groups_snapshot: Vec<(String, String)> = st
+                    .doc
+                    .groups
+                    .iter()
+                    .map(|g| (g.id.clone(), g.name.clone()))
+                    .collect();
                 let mut visible_host_count = 0usize;
                 for host in &st.doc.hosts {
                     if !q.is_empty() {
@@ -671,6 +883,18 @@ fn launch_gtk_app() -> ExitCode {
                     card.add_css_class("tb-card");
                     card.set_width_request(250);
 
+                    let drag_src = gtk4::DragSource::new();
+                    drag_src.set_actions(gtk4::gdk::DragAction::MOVE | gtk4::gdk::DragAction::COPY);
+                    {
+                        let drag_payload = format!("termbase-host:{}", host.id);
+                        drag_src.connect_prepare(move |_, _, _| {
+                            Some(gtk4::gdk::ContentProvider::for_value(
+                                &drag_payload.to_value(),
+                            ))
+                        });
+                    }
+                    card.add_controller(drag_src);
+
                     let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                     let title = gtk4::Label::new(Some(&host.label));
                     title.set_hexpand(true);
@@ -695,11 +919,28 @@ fn launch_gtk_app() -> ExitCode {
                     addr_lbl.set_xalign(0.0);
                     addr_lbl.add_css_class("tb-muted");
 
-                    let bottom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let bottom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
                     let proto_lbl = gtk4::Label::new(Some(&format!("{:?}", host.protocol)));
                     proto_lbl.set_hexpand(true);
                     proto_lbl.set_xalign(0.0);
                     proto_lbl.add_css_class("tb-muted");
+
+                    let dup_btn = gtk4::Button::from_icon_name("edit-copy-symbolic");
+                    dup_btn.set_tooltip_text(Some("Duplicate Connection"));
+                    dup_btn.add_css_class("tb-btn-neutral");
+                    {
+                        let st_dup = Rc::clone(&state);
+                        let r_ref = Rc::clone(&self_ref);
+                        let hid = host.id.clone();
+                        dup_btn.connect_clicked(move |_| {
+                            let _ = st_dup
+                                .borrow_mut()
+                                .duplicate_host(&hid, DuplicateTargetGroup::SameGroup);
+                            if let Some(f) = r_ref.borrow().as_ref() {
+                                f("");
+                            }
+                        });
+                    }
 
                     let connect_btn = gtk4::Button::from_icon_name("media-playback-start-symbolic");
                     connect_btn.set_tooltip_text(Some(&format!("Connect to {}", host.label)));
@@ -716,6 +957,7 @@ fn launch_gtk_app() -> ExitCode {
                     let rdp_res_c = Rc::clone(&rdp_last_resize);
                     let rdp_conn_c = Rc::clone(&rdp_was_connected);
                     let rdp_rt_c = Rc::clone(&rdp_rt);
+                    let st_for_rdp = Rc::clone(&state);
                     let host_clone = host.clone();
                     let host_summary = format!(
                         "{:?} · RDP · {}@{}:{}",
@@ -730,6 +972,10 @@ fn launch_gtk_app() -> ExitCode {
                             *rdp_gen_c.borrow_mut() = u64::MAX;
                             *rdp_res_c.borrow_mut() = (0, 0);
                             *rdp_conn_c.borrow_mut() = false;
+                            let saved_pw = st_for_rdp
+                                .borrow()
+                                .host_password(&host_clone.id)
+                                .unwrap_or_default();
                             if let Some(rt) = rdp_rt_c.as_ref() {
                                 let _guard = rt.enter();
                                 let kh = LinuxWorkbenchState::default_vault_path()
@@ -744,7 +990,7 @@ fn launch_gtk_app() -> ExitCode {
                                             .username
                                             .clone()
                                             .unwrap_or_else(|| "Administrator".to_owned()),
-                                        password: zeroize::Zeroizing::new(String::new()),
+                                        password: zeroize::Zeroizing::new(saved_pw),
                                         config: cfg,
                                         accept_new_cert: true,
                                         timeout: std::time::Duration::from_secs(20),
@@ -757,7 +1003,119 @@ fn launch_gtk_app() -> ExitCode {
                         st_stack.set_visible_child_name(target_page);
                     });
 
+                    // Host card right-click context menu (Connect, Duplicate, Move/Duplicate to Folder, Delete)
+                    {
+                        let hctx = gtk4::GestureClick::new();
+                        hctx.set_button(3);
+                        let parent_c = card.clone();
+                        let st_m = Rc::clone(&state);
+                        let r_ref = Rc::clone(&self_ref);
+                        let hid = host.id.clone();
+                        let conn_b = connect_btn.clone();
+                        let grps_snap = all_groups_snapshot.clone();
+                        hctx.connect_pressed(move |g, _, x, y| {
+                            g.set_state(gtk4::EventSequenceState::Claimed);
+                            let pop = gtk4::Popover::new();
+                            pop.set_parent(&parent_c);
+                            #[allow(clippy::cast_possible_truncation)]
+                            pop.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                            pop.set_has_arrow(false);
+                            let mbox = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+
+                            let b_conn = gtk4::Button::with_label("Connect");
+                            b_conn.add_css_class("flat");
+                            {
+                                let p_ref = pop.clone();
+                                let cb = conn_b.clone();
+                                b_conn.connect_clicked(move |_| {
+                                    p_ref.popdown();
+                                    cb.emit_clicked();
+                                });
+                            }
+                            mbox.append(&b_conn);
+
+                            let b_dup = gtk4::Button::with_label("Duplicate Connection");
+                            b_dup.add_css_class("flat");
+                            {
+                                let p_ref = pop.clone();
+                                let st_c = Rc::clone(&st_m);
+                                let r_c = Rc::clone(&r_ref);
+                                let id_v = hid.clone();
+                                b_dup.connect_clicked(move |_| {
+                                    p_ref.popdown();
+                                    let _ = st_c
+                                        .borrow_mut()
+                                        .duplicate_host(&id_v, DuplicateTargetGroup::SameGroup);
+                                    if let Some(f) = r_c.borrow().as_ref() {
+                                        f("");
+                                    }
+                                });
+                            }
+                            mbox.append(&b_dup);
+
+                            let b_root = gtk4::Button::with_label("Move to All Hosts (Top Level)");
+                            b_root.add_css_class("flat");
+                            {
+                                let p_ref = pop.clone();
+                                let st_c = Rc::clone(&st_m);
+                                let r_c = Rc::clone(&r_ref);
+                                let id_v = hid.clone();
+                                b_root.connect_clicked(move |_| {
+                                    p_ref.popdown();
+                                    let _ = st_c.borrow_mut().move_host(&id_v, None);
+                                    if let Some(f) = r_c.borrow().as_ref() {
+                                        f("");
+                                    }
+                                });
+                            }
+                            mbox.append(&b_root);
+
+                            for (gid, gname) in &grps_snap {
+                                let b_mv = gtk4::Button::with_label(&format!("Move to {gname}"));
+                                b_mv.add_css_class("flat");
+                                {
+                                    let p_ref = pop.clone();
+                                    let st_c = Rc::clone(&st_m);
+                                    let r_c = Rc::clone(&r_ref);
+                                    let id_v = hid.clone();
+                                    let gv = gid.clone();
+                                    b_mv.connect_clicked(move |_| {
+                                        p_ref.popdown();
+                                        let _ = st_c.borrow_mut().move_host(&id_v, Some(gv.clone()));
+                                        if let Some(f) = r_c.borrow().as_ref() {
+                                            f("");
+                                        }
+                                    });
+                                }
+                                mbox.append(&b_mv);
+                            }
+
+                            let b_del = gtk4::Button::with_label("Delete Connection");
+                            b_del.add_css_class("flat");
+                            {
+                                let p_ref = pop.clone();
+                                let st_c = Rc::clone(&st_m);
+                                let r_c = Rc::clone(&r_ref);
+                                let id_v = hid.clone();
+                                b_del.connect_clicked(move |_| {
+                                    p_ref.popdown();
+                                    let _ = st_c.borrow_mut().delete_host(&id_v);
+                                    if let Some(f) = r_c.borrow().as_ref() {
+                                        f("");
+                                    }
+                                });
+                            }
+                            mbox.append(&b_del);
+
+                            pop.set_child(Some(&mbox));
+                            pop.connect_closed(gtk4::WidgetExt::unparent);
+                            pop.popup();
+                        });
+                        card.add_controller(hctx);
+                    }
+
                     bottom_row.append(&proto_lbl);
+                    bottom_row.append(&dup_btn);
                     bottom_row.append(&connect_btn);
 
                     card.append(&top_row);
@@ -1515,6 +1873,31 @@ mod tests {
             .unwrap();
         assert_eq!(dup_h, 0);
 
+        // Self-contained AES-256-GCM secrets + move + Ctrl-duplicate into target group
+        let grp = wb.add_group("Workstations", None, None).unwrap();
+        let imported_id = wb.doc.hosts.last().unwrap().id.clone();
+        wb.save_host_password(&imported_id, "linux-vault-secret")
+            .unwrap();
+        assert_eq!(
+            wb.host_password(&imported_id).as_deref(),
+            Some("linux-vault-secret")
+        );
+        let copied = wb
+            .duplicate_host(
+                &imported_id,
+                state::DuplicateTargetGroup::Group(grp.id.clone()),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(copied.group_id.as_deref(), Some(grp.id.as_str()));
+        assert_eq!(
+            wb.host_password(&copied.id).as_deref(),
+            Some("linux-vault-secret")
+        );
+        assert!(wb.move_host(&copied.id, None).unwrap());
+
         let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tb_storage::secret_vault_path(&tmp));
+        let _ = std::fs::remove_file(tb_storage::secret_master_key_path(&tmp));
     }
 }

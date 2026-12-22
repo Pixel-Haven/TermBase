@@ -82,6 +82,15 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_storage_save_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint StorageSaveJson(string? pathUtf8, string jsonUtf8);
 
+    [LibraryImport(LibName, EntryPoint = "tb_secret_set_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SecretSetJson(string? vaultPathUtf8, string namespaceUtf8, string accountUtf8, string valueUtf8);
+
+    [LibraryImport(LibName, EntryPoint = "tb_secret_get_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SecretGetJson(string? vaultPathUtf8, string namespaceUtf8, string accountUtf8);
+
+    [LibraryImport(LibName, EntryPoint = "tb_secret_delete_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SecretDeleteJson(string? vaultPathUtf8, string namespaceUtf8, string accountUtf8);
+
     [LibraryImport(LibName, EntryPoint = "tb_import_formats_json")]
     public static partial nint ImportFormatsJson();
 

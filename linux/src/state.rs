@@ -14,7 +14,10 @@ use tb_import::{ImportSourceFormat, parse_import};
 use tb_safemode::{SafeModeGuard, SafeModeVerdict};
 use tb_sftp::{RemoteEntry, SftpClient};
 use tb_ssh::{KnownHostsStore, SshAuth, SshClient, SshConnectParams};
-use tb_storage::{LocalVaultDocument, load_vault, save_vault_atomic};
+use tb_storage::{
+    LocalVaultDocument, copy_local_secret, delete_local_secret, load_local_secret, load_vault,
+    save_local_secret, save_vault_atomic,
+};
 use tb_tunnel::validate_tunnel_rule;
 
 /// All 8 sidebar workbench sections matching macOS and Windows 1:1.
@@ -56,6 +59,15 @@ impl SidebarSection {
             Self::OrgsAndTeams => "Org & Team Vaults",
         }
     }
+}
+
+/// Target folder placement when duplicating a saved host connection.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DuplicateTargetGroup {
+    SameGroup,
+    TopLevel,
+    Group(String),
 }
 
 /// Persistent workbench state backed by atomic `0600` `tb-storage`.
@@ -143,10 +155,22 @@ impl LinuxWorkbenchState {
             .map(|s| s.trim().trim_end_matches('/').to_owned())
             .filter(|s| s.starts_with("https://"))
             .unwrap_or_else(|| DEFAULT_CLOUD_API_ORIGIN.to_owned());
-        let access_token = std::fs::read_to_string(config_dir.join("cloud_session"))
+        let access_token = load_local_secret(&vault_path, "cloud", "oauth-access-token")
             .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
+            .flatten()
+            .map(|s| (*s).clone())
+            .or_else(|| {
+                let legacy = std::fs::read_to_string(config_dir.join("cloud_session"))
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                if let Some(ref tok) = legacy
+                    && save_local_secret(&vault_path, "cloud", "oauth-access-token", tok).is_ok()
+                {
+                    let _ = std::fs::remove_file(config_dir.join("cloud_session"));
+                }
+                legacy
+            });
         let account_email = if access_token.is_some() {
             std::fs::read_to_string(config_dir.join("account_email"))
                 .ok()
@@ -188,6 +212,141 @@ impl LinuxWorkbenchState {
     /// Adds a host connection and persists atomically.
     pub fn add_host(&mut self, host: Host) -> tb_core::Result<()> {
         self.doc.hosts.push(host);
+        self.save()
+    }
+
+    /// Stores a host secret inside TermBase's self-contained AES-256-GCM vault.
+    pub fn save_host_password(&self, host_id: &str, password: &str) -> tb_core::Result<()> {
+        save_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("host:{host_id}:password"),
+            password,
+        )
+    }
+
+    /// Loads a host password from TermBase's self-contained AES-256-GCM vault.
+    pub fn host_password(&self, host_id: &str) -> Option<String> {
+        load_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("host:{host_id}:password"),
+        )
+        .ok()
+        .flatten()
+        .map(|z| (*z).clone())
+    }
+
+    /// Deletes a host and its encrypted local secrets.
+    pub fn delete_host(&mut self, host_id: &str) -> tb_core::Result<()> {
+        self.doc.hosts.retain(|h| h.id != host_id);
+        let _ = delete_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("host:{host_id}:password"),
+        );
+        let _ = delete_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("host:{host_id}:key"),
+        );
+        self.save()
+    }
+
+    /// Moves a host connection into `target_group_id` (or `None` for top level).
+    pub fn move_host(
+        &mut self,
+        host_id: &str,
+        target_group_id: Option<String>,
+    ) -> tb_core::Result<bool> {
+        let Some(host) = self.doc.hosts.iter_mut().find(|h| h.id == host_id) else {
+            return Ok(false);
+        };
+        if host.group_id == target_group_id {
+            return Ok(false);
+        }
+        host.group_id = target_group_id;
+        self.save()?;
+        Ok(true)
+    }
+
+    /// Duplicates a host connection (and its encrypted secrets) into the source group
+    /// or into an explicit target group.
+    pub fn duplicate_host(
+        &mut self,
+        host_id: &str,
+        target: DuplicateTargetGroup,
+    ) -> tb_core::Result<Option<Host>> {
+        let Some(source) = self.doc.hosts.iter().find(|h| h.id == host_id).cloned() else {
+            return Ok(None);
+        };
+        let target_group = match target {
+            DuplicateTargetGroup::SameGroup => source.group_id.clone(),
+            DuplicateTargetGroup::TopLevel => None,
+            DuplicateTargetGroup::Group(gid) => Some(gid),
+        };
+        let base = source.label.trim();
+        let prefix = if base.is_empty() { "Host" } else { base };
+        let mut label = format!("{prefix} Copy");
+        let mut n = 2usize;
+        while self
+            .doc
+            .hosts
+            .iter()
+            .any(|h| h.group_id == target_group && h.label.eq_ignore_ascii_case(&label))
+        {
+            label = format!("{prefix} Copy {n}");
+            n += 1;
+        }
+        let mut next_num = self.doc.hosts.len() + 1;
+        let mut new_id = format!("host-dup-{next_num}");
+        while self.doc.hosts.iter().any(|h| h.id == new_id) {
+            next_num += 1;
+            new_id = format!("host-dup-{next_num}");
+        }
+        let mut copy = source.clone();
+        copy.id.clone_from(&new_id);
+        copy.label = label;
+        copy.group_id = target_group;
+        self.doc.hosts.push(copy.clone());
+        let _ = copy_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("host:{}:password", source.id),
+            &format!("host:{new_id}:password"),
+        );
+        let _ = copy_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("host:{}:key", source.id),
+            &format!("host:{new_id}:key"),
+        );
+        self.save()?;
+        Ok(Some(copy))
+    }
+
+    /// Deletes a group and promotes its child groups and hosts up one level.
+    pub fn delete_group(&mut self, group_id: &str) -> tb_core::Result<()> {
+        let parent = self
+            .doc
+            .groups
+            .iter()
+            .find(|g| g.id == group_id)
+            .and_then(|g| g.parent_group_id.clone());
+        self.doc.groups.retain(|g| g.id != group_id);
+        for g in &mut self.doc.groups {
+            if g.parent_group_id.as_deref() == Some(group_id) {
+                g.parent_group_id.clone_from(&parent);
+            }
+        }
+        for h in &mut self.doc.hosts {
+            if h.group_id.as_deref() == Some(group_id) {
+                h.group_id.clone_from(&parent);
+            }
+        }
+        if self.active_group_id.as_deref() == Some(group_id) {
+            self.active_group_id = parent;
+        }
         self.save()
     }
 

@@ -4030,9 +4030,12 @@ dependencies = [
 name = "tb-storage"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "tb-core",
+ "zeroize",
 ]
 
 [[package]]

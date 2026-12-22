@@ -249,7 +249,21 @@ func NewServerHandler(d *Dependencies) http.Handler {
 	// --- Ed25519-Signed OTA Updates ---
 	handleUpdateCheck := func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		res, err := d.Updates.Check(r.Context(), q.Get("platform"), q.Get("arch"), q.Get("current_version"))
+		curVer := q.Get("current_version")
+		if curVer == "" {
+			curVer = q.Get("current")
+		}
+		var curBuild int64
+		rawBuild := q.Get("current_build")
+		if rawBuild == "" {
+			rawBuild = q.Get("build")
+		}
+		if rawBuild != "" {
+			if parsed, err := strconv.ParseInt(rawBuild, 10, 64); err == nil && parsed > 0 {
+				curBuild = parsed
+			}
+		}
+		res, err := d.Updates.Check(r.Context(), q.Get("platform"), q.Get("arch"), curVer, curBuild)
 		if err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: err.Error(), Instance: r.URL.Path})
 			return

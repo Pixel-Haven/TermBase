@@ -522,6 +522,9 @@ final class TermBaseAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let state else { return .terminateNow }
+        if state.isInstallingUpdate {
+            return .terminateNow
+        }
         if state.hasActiveRemoteSessions {
             let alert = NSAlert()
             alert.messageText = "Close Active Remote Sessions & Tunnels?"
@@ -534,6 +537,62 @@ final class TermBaseAppDelegate: NSObject, NSApplicationDelegate {
         }
         state.teardownAllRuntimeResources()
         return .terminateNow
+    }
+}
+
+private struct TBWindowCloseGuard: NSViewRepresentable {
+    let state: TermBaseAppState
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            if let window = view.window, window.delegate !== context.coordinator {
+                context.coordinator.previousDelegate = window.delegate
+                window.delegate = context.coordinator
+            }
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.state = state
+        DispatchQueue.main.async {
+            if let window = nsView.window, window.delegate !== context.coordinator {
+                context.coordinator.previousDelegate = window.delegate
+                window.delegate = context.coordinator
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSWindowDelegate {
+        var state: TermBaseAppState
+        weak var previousDelegate: NSWindowDelegate?
+
+        init(state: TermBaseAppState) {
+            self.state = state
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if state.isInstallingUpdate {
+                return true
+            }
+            if state.hasActiveRemoteSessions {
+                let alert = NSAlert()
+                alert.messageText = "Close TermBase Window?"
+                alert.informativeText = "Active remote sessions, tunnels, and post-disconnect hooks will close cleanly."
+                alert.addButton(withTitle: "Close Window")
+                alert.addButton(withTitle: "Cancel")
+                if alert.runModal() == .alertSecondButtonReturn {
+                    return false
+                }
+            }
+            state.teardownAllRuntimeResources()
+            return previousDelegate?.windowShouldClose?(sender) ?? true
+        }
     }
 }
 
@@ -552,9 +611,21 @@ struct TermBaseMacApp: App {
                     if appState.accessToken != nil {
                         appState.refreshCloudAccount()
                     }
+                    if appState.autoCheckUpdates {
+                        Task {
+                            try? await Task.sleep(for: .seconds(1.2))
+                            await appState.checkForUpdatesAsync(silent: true)
+                        }
+                    }
                 }
         }
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    appState.updateSheetVisible = true
+                    Task { await appState.checkForUpdatesAsync(silent: false) }
+                }
+            }
             CommandMenu("TermBase") {
                 Button("Toggle Side Panel") { appState.sidebarVisible.toggle() }
                     .keyboardShortcut("b", modifiers: .command)
@@ -693,6 +764,10 @@ struct MacWorkspaceRootView: View {
         .sheet(isPresented: $state.accountModalVisible) {
             AccountModalSheet(state: state)
         }
+        .sheet(isPresented: $state.updateSheetVisible) {
+            TermBaseUpdateSheet(state: state)
+        }
+        .background(TBWindowCloseGuard(state: state))
         .sheet(item: Binding(
             get: { state.pendingSafeModeChallenge.map { SafeModeSheetItem(info: $0) } },
             set: { if $0 == nil { state.pendingSafeModeChallenge = nil; state.pendingSafeModeAction = nil } }
@@ -1062,14 +1137,20 @@ struct MacWorkspaceRootView: View {
                     otaCompactIndicator(p: p)
                     Spacer()
                     Button {
-                        state.performOtaCheck()
+                        state.updateSheetVisible = true
+                        switch state.updateStatus {
+                        case .available, .downloading, .verifying, .readyToInstall:
+                            break
+                        default:
+                            Task { await state.checkForUpdatesAsync(silent: false) }
+                        }
                     } label: {
                         Image(systemName: "arrow.down.circle")
-                            .font(.system(size: 11))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(p.muted.swiftUIColor)
                     }
                     .buttonStyle(.plain)
-                    .help("Check for Signed Ed25519 OTA Updates")
+                    .help("Check for Software Updates")
                 }
                 .padding(.horizontal, 2)
             }
@@ -1301,11 +1382,18 @@ struct MacWorkspaceRootView: View {
 
     @ViewBuilder
     private func otaCompactIndicator(p: TermBasePalette) -> some View {
-        switch state.otaState {
+        switch state.updateStatus {
         case .idle:
-            Text("v\(TermBaseAppState.appVersion)")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(p.muted.swiftUIColor)
+            Button {
+                state.updateSheetVisible = true
+                Task { await state.checkForUpdatesAsync(silent: false) }
+            } label: {
+                Text("v\(TermBaseUpdater.currentAppVersion) · b\(TermBaseUpdater.currentAppBuild)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(p.muted.swiftUIColor)
+            }
+            .buttonStyle(.plain)
+            .help("Open Software Updates")
         case .checking:
             HStack(spacing: 5) {
                 ProgressView().controlSize(.mini).scaleEffect(0.75)
@@ -1313,24 +1401,98 @@ struct MacWorkspaceRootView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(p.muted.swiftUIColor)
             }
-        case let .upToDate(ver):
-            Text("✓ v\(ver) up to date")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(p.brandEmerald.swiftUIColor)
-        case let .available(ver, _, url):
+        case let .upToDate(ver, bld):
             Button {
-                if let url, let u = URL(string: url) { NSWorkspace.shared.open(u) }
+                state.updateSheetVisible = true
             } label: {
-                Text("↓ Update v\(ver)")
-                    .font(.system(size: 10, weight: .semibold))
+                Text("✓ v\(ver) (b\(bld))")
+                    .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(p.brandEmerald.swiftUIColor)
             }
             .buttonStyle(.plain)
-        case let .error(msg):
-            Text(msg)
-                .font(.system(size: 9.5))
-                .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
-                .lineLimit(1)
+            .help("TermBase is up to date")
+        case .disabled:
+            Button {
+                state.updateSheetVisible = true
+            } label: {
+                Text("v\(TermBaseUpdater.currentAppVersion) · Managed")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(p.muted.swiftUIColor)
+            }
+            .buttonStyle(.plain)
+        case let .available(resp, _):
+            Button {
+                state.updateSheetVisible = true
+            } label: {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(p.brandEmerald.swiftUIColor)
+                        .frame(width: 6, height: 6)
+                    Text("Update v\(resp.latest_version) (b\(resp.build_number))")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(p.brandEmerald.swiftUIColor.opacity(0.14))
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Click to download and install update")
+        case let .downloading(progress, _, _):
+            Button {
+                state.updateSheetVisible = true
+            } label: {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                    Text("Downloading \(Int((progress * 100).rounded()))%…")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                }
+            }
+            .buttonStyle(.plain)
+        case .verifying:
+            Button {
+                state.updateSheetVisible = true
+            } label: {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                    Text("Verifying…")
+                        .font(.system(size: 10))
+                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                }
+            }
+            .buttonStyle(.plain)
+        case let .readyToInstall(_, ver, _):
+            Button {
+                state.updateSheetVisible = true
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 9.5, weight: .bold))
+                    Text("Install v\(ver)")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(p.brandEmerald.swiftUIColor)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Install verified update and relaunch TermBase")
+        case .failed:
+            Button {
+                state.updateSheetVisible = true
+                Task { await state.checkForUpdatesAsync(silent: false) }
+            } label: {
+                Text("Update check failed")
+                    .font(.system(size: 10))
+                    .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .help("Click to retry update check")
         }
     }
 

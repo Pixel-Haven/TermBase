@@ -333,15 +333,20 @@ impl LinuxWorkbenchState {
         true
     }
 
-    /// Checks signed Ed25519 OTA manifest from the configured server origin.
-    pub async fn check_ota_updates(&self) -> tb_core::Result<OtaUpdateCheckResponse> {
+    /// Monotonic desktop build number matching release manifests.
+    pub const BUILD_NUMBER: u64 = 5;
+
+    /// Checks and cryptographically verifies the signed Ed25519 OTA manifest from the configured server origin.
+    pub async fn check_ota_updates(&self) -> tb_core::Result<(OtaUpdateCheckResponse, bool)> {
         let client = CloudApiClient::new(&self.server_origin)?;
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {
             "amd64"
         };
-        client.check_updates("linux", arch, CORE_VERSION).await
+        client
+            .check_and_verify_updates("linux", arch, CORE_VERSION, Some(Self::BUILD_NUMBER))
+            .await
     }
 
     /// Generates an OAuth2 PKCE S256 sign-in URL (supports Google Sign-In shortcut).

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import TermBaseKit
@@ -151,4 +152,80 @@ import Testing
     let mobaPreview = try NativeImport.parse(format: "auto", content: moba, filename: "sessions.mxtsessions").get()
     #expect(mobaPreview.detectedFormatId == "mobaxterm")
     #expect(mobaPreview.hosts.first?.protocolKind == .rdp)
+}
+
+@Test func otaUpdaterVerifiesCanonicalEd25519SignatureAndRejectsTampering() throws {
+    let priv = Curve25519.Signing.PrivateKey()
+    let pubRaw = priv.publicKey.rawRepresentation
+    let art = TermBaseOtaArtifact(
+        filename: "TermBase-0.1.0-macos-arm64.zip",
+        download_url: "https://termbase.app/downloads/TermBase-0.1.0-macos-arm64.zip",
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        size_bytes: 9_500_000,
+        platform: "macos",
+        arch: "arm64"
+    )
+    let canonical = TermBaseUpdater.canonicalSigningPayload(
+        domain: "termbase-update-v1",
+        platform: "macos",
+        arch: "arm64",
+        version: "0.1.0",
+        buildNumber: 5,
+        artifact: art
+    )
+    #expect(canonical == "termbase-update-v1|macos|arm64|0.1.0|5|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|https://termbase.app/downloads/TermBase-0.1.0-macos-arm64.zip")
+
+    let sig = try priv.signature(for: Data(canonical.utf8))
+    let validResp = TermBaseOtaCheckResponse(
+        update_available: true,
+        latest_version: "0.1.0",
+        build_number: 5,
+        release_notes: "OTA build 5",
+        artifact: art,
+        signature_domain: "termbase-update-v1",
+        signature_b64: sig.base64EncodedString(),
+        signing_kid: "kid-test"
+    )
+    #expect(try TermBaseUpdater.verifyEd25519Signature(response: validResp, platform: "macos", arch: "arm64", publicKeyRaw: pubRaw) == true)
+
+    let tamperedResp = TermBaseOtaCheckResponse(
+        update_available: true,
+        latest_version: "0.1.0",
+        build_number: 6,
+        release_notes: "Tampered",
+        artifact: art,
+        signature_domain: "termbase-update-v1",
+        signature_b64: sig.base64EncodedString(),
+        signing_kid: "kid-test"
+    )
+    #expect(try TermBaseUpdater.verifyEd25519Signature(response: tamperedResp, platform: "macos", arch: "arm64", publicKeyRaw: pubRaw) == false)
+}
+
+@Test func hookRunnerExecutesPreConnectAndPostDisconnectCleanly() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tb-hook-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let preFile = dir.appendingPathComponent("pre.txt")
+    let postFile = dir.appendingPathComponent("post.txt")
+
+    let host = SavedHost(
+        id: "h-hook-1",
+        label: "HookTestHost",
+        username: "ops",
+        address: "10.0.0.42",
+        port: 22,
+        protocolKind: .ssh,
+        environment: .staging,
+        preConnectHook: "printf '%s' \"$TERMBASE_HOST_LABEL:$TERMBASE_HOST_ADDRESS\" > '\(preFile.path)'",
+        postDisconnectHook: "printf '%s' \"closed:$TERMBASE_HOST_ID\" > '\(postFile.path)'"
+    )
+
+    let runner = TermBaseHookRunner()
+    runner.runPreConnectAndArmTeardown(tabId: "tab-hook-1", host: host)
+    #expect((try? String(contentsOf: preFile, encoding: .utf8)) == "HookTestHost:10.0.0.42")
+    #expect(!FileManager.default.fileExists(atPath: postFile.path))
+
+    runner.runTeardown(forTabId: "tab-hook-1", wait: true)
+    #expect((try? String(contentsOf: postFile, encoding: .utf8)) == "closed:h-hook-1")
 }

@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tb_core::{ErrorCode, Result, TermBaseError, VaultRole, VaultSyncPolicy};
-use tb_keys::{sign_dpop_proof, verify_ota_signature};
+use tb_keys::{decode_ed25519_jwk_x, sign_dpop_proof, verify_ota_signature};
 use uuid::Uuid;
 
 /// Canonical embedded OpenAPI 3.1.0 specification shared between `cloud/` and `tb-cloud-api`.
@@ -376,12 +376,68 @@ impl CloudApiClient {
         arch: &str,
         current_version: &str,
     ) -> Result<OtaUpdateCheckResponse> {
-        let path = format!(
-            "/v2/updates/check?platform={platform}&arch={arch}&current_version={current_version}"
-        );
+        self.check_updates_with_build(platform, arch, current_version, None)
+            .await
+    }
+
+    /// Calls `GET /v2/updates/latest` with optional monotonic `current_build` and returns the signed OTA response.
+    pub async fn check_updates_with_build(
+        &self,
+        platform: &str,
+        arch: &str,
+        current_version: &str,
+        current_build: Option<u64>,
+    ) -> Result<OtaUpdateCheckResponse> {
+        let path = match current_build {
+            Some(build) if build > 0 => format!(
+                "/v2/updates/latest?platform={platform}&arch={arch}&current_version={current_version}&current_build={build}"
+            ),
+            _ => format!(
+                "/v2/updates/latest?platform={platform}&arch={arch}&current_version={current_version}"
+            ),
+        };
         let v = self.get_json(&path, None).await?;
         serde_json::from_value(v)
             .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))
+    }
+
+    /// Queries `/v2/updates/latest` and verifies the response's Ed25519 signature against `/v2/entitlement-keys` JWKS.
+    /// Returns `(response, signature_verified)`.
+    pub async fn check_and_verify_updates(
+        &self,
+        platform: &str,
+        arch: &str,
+        current_version: &str,
+        current_build: Option<u64>,
+    ) -> Result<(OtaUpdateCheckResponse, bool)> {
+        let resp = self
+            .check_updates_with_build(platform, arch, current_version, current_build)
+            .await?;
+        if resp.signature_b64.is_empty() || resp.signing_kid.is_empty() {
+            return Ok((resp, false));
+        }
+        let jwks = self.get_json("/v2/entitlement-keys", None).await?;
+        let keys = jwks
+            .get("keys")
+            .and_then(Value::as_array)
+            .ok_or_else(|| TermBaseError::new(ErrorCode::CryptoError, "JWKS missing keys array"))?;
+        let matched = keys
+            .iter()
+            .find(|k| {
+                k.get("kid").and_then(Value::as_str) == Some(resp.signing_kid.as_str())
+                    && k.get("kty").and_then(Value::as_str) == Some("OKP")
+                    && k.get("crv").and_then(Value::as_str) == Some("Ed25519")
+            })
+            .and_then(|k| k.get("x").and_then(Value::as_str))
+            .ok_or_else(|| {
+                TermBaseError::new(
+                    ErrorCode::CryptoError,
+                    format!("OTA signing key '{}' not found in JWKS", resp.signing_kid),
+                )
+            })?;
+        let pub_key = decode_ed25519_jwk_x(matched)?;
+        Self::verify_update_response(&pub_key, platform, arch, &resp)?;
+        Ok((resp, true))
     }
 
     /// Verifies an OTA update response signature against a 32-byte Ed25519 public key.

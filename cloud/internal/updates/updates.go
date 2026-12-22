@@ -97,9 +97,9 @@ func NewService(cfg config.Config, signer *entitlements.Signer) *Service {
 	}
 }
 
-// Check evaluates update availability for (platform, arch, currentVersion).
+// Check evaluates update availability for (platform, arch, currentVersion, currentBuild).
 // Strictly makes ZERO external HTTP calls when PROFILE=selfhosted and no feed is configured.
-func (s *Service) Check(ctx context.Context, platform, arch, currentVersion string) (CheckResponse, error) {
+func (s *Service) Check(ctx context.Context, platform, arch, currentVersion string, currentBuild int64) (CheckResponse, error) {
 	plat := normalizePlatform(platform)
 	normArch := normalizeArch(arch)
 	if plat != "macos" && plat != "linux" && plat != "windows" && plat != "ios" {
@@ -137,7 +137,8 @@ func (s *Service) Check(ctx context.Context, platform, arch, currentVersion stri
 	}
 
 	art := selectArtifact(m, baseURL, plat, normArch)
-	available := compareSemver(m.LatestVersion, currentVersion) > 0 && art != nil
+	cmp := compareSemver(m.LatestVersion, currentVersion)
+	available := art != nil && (cmp > 0 || (cmp == 0 && currentBuild > 0 && buildNum > currentBuild))
 	if !available {
 		art = nil
 	}

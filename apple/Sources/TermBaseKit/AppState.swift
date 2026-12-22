@@ -47,6 +47,16 @@ public final class TermBaseAppState {
     public var pendingSafeModeChallenge: SafeModeChallengeInfo?
     public var pendingSafeModeAction: (@MainActor () -> Void)?
     public var otaState: OtaUpdateState = .idle
+    public var updateStatus: TermBaseUpdateStatus = .idle
+    public var isCheckingForUpdates: Bool = false
+    public var updateSheetVisible: Bool = false
+    public var isInstallingUpdate: Bool = false
+    public var autoCheckUpdates: Bool = true {
+        didSet {
+            UserDefaults.standard.set(autoCheckUpdates, forKey: "termbase.autoCheckUpdates")
+        }
+    }
+    public let hookRunner = TermBaseHookRunner()
     public var syncStatusText: String = "Local Vault"
     public var showCloseWindowConfirm: Bool = false
     public var statusToast: String?
@@ -102,6 +112,9 @@ public final class TermBaseAppState {
         }
         if UserDefaults.standard.object(forKey: "termbase.sidebarVisible") != nil {
             self.sidebarVisible = UserDefaults.standard.bool(forKey: "termbase.sidebarVisible")
+        }
+        if UserDefaults.standard.object(forKey: "termbase.autoCheckUpdates") != nil {
+            self.autoCheckUpdates = UserDefaults.standard.bool(forKey: "termbase.autoCheckUpdates")
         }
         if let savedOrigin = UserDefaults.standard.string(forKey: "termbase.serverOrigin"),
            savedOrigin.hasPrefix("https://")
@@ -392,6 +405,7 @@ public final class TermBaseAppState {
     }
 
     public func teardownAllRuntimeResources() {
+        hookRunner.teardownAll(wait: true)
         activeTunnelHandles.removeAll()
         for idx in tunnels.indices {
             tunnels[idx].active = false
@@ -479,8 +493,17 @@ public final class TermBaseAppState {
             return
         }
         let tabID = "term-\(host.id)"
-        if !openTabs.contains(where: { $0.id == tabID }) {
+        let isNew = !openTabs.contains(where: { $0.id == tabID })
+        if isNew {
             openTabs.append(OpenTab(id: tabID, title: host.label, kind: .terminal(hostID: host.id), environment: host.environment))
+            let hasPre = !host.preConnectHook.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasPost = !host.postDisconnectHook.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if hasPre || hasPost {
+                let runner = hookRunner
+                Task.detached(priority: .userInitiated) {
+                    runner.runPreConnectAndArmTeardown(tabId: tabID, host: host)
+                }
+            }
         }
         activeTabID = tabID
     }
@@ -538,6 +561,10 @@ public final class TermBaseAppState {
 
     public func closeTab(id: String) {
         guard id != "vaults" else { return }
+        let runner = hookRunner
+        Task.detached(priority: .utility) {
+            runner.runTeardown(forTabId: id, wait: false)
+        }
         openTabs.removeAll { $0.id == id }
         if activeTabID == id {
             activeTabID = openTabs.last?.id ?? "vaults"
@@ -813,17 +840,79 @@ public final class TermBaseAppState {
         }
     }
 
-    // MARK: - Real Signed Ed25519 OTA Update Check (never silent!)
+    // MARK: - Real End-to-End Signed Ed25519 OTA Updater
 
     public func performOtaCheck() {
-        otaState = .checking
-        let origin = serverOrigin
-        let ver = Self.appVersion
-        Task {
-            let result = await Task.detached(priority: .utility) {
-                NativeCloud.checkUpdates(origin: origin, platform: "macos", arch: "arm64", currentVersion: ver)
-            }.value
-            self.otaState = result
+        Task { await checkForUpdatesAsync(silent: false) }
+    }
+
+    public func checkForUpdatesAsync(silent: Bool = false) async {
+        guard !isCheckingForUpdates else { return }
+        if case .downloading = updateStatus { return }
+        if case .verifying = updateStatus { return }
+        if case .readyToInstall = updateStatus { return }
+
+        isCheckingForUpdates = true
+        if !silent {
+            updateStatus = .checking
+            otaState = .checking
+        }
+        defer { isCheckingForUpdates = false }
+
+        do {
+            let (resp, verified) = try await TermBaseUpdater.checkForUpdates(serverOrigin: serverOrigin)
+            if resp.updates_disabled == true {
+                let msg = resp.message ?? "Updates are managed by your administrator on this server."
+                updateStatus = .disabled(msg)
+                otaState = .upToDate(version: TermBaseUpdater.currentAppVersion)
+            } else if resp.update_available, let art = resp.artifact {
+                updateStatus = .available(resp, signatureVerified: verified)
+                otaState = .available(version: resp.latest_version, notes: resp.release_notes, url: art.download_url)
+            } else {
+                updateStatus = .upToDate(version: TermBaseUpdater.currentAppVersion, build: TermBaseUpdater.currentAppBuild)
+                otaState = .upToDate(version: TermBaseUpdater.currentAppVersion)
+            }
+        } catch {
+            if !silent {
+                updateStatus = .failed(error.localizedDescription)
+                otaState = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    public func downloadAndStageUpdateAsync() async {
+        guard case let .available(resp, _) = updateStatus else { return }
+        updateStatus = .downloading(progress: 0, bytesReceived: 0, totalBytes: resp.artifact?.size_bytes ?? 0)
+        do {
+            let stagedURL = try await TermBaseUpdater.downloadAndStageUpdate(
+                response: resp,
+                onProgress: { [weak self] frac, recv, total in
+                    Task { @MainActor in
+                        self?.updateStatus = .downloading(progress: frac, bytesReceived: recv, totalBytes: total)
+                    }
+                },
+                onStage: { [weak self] stage in
+                    Task { @MainActor in
+                        self?.updateStatus = .verifying(stage)
+                    }
+                }
+            )
+            updateStatus = .readyToInstall(stagedAppURL: stagedURL, version: resp.latest_version, build: resp.build_number)
+        } catch {
+            updateStatus = .failed(error.localizedDescription)
+        }
+    }
+
+    public func installStagedUpdateAndQuit(quit: @escaping () -> Void) {
+        guard case let .readyToInstall(stagedAppURL, _, _) = updateStatus else { return }
+        do {
+            isInstallingUpdate = true
+            teardownAllRuntimeResources()
+            try TermBaseUpdater.launchAtomicSwapAndRelaunch(stagedAppURL: stagedAppURL)
+            quit()
+        } catch {
+            isInstallingUpdate = false
+            updateStatus = .failed(error.localizedDescription)
         }
     }
 

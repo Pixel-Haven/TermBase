@@ -2358,4 +2358,330 @@ struct ImportConnectionsSheet: View {
         }
     }
 }
+
+// MARK: - 2026 Signed OTA Software Updates Sheet
+
+struct TermBaseUpdateSheet: View {
+    @Bindable var state: TermBaseAppState
+    @Environment(\.dismiss) private var dismiss
+
+    private var p: TermBasePalette { state.palette }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Header
+            HStack(spacing: 12) {
+                TBTerminalAppMark(size: 38)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Software Updates")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("Installed v\(TermBaseUpdater.currentAppVersion) (build \(TermBaseUpdater.currentAppBuild)) · \(TermBaseUpdater.currentArch)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+                TBModalCloseButton(palette: p) { dismiss() }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
+
+            Rectangle().fill(p.border.swiftUIColor).frame(height: 1)
+
+            // Status Body
+            VStack(alignment: .leading, spacing: 14) {
+                statusCard
+                Toggle(isOn: $state.autoCheckUpdates) {
+                    Text("Check for updates automatically on launch")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                .toggleStyle(.checkbox)
+            }
+            .padding(20)
+
+            Rectangle().fill(p.border.swiftUIColor).frame(height: 1)
+
+            // Footer Actions
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    PixelHavenLogoMark().frame(width: 11, height: 11)
+                    Text(state.isSelfHosted ? state.serverOrigin : "api.termbase.app")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(p.subtle.swiftUIColor)
+                        .lineLimit(1)
+                }
+                Spacer()
+                footerButtons
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(p.rail.swiftUIColor)
+        }
+        .frame(width: 500)
+        .background(p.panel.swiftUIColor)
+        .preferredColorScheme(state.themeMode == .dark ? .dark : .light)
+        .onAppear {
+            if case .idle = state.updateStatus {
+                Task { await state.checkForUpdatesAsync(silent: false) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var statusCard: some View {
+        switch state.updateStatus {
+        case .idle, .checking:
+            HStack(spacing: 12) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Checking for updates…")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("Verifying signed release manifest against \(state.serverOrigin).")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+            }
+            .padding(14)
+            .background(p.canvas.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case let .upToDate(version, build):
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(p.brandEmerald.swiftUIColor.opacity(0.16))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("TermBase is up to date")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("You are running the latest verified release (v\(version), build \(build)).")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+            }
+            .padding(14)
+            .background(p.canvas.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case let .disabled(msg):
+            HStack(spacing: 12) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 18))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Managed by Administrator")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text(msg)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+            }
+            .padding(14)
+            .background(p.canvas.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case let .available(resp, verified):
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text("TermBase v\(resp.latest_version)")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("build \(resp.build_number)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(p.toolbar.swiftUIColor)
+                        .clipShape(Capsule())
+                    Spacer()
+                    if verified {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.system(size: 10))
+                            Text("Signature Verified")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(p.brandEmerald.swiftUIColor.opacity(0.14))
+                        .clipShape(Capsule())
+                    }
+                }
+
+                if !resp.release_notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ScrollView {
+                        Text(resp.release_notes)
+                            .font(.system(size: 12))
+                            .foregroundStyle(p.text.swiftUIColor)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 120)
+                    .padding(10)
+                    .background(p.panel.swiftUIColor)
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+
+                if let art = resp.artifact {
+                    HStack(spacing: 8) {
+                        Text(art.filename)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(formatBytes(art.size_bytes))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(p.subtle.swiftUIColor)
+                    }
+                }
+            }
+            .padding(14)
+            .background(p.canvas.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.brandEmerald.swiftUIColor.opacity(0.35), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case let .downloading(progress, received, total):
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Downloading update…")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Spacer()
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                }
+                ProgressView(value: progress, total: 1.0)
+                    .tint(p.brandEmerald.swiftUIColor)
+                Text(total > 0 ? "\(formatBytes(received)) of \(formatBytes(total))" : formatBytes(received))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(p.muted.swiftUIColor)
+            }
+            .padding(14)
+            .background(p.canvas.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case let .verifying(stage):
+            HStack(spacing: 12) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Verifying integrity & signature")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text(stage)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+            }
+            .padding(14)
+            .background(p.canvas.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case let .readyToInstall(_, version, build):
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(p.brandEmerald.swiftUIColor.opacity(0.18))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Ready to install v\(version) (build \(build))")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("Checksum and Apple Developer ID signature verified. TermBase will swap in place and relaunch.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+            }
+            .padding(14)
+            .background(p.canvas.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.brandEmerald.swiftUIColor.opacity(0.45), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+        case let .failed(msg):
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Update Check Failed")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text(msg)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+            }
+            .padding(14)
+            .background(p.canvas.swiftUIColor)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(EnvironmentTier.production.accentHex.swiftUIColor.opacity(0.45), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+
+    @ViewBuilder
+    private var footerButtons: some View {
+        switch state.updateStatus {
+        case .checking, .downloading, .verifying:
+            Button("Hide") { dismiss() }
+                .buttonStyle(TBOutlineButtonStyle(palette: p))
+
+        case let .available(resp, _):
+            if let art = resp.artifact, let url = URL(string: art.download_url) {
+                Button("Download in Browser") {
+                    NSWorkspace.shared.open(url)
+                }
+                .buttonStyle(TBOutlineButtonStyle(palette: p))
+            }
+            Button("Download & Verify") {
+                Task { await state.downloadAndStageUpdateAsync() }
+            }
+            .buttonStyle(TBPrimaryEmeraldButtonStyle())
+
+        case .readyToInstall:
+            Button("Later") { dismiss() }
+                .buttonStyle(TBOutlineButtonStyle(palette: p))
+            Button("Install & Relaunch") {
+                state.installStagedUpdateAndQuit {
+                    NSApplication.shared.terminate(nil)
+                }
+            }
+            .buttonStyle(TBPrimaryEmeraldButtonStyle())
+
+        case .idle, .upToDate, .disabled, .failed:
+            Button("Check Now") {
+                Task { await state.checkForUpdatesAsync(silent: false) }
+            }
+            .buttonStyle(TBPrimaryEmeraldButtonStyle())
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
+    }
+}
 #endif

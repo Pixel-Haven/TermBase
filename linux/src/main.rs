@@ -506,18 +506,23 @@ fn launch_gtk_app() -> ExitCode {
         user_card.append(&auth_btn_row);
         sidebar.append(&user_card);
 
-        let ota_status = gtk4::Label::new(Some(&format!("v{CORE_VERSION}")));
+        let ota_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let ota_spinner = gtk4::Spinner::new();
+        ota_spinner.set_visible(false);
+        let ota_status = gtk4::Label::new(Some(&format!(
+            "v{CORE_VERSION} (b{})",
+            LinuxWorkbenchState::BUILD_NUMBER
+        )));
         ota_status.add_css_class("tb-muted");
+        ota_status.set_xalign(0.0);
+        ota_status.set_hexpand(true);
+        ota_row.append(&ota_spinner);
+        ota_row.append(&ota_status);
+
         let ota_btn = gtk4::Button::with_label("Check for Updates");
         ota_btn.add_css_class("tb-nav-btn");
-        {
-            let ota_lbl = ota_status.clone();
-            ota_btn.connect_clicked(move |_| {
-                ota_lbl.set_text("Checking for updates…");
-            });
-        }
         sidebar.append(&ota_btn);
-        sidebar.append(&ota_status);
+        sidebar.append(&ota_row);
 
         // Wire sidebar toggle button (starts visible = true)
         {
@@ -710,6 +715,171 @@ fn launch_gtk_app() -> ExitCode {
             .default_height(760)
             .content(&root)
             .build();
+
+        // Wire real Ed25519-verified OTA update checks (button + silent launch check)
+        let trigger_ota_check: Rc<dyn Fn(bool)> = {
+            let state_u = Rc::clone(&state);
+            let ota_lbl = ota_status.clone();
+            let ota_spin = ota_spinner.clone();
+            let ota_button = ota_btn.clone();
+            let win_u = window.clone();
+            Rc::new(move |interactive: bool| {
+                let origin = state_u.borrow().server_origin.clone();
+                if interactive {
+                    ota_lbl.set_text("Checking for updates…");
+                    ota_spin.set_visible(true);
+                    ota_spin.start();
+                    ota_button.set_sensitive(false);
+                }
+
+                let (tx, rx) = std::sync::mpsc::channel::<
+                    Result<(tb_cloud_api::OtaUpdateCheckResponse, bool), String>,
+                >();
+                std::thread::spawn(move || {
+                    let outcome = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| format!("Runtime init failed: {e}"))
+                        .and_then(|rt| {
+                            rt.block_on(async move {
+                                let client = tb_cloud_api::CloudApiClient::new(&origin)
+                                    .map_err(|e| e.to_string())?;
+                                let arch = if cfg!(target_arch = "aarch64") {
+                                    "arm64"
+                                } else {
+                                    "amd64"
+                                };
+                                client
+                                    .check_and_verify_updates(
+                                        "linux",
+                                        arch,
+                                        CORE_VERSION,
+                                        Some(LinuxWorkbenchState::BUILD_NUMBER),
+                                    )
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            })
+                        });
+                    let _ = tx.send(outcome);
+                });
+
+                let lbl = ota_lbl.clone();
+                let spin = ota_spin.clone();
+                let btn = ota_button.clone();
+                let parent = win_u.clone();
+                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                    match rx.try_recv() {
+                        Ok(Ok((resp, verified))) => {
+                            spin.stop();
+                            spin.set_visible(false);
+                            btn.set_sensitive(true);
+                            if resp.update_available {
+                                lbl.set_text(&format!(
+                                    "Update v{} (b{}) ready",
+                                    resp.latest_version, resp.build_number
+                                ));
+                                btn.set_label(&format!("Update to v{}", resp.latest_version));
+                                if interactive {
+                                    let badge = if verified {
+                                        "Signature verified"
+                                    } else {
+                                        "Release manifest"
+                                    };
+                                    let notes = if resp.release_notes.trim().is_empty() {
+                                        "A newer verified TermBase release is ready to download."
+                                            .to_owned()
+                                    } else {
+                                        resp.release_notes.clone()
+                                    };
+                                    let body = format!(
+                                        "TermBase v{} (build {}) · {badge}\n\n{notes}",
+                                        resp.latest_version, resp.build_number
+                                    );
+                                    let dlg = adw::AlertDialog::new(
+                                        Some("Software Update Available"),
+                                        Some(&body),
+                                    );
+                                    dlg.add_response("close", "Later");
+                                    if let Some(art) = resp.artifact.clone() {
+                                        dlg.add_response("download", "Download Update");
+                                        dlg.set_response_appearance(
+                                            "download",
+                                            adw::ResponseAppearance::Suggested,
+                                        );
+                                        let win_dl = parent.clone();
+                                        dlg.connect_response(None, move |_, resp_id| {
+                                            if resp_id == "download" {
+                                                let launcher =
+                                                    gtk4::UriLauncher::new(&art.download_url);
+                                                launcher.launch(
+                                                    Some(&win_dl),
+                                                    gtk4::gio::Cancellable::NONE,
+                                                    |_| {},
+                                                );
+                                            }
+                                        });
+                                    }
+                                    dlg.present(Some(&parent));
+                                }
+                            } else {
+                                lbl.set_text(&format!(
+                                    "Up to date · v{CORE_VERSION} (b{})",
+                                    LinuxWorkbenchState::BUILD_NUMBER
+                                ));
+                                if interactive {
+                                    let dlg = adw::AlertDialog::new(
+                                        Some("TermBase is Up to Date"),
+                                        Some(&format!(
+                                            "You are running the latest verified release (v{CORE_VERSION}, build {}).",
+                                            LinuxWorkbenchState::BUILD_NUMBER
+                                        )),
+                                    );
+                                    dlg.add_response("ok", "Done");
+                                    dlg.present(Some(&parent));
+                                }
+                            }
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Ok(Err(err_msg)) => {
+                            spin.stop();
+                            spin.set_visible(false);
+                            btn.set_sensitive(true);
+                            if interactive {
+                                lbl.set_text("Update check failed");
+                                let dlg = adw::AlertDialog::new(
+                                    Some("Update Check Failed"),
+                                    Some(&err_msg),
+                                );
+                                dlg.add_response("ok", "Done");
+                                dlg.present(Some(&parent));
+                            }
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            gtk4::glib::ControlFlow::Continue
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            spin.stop();
+                            spin.set_visible(false);
+                            btn.set_sensitive(true);
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    }
+                });
+            })
+        };
+        {
+            let run_check = Rc::clone(&trigger_ota_check);
+            ota_btn.connect_clicked(move |_| {
+                run_check(true);
+            });
+        }
+        {
+            let run_check = Rc::clone(&trigger_ota_check);
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
+                run_check(false);
+            });
+        }
 
         // Wire 2026 Account & Cloud Sync modal (Google + Email/Passkey OAuth + collapsed Self-Hosted server)
         {

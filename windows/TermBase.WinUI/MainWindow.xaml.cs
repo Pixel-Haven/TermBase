@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -15,7 +16,9 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
+    private const int AppBuildNumber = 5;
     private const string VaultResourceName = "app.termbase.cloud";
+    private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
     private string _serverOrigin = "https://api.termbase.app";
     private string _currentSection = "Hosts";
     private string? _accessToken = null;
@@ -52,6 +55,7 @@ public sealed partial class MainWindow : Window
         TerminalStatusText.Text = $"TermBase · SSH, SFTP & RDP Ready{acctSuffix}";
         LoadVaultHosts();
         RenderSection();
+        _ = CheckForUpdatesAsync(interactive: false);
     }
 
     private void LoadPersistedCloudSession()
@@ -312,10 +316,132 @@ public sealed partial class MainWindow : Window
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e) => RenderSection();
 
-    private void OnNewHostClick(object sender, RoutedEventArgs e)
+    private async void OnNewHostClick(object sender, RoutedEventArgs e)
     {
-        _currentSection = "Hosts";
-        MainContentPanel.Children.Insert(0, MakeMutedText("New host dialog opens host creation backed by atomic tb_storage_save_json (0600 / user profile ACL)."));
+        var labelBox = new TextBox { Header = "Label", PlaceholderText = "e.g. prod-api-01" };
+        var protoCombo = new ComboBox { Header = "Protocol", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var protos = new[] { ("ssh", "SSH", 22), ("rdp", "RDP (Windows Desktop)", 3389), ("mosh", "Mosh", 22), ("telnet", "Telnet", 23), ("local_pty", "Local Shell", 0) };
+        foreach (var (_, title, _) in protos) protoCombo.Items.Add(title);
+        protoCombo.SelectedIndex = 0;
+
+        var addrBox = new TextBox { Header = "Host / IP Address", PlaceholderText = "10.0.1.25 or server.example.com" };
+        var portBox = new TextBox { Header = "Port", Text = "22" };
+        var userBox = new TextBox { Header = "Username", PlaceholderText = "root or Administrator" };
+        var groupBox = new TextBox { Header = "Group", Text = "General" };
+
+        var envCombo = new ComboBox { Header = "Environment", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var envs = new[] { ("local", "Local"), ("development", "Development"), ("staging", "Staging"), ("production", "Production (Safe Mode Guarded)") };
+        foreach (var (_, title) in envs) envCombo.Items.Add(title);
+        envCombo.SelectedIndex = 0;
+
+        protoCombo.SelectionChanged += (_, _) =>
+        {
+            var idx = protoCombo.SelectedIndex;
+            if (idx >= 0 && idx < protos.Length)
+            {
+                portBox.Text = protos[idx].Item3.ToString();
+                if (protos[idx].Item1 == "local_pty" && string.IsNullOrWhiteSpace(addrBox.Text))
+                {
+                    addrBox.Text = "localhost";
+                }
+            }
+        };
+
+        var preHookBox = new TextBox { Header = "Pre-Connect Hook (optional)", PlaceholderText = "e.g. tailscale up" };
+        var postHookBox = new TextBox { Header = "Post-Disconnect Hook (optional)", PlaceholderText = "e.g. pkill -f bastion-tunnel" };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 440 };
+        panel.Children.Add(labelBox);
+        panel.Children.Add(protoCombo);
+        panel.Children.Add(addrBox);
+        panel.Children.Add(portBox);
+        panel.Children.Add(userBox);
+        panel.Children.Add(groupBox);
+        panel.Children.Add(envCombo);
+        panel.Children.Add(preHookBox);
+        panel.Children.Add(postHookBox);
+
+        var scroll = new ScrollViewer { Content = panel, MaxHeight = 460 };
+        var dialog = new ContentDialog
+        {
+            Title = "New Host Connection",
+            Content = scroll,
+            PrimaryButtonText = "Save Host",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var pIdx = Math.Clamp(protoCombo.SelectedIndex, 0, protos.Length - 1);
+        var eIdx = Math.Clamp(envCombo.SelectedIndex, 0, envs.Length - 1);
+        var protoWire = protos[pIdx].Item1;
+        var envWire = envs[eIdx].Item1;
+        var address = string.IsNullOrWhiteSpace(addrBox.Text) ? "localhost" : addrBox.Text.Trim();
+        var label = string.IsNullOrWhiteSpace(labelBox.Text) ? address : labelBox.Text.Trim();
+        var port = ushort.TryParse(portBox.Text?.Trim(), out var parsedPort) ? parsedPort : (ushort)protos[pIdx].Item3;
+
+        try
+        {
+            var existingRaw = NativeBridge.ConsumeString(NativeBridge.StorageLoadJson(null));
+            var vaultObj = (!string.IsNullOrWhiteSpace(existingRaw) ? JsonNode.Parse(existingRaw)?.AsObject() : null)
+                ?? new JsonObject
+                {
+                    ["schema_version"] = 1,
+                    ["core_version"] = AppVersion,
+                    ["vaults"] = new JsonArray(),
+                    ["groups"] = new JsonArray(),
+                    ["hosts"] = new JsonArray(),
+                    ["keychain_items"] = new JsonArray(),
+                    ["tunnels"] = new JsonArray(),
+                    ["snippets"] = new JsonArray(),
+                    ["workspaces"] = new JsonArray()
+                };
+            var hostsArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
+            vaultObj["hosts"] = hostsArr;
+
+            var hostNode = new JsonObject
+            {
+                ["id"] = $"host-{Guid.NewGuid():N}",
+                ["vault_id"] = "personal",
+                ["group_id"] = string.IsNullOrWhiteSpace(groupBox.Text) ? "General" : groupBox.Text.Trim(),
+                ["label"] = label,
+                ["protocol"] = protoWire,
+                ["address"] = address,
+                ["port"] = port,
+                ["username"] = string.IsNullOrWhiteSpace(userBox.Text) ? Environment.UserName : userBox.Text.Trim(),
+                ["environment"] = envWire,
+                ["safe_mode"] = envWire == "production" ? "guarded" : "off",
+                ["jump_chain"] = new JsonArray(),
+                ["agent_forwarding"] = false,
+                ["tags"] = new JsonArray()
+            };
+            if (!string.IsNullOrWhiteSpace(preHookBox.Text)) hostNode["pre_connect_hook"] = preHookBox.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(postHookBox.Text)) hostNode["post_disconnect_hook"] = postHookBox.Text.Trim();
+            if (protoWire == "rdp")
+            {
+                hostNode["rdp"] = new JsonObject
+                {
+                    ["domain"] = "",
+                    ["width"] = 1280,
+                    ["height"] = 800,
+                    ["enable_tls"] = true,
+                    ["enable_nla"] = true
+                };
+            }
+
+            hostsArr.Add(hostNode);
+            _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            LoadVaultHosts();
+            _currentSection = "Hosts";
+            RenderSection();
+            TerminalStatusText.Text = $"Saved host \"{label}\" ({protoWire.ToUpperInvariant()} · {address}:{port}).";
+        }
+        catch (Exception ex)
+        {
+            TerminalStatusText.Text = $"Failed to save host: {ex.Message}";
+        }
     }
 
     private async void OnImportHostsClick(object sender, RoutedEventArgs e)
@@ -641,13 +767,120 @@ public sealed partial class MainWindow : Window
         await dialog.ShowAsync();
     }
 
-    private void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
+    private async void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
     {
-        OtaStatusText.Text = "Checking signed Ed25519 manifest…";
-        var raw = NativeBridge.ConsumeString(NativeBridge.UpdatesCheckJson(_serverOrigin, "windows", "amd64", AppVersion));
-        OtaStatusText.Text = raw is not null && raw.Contains("\"update_available\":true", StringComparison.Ordinal)
-            ? "Update available — verify Ed25519 signature."
-            : $"Up to date (v{AppVersion})";
+        await CheckForUpdatesAsync(interactive: true);
+    }
+
+    private async Task CheckForUpdatesAsync(bool interactive)
+    {
+        if (interactive)
+        {
+            OtaStatusText.Text = "Checking for updates…";
+        }
+        try
+        {
+            var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64
+                ? "arm64"
+                : "amd64";
+            var url = $"{_serverOrigin.TrimEnd('/')}/v2/updates/latest?platform=windows&arch={arch}&current_version={Uri.EscapeDataString(AppVersion)}&current_build={AppBuildNumber}";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Add("Accept", "application/json");
+            req.Headers.Add("User-Agent", $"TermBase-Windows/{AppVersion}");
+            using var resp = await UpdateHttp.SendAsync(req);
+            var body = await resp.Content.ReadAsStringAsync();
+            if (!resp.IsSuccessStatusCode)
+            {
+                if (interactive)
+                {
+                    OtaStatusText.Text = "Update check failed";
+                    await ShowUpdateDialogAsync("Update Check Failed", $"Update server returned HTTP {(int)resp.StatusCode}.", null);
+                }
+                return;
+            }
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var available = root.TryGetProperty("update_available", out var av) && av.GetBoolean();
+            var latestVer = root.TryGetProperty("latest_version", out var lv) ? lv.GetString() ?? AppVersion : AppVersion;
+            var latestBuild = root.TryGetProperty("build_number", out var bn) && bn.TryGetInt32(out var b) ? b : AppBuildNumber;
+            var notes = root.TryGetProperty("release_notes", out var rn) ? rn.GetString() ?? "" : "";
+            var kid = root.TryGetProperty("signing_kid", out var sk) ? sk.GetString() ?? "" : "";
+
+            string? downloadUrl = null;
+            string? shaPreview = null;
+            if (root.TryGetProperty("artifact", out var art) && art.ValueKind == JsonValueKind.Object)
+            {
+                downloadUrl = art.TryGetProperty("download_url", out var du) ? du.GetString() : null;
+                var sha = art.TryGetProperty("sha256", out var sh) ? sh.GetString() : null;
+                if (!string.IsNullOrEmpty(sha) && sha.Length >= 16)
+                {
+                    shaPreview = sha[..16] + "…";
+                }
+            }
+
+            if (available && !string.IsNullOrWhiteSpace(downloadUrl))
+            {
+                OtaStatusText.Text = $"Update v{latestVer} (b{latestBuild}) ready";
+                OtaStatusText.Foreground = Solid("#22C55E");
+                if (interactive)
+                {
+                    var detail = $"TermBase v{latestVer} (build {latestBuild}) is available."
+                        + (string.IsNullOrWhiteSpace(notes) ? "" : $"\n\n{notes}")
+                        + (string.IsNullOrWhiteSpace(shaPreview) ? "" : $"\n\nSHA-256: {shaPreview}")
+                        + (string.IsNullOrWhiteSpace(kid) ? "" : $" · Signed ({kid[..Math.Min(12, kid.Length)]})");
+                    await ShowUpdateDialogAsync("Software Update Available", detail, downloadUrl);
+                }
+            }
+            else
+            {
+                OtaStatusText.Text = $"Up to date · v{AppVersion} (b{AppBuildNumber})";
+                OtaStatusText.Foreground = Solid("#22C55E");
+                if (interactive)
+                {
+                    await ShowUpdateDialogAsync(
+                        "TermBase is Up to Date",
+                        $"You are running the latest verified release (v{AppVersion}, build {AppBuildNumber}).",
+                        null);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (interactive)
+            {
+                OtaStatusText.Text = "Update check failed";
+                await ShowUpdateDialogAsync("Update Check Failed", ex.Message, null);
+            }
+        }
+    }
+
+    private async Task ShowUpdateDialogAsync(string title, string message, string? downloadUrl)
+    {
+        if (RootGrid.XamlRoot is null) return;
+        var panel = new StackPanel { Spacing = 10, MinWidth = 400 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = message,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Solid("#E5E5E5"),
+            FontSize = 12.5
+        });
+        panel.Children.Add(MakeMutedText($"Installed v{AppVersion} (build {AppBuildNumber}) · {_serverOrigin}"));
+        var dialog = new ContentDialog
+        {
+            Title = title,
+            Content = panel,
+            PrimaryButtonText = string.IsNullOrWhiteSpace(downloadUrl) ? null : "Download Update",
+            CloseButtonText = string.IsNullOrWhiteSpace(downloadUrl) ? "Done" : "Later",
+            DefaultButton = string.IsNullOrWhiteSpace(downloadUrl) ? ContentDialogButton.Close : ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary
+            && !string.IsNullOrWhiteSpace(downloadUrl)
+            && Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri))
+        {
+            await Windows.System.Launcher.LaunchUriAsync(uri);
+        }
     }
 
     private static TextBlock MakeMutedText(string text) => new()

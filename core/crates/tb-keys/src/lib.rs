@@ -660,6 +660,22 @@ pub fn teammate_verification_qr_and_words(
     (qr, words)
 }
 
+/// Decodes a base64url (or standard base64) Ed25519 JWK `x` parameter into a 32-byte public key.
+pub fn decode_ed25519_jwk_x(x_b64: &str) -> Result<[u8; 32]> {
+    let raw = URL_SAFE_NO_PAD
+        .decode(x_b64)
+        .or_else(|_| STANDARD.decode(x_b64))
+        .map_err(|_| {
+            TermBaseError::new(ErrorCode::CryptoError, "invalid Ed25519 JWK x encoding")
+        })?;
+    raw.try_into().map_err(|_| {
+        TermBaseError::new(
+            ErrorCode::CryptoError,
+            "Ed25519 public key must be 32 bytes",
+        )
+    })
+}
+
 /// Verifies an Ed25519-signed OTA manifest payload (`termbase-update-v1`).
 pub fn verify_ota_signature(
     public_key_bytes: &[u8; 32],

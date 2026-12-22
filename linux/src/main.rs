@@ -367,8 +367,9 @@ fn launch_gtk_app() -> ExitCode {
         let rdp_rt = Rc::new(tokio::runtime::Runtime::new().ok());
 
         // Populate Termius-style Groups + Host Cards Grid helper
-        let render_hosts: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>> = Rc::new(RefCell::new(None));
-        let render_hosts_fn: Rc<dyn Fn(&str)> = {
+        type HostRenderFn = Rc<dyn Fn(&str)>;
+        let render_hosts: Rc<RefCell<Option<HostRenderFn>>> = Rc::new(RefCell::new(None));
+        let render_hosts_fn: HostRenderFn = {
             let state = Rc::clone(&state);
             let groups_hdr = groups_hdr.clone();
             let groups_flow = groups_flow.clone();

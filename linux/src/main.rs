@@ -54,6 +54,8 @@ fn launch_gtk_app() -> ExitCode {
     use tb_core::{Host, Protocol, TunnelDirection};
     use tb_pty::LocalPtySession;
 
+    type HostRenderFn = Rc<dyn Fn(&str)>;
+
     let app = adw::Application::builder()
         .application_id("app.termbase.TermBase")
         .build();
@@ -367,7 +369,6 @@ fn launch_gtk_app() -> ExitCode {
         let rdp_rt = Rc::new(tokio::runtime::Runtime::new().ok());
 
         // Populate Termius-style Groups + Host Cards Grid helper
-        type HostRenderFn = Rc<dyn Fn(&str)>;
         let render_hosts: Rc<RefCell<Option<HostRenderFn>>> = Rc::new(RefCell::new(None));
         let render_hosts_fn: HostRenderFn = {
             let state = Rc::clone(&state);

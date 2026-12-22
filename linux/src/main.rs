@@ -219,6 +219,7 @@ fn launch_gtk_app() -> ExitCode {
         rdp_picture.set_hexpand(true);
         rdp_picture.set_vexpand(true);
         rdp_picture.set_can_shrink(true);
+        rdp_picture.set_focusable(true);
         let init_fb = tb_rdp::RdpFramebuffer::new(1280, 800);
         if let (Ok(iw), Ok(ih)) = (i32::try_from(init_fb.width), i32::try_from(init_fb.height)) {
             let bytes = gtk4::glib::Bytes::from_owned(init_fb.pixels);
@@ -233,59 +234,120 @@ fn launch_gtk_app() -> ExitCode {
         }
         let active_rdp: Rc<RefCell<Option<tb_rdp::RdpSession>>> = Rc::new(RefCell::new(None));
         let last_rdp_gen: Rc<RefCell<u64>> = Rc::new(RefCell::new(u64::MAX));
+        let rdp_remote_dims: Rc<RefCell<(u32, u32)>> = Rc::new(RefCell::new((1280, 800)));
+        let rdp_last_ptr: Rc<RefCell<(u16, u16)>> = Rc::new(RefCell::new((0, 0)));
+        let rdp_last_resize: Rc<RefCell<(u16, u16)>> = Rc::new(RefCell::new((0, 0)));
+        let rdp_was_connected: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
         {
             let rdp_ref = Rc::clone(&active_rdp);
             let gen_ref = Rc::clone(&last_rdp_gen);
+            let dims_ref = Rc::clone(&rdp_remote_dims);
+            let resize_ref = Rc::clone(&rdp_last_resize);
+            let was_conn_ref = Rc::clone(&rdp_was_connected);
             let pic_ref = rdp_picture.clone();
             let banner_ref = rdp_banner.clone();
-            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
                 if let Some(sess) = rdp_ref.borrow().as_ref() {
                     let st = sess.status();
+                    if st.width > 0 && st.height > 0 {
+                        *dims_ref.borrow_mut() = (st.width, st.height);
+                    }
+                    let is_live = st.connected && !st.closed;
+                    let prev_live = *was_conn_ref.borrow();
+                    if is_live != prev_live {
+                        *was_conn_ref.borrow_mut() = is_live;
+                        if is_live {
+                            pic_ref.grab_focus();
+                        }
+                    }
+                    if is_live {
+                        let pw = u16::try_from(pic_ref.width().max(0)).unwrap_or(0);
+                        let ph = u16::try_from(pic_ref.height().max(0)).unwrap_or(0);
+                        if pw >= 320 && ph >= 200 {
+                            let (cw, ch) = tb_rdp::clamp_desktop_size(pw, ph);
+                            let (lw, lh) = *resize_ref.borrow();
+                            if cw.abs_diff(lw) >= 16 || ch.abs_diff(lh) >= 16 {
+                                *resize_ref.borrow_mut() = (cw, ch);
+                                let _ = sess.send(tb_rdp::RdpInputEvent::Resize {
+                                    width: cw,
+                                    height: ch,
+                                });
+                            }
+                        }
+                    }
                     if let Some(err) = st.error {
-                        banner_ref.set_text(&format!("RDP Error: {err}"));
+                        banner_ref.set_text(&format!("RDP Disconnected: {err}"));
+                    } else if st.closed {
+                        banner_ref.set_text("RDP Session Disconnected");
                     } else if let Some(fp) = st.cert_fingerprint {
                         banner_ref.set_text(&format!("RDP · {}×{} · {fp}", st.width, st.height));
                     }
-                    let fb_arc = sess.framebuffer_arc();
-                    if let Ok(fb) = fb_arc.try_lock()
-                        && fb.dirty_gen != *gen_ref.borrow()
-                        && let (Ok(iw), Ok(ih)) = (i32::try_from(fb.width), i32::try_from(fb.height))
-                    {
-                        *gen_ref.borrow_mut() = fb.dirty_gen;
-                        let bytes = gtk4::glib::Bytes::from_owned(fb.pixels.clone());
-                        let tex = gtk4::gdk::MemoryTexture::new(
-                            iw,
-                            ih,
-                            gtk4::gdk::MemoryFormat::R8g8b8a8,
-                            &bytes,
-                            fb.stride as usize,
-                        );
-                        pic_ref.set_paintable(Some(&tex));
+                    if is_live {
+                        let fb_arc = sess.framebuffer_arc();
+                        if let Ok(fb) = fb_arc.try_lock()
+                            && fb.dirty_gen != *gen_ref.borrow()
+                            && let (Ok(iw), Ok(ih)) =
+                                (i32::try_from(fb.width), i32::try_from(fb.height))
+                        {
+                            *gen_ref.borrow_mut() = fb.dirty_gen;
+                            let bytes = gtk4::glib::Bytes::from_owned(fb.pixels.clone());
+                            let tex = gtk4::gdk::MemoryTexture::new(
+                                iw,
+                                ih,
+                                gtk4::gdk::MemoryFormat::R8g8b8a8,
+                                &bytes,
+                                fb.stride as usize,
+                            );
+                            pic_ref.set_paintable(Some(&tex));
+                        }
                     }
                 }
                 gtk4::glib::ControlFlow::Continue
             });
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let to_u16 = |v: f64| v.clamp(0.0, f64::from(u16::MAX)) as u16;
         let motion = gtk4::EventControllerMotion::new();
         {
             let rdp_ref = Rc::clone(&active_rdp);
+            let dims_ref = Rc::clone(&rdp_remote_dims);
+            let ptr_ref = Rc::clone(&rdp_last_ptr);
+            let pic_ref = rdp_picture.clone();
             motion.connect_motion(move |_, x, y| {
                 if let Some(sess) = rdp_ref.borrow().as_ref() {
-                    let _ = sess.send(tb_rdp::RdpInputEvent::MouseMove {
-                        x: to_u16(x),
-                        y: to_u16(y),
-                    });
+                    let (rw, rh) = *dims_ref.borrow();
+                    let (rx, ry) = rdp_fitted_coords(
+                        f64::from(pic_ref.width()),
+                        f64::from(pic_ref.height()),
+                        rw,
+                        rh,
+                        x,
+                        y,
+                    );
+                    *ptr_ref.borrow_mut() = (rx, ry);
+                    let _ = sess.send(tb_rdp::RdpInputEvent::MouseMove { x: rx, y: ry });
                 }
             });
         }
         rdp_picture.add_controller(motion);
         let click = gtk4::GestureClick::new();
+        click.set_button(0);
         {
             let rdp_ref = Rc::clone(&active_rdp);
+            let dims_ref = Rc::clone(&rdp_remote_dims);
+            let ptr_ref = Rc::clone(&rdp_last_ptr);
+            let pic_ref = rdp_picture.clone();
             click.connect_pressed(move |g, _, x, y| {
+                pic_ref.grab_focus();
                 if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    let (rw, rh) = *dims_ref.borrow();
+                    let (rx, ry) = rdp_fitted_coords(
+                        f64::from(pic_ref.width()),
+                        f64::from(pic_ref.height()),
+                        rw,
+                        rh,
+                        x,
+                        y,
+                    );
+                    *ptr_ref.borrow_mut() = (rx, ry);
                     let btn = match g.current_button() {
                         2 => tb_rdp::RdpMouseButton::Middle,
                         3 => tb_rdp::RdpMouseButton::Right,
@@ -293,8 +355,8 @@ fn launch_gtk_app() -> ExitCode {
                     };
                     let _ = sess.send(tb_rdp::RdpInputEvent::MouseButton {
                         button: btn,
-                        x: to_u16(x),
-                        y: to_u16(y),
+                        x: rx,
+                        y: ry,
                         pressed: true,
                     });
                 }
@@ -302,8 +364,21 @@ fn launch_gtk_app() -> ExitCode {
         }
         {
             let rdp_ref = Rc::clone(&active_rdp);
+            let dims_ref = Rc::clone(&rdp_remote_dims);
+            let ptr_ref = Rc::clone(&rdp_last_ptr);
+            let pic_ref = rdp_picture.clone();
             click.connect_released(move |g, _, x, y| {
                 if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    let (rw, rh) = *dims_ref.borrow();
+                    let (rx, ry) = rdp_fitted_coords(
+                        f64::from(pic_ref.width()),
+                        f64::from(pic_ref.height()),
+                        rw,
+                        rh,
+                        x,
+                        y,
+                    );
+                    *ptr_ref.borrow_mut() = (rx, ry);
                     let btn = match g.current_button() {
                         2 => tb_rdp::RdpMouseButton::Middle,
                         3 => tb_rdp::RdpMouseButton::Right,
@@ -311,32 +386,98 @@ fn launch_gtk_app() -> ExitCode {
                     };
                     let _ = sess.send(tb_rdp::RdpInputEvent::MouseButton {
                         button: btn,
-                        x: to_u16(x),
-                        y: to_u16(y),
+                        x: rx,
+                        y: ry,
                         pressed: false,
                     });
                 }
             });
         }
         rdp_picture.add_controller(click);
-        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
         {
             let rdp_ref = Rc::clone(&active_rdp);
-            scroll.connect_scroll(move |_, _, dy| {
+            let ptr_ref = Rc::clone(&rdp_last_ptr);
+            scroll.connect_scroll(move |_, dx, dy| {
                 if let Some(sess) = rdp_ref.borrow().as_ref() {
-                    #[allow(clippy::cast_possible_truncation)]
-                    let delta = (dy * -120.0).clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
-                    let _ = sess.send(tb_rdp::RdpInputEvent::Wheel {
-                        vertical: true,
-                        delta,
-                        x: 0,
-                        y: 0,
-                    });
+                    let (rx, ry) = *ptr_ref.borrow();
+                    if dy.abs() > 0.01 {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let delta = (dy * -120.0).clamp(-240.0, 240.0) as i16;
+                        let _ = sess.send(tb_rdp::RdpInputEvent::Wheel {
+                            vertical: true,
+                            delta,
+                            x: rx,
+                            y: ry,
+                        });
+                    }
+                    if dx.abs() > 0.01 {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let delta = (dx * 120.0).clamp(-240.0, 240.0) as i16;
+                        let _ = sess.send(tb_rdp::RdpInputEvent::Wheel {
+                            vertical: false,
+                            delta,
+                            x: rx,
+                            y: ry,
+                        });
+                    }
+                }
+                gtk4::glib::Propagation::Stop
+            });
+        }
+        rdp_picture.add_controller(scroll);
+        let key_ctrl = gtk4::EventControllerKey::new();
+        {
+            let rdp_ref = Rc::clone(&active_rdp);
+            key_ctrl.connect_key_pressed(move |_, keyval, keycode, _| {
+                if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    if let Some((sc, ext)) = evdev_to_xt_scancode(keycode.saturating_sub(8)) {
+                        let _ = sess.send(tb_rdp::RdpInputEvent::KeyScancode {
+                            scancode: sc,
+                            extended: ext,
+                            pressed: true,
+                        });
+                        return gtk4::glib::Propagation::Stop;
+                    }
+                    if let Some(ch) = keyval.to_unicode() {
+                        let mut buf = [0u16; 2];
+                        for unit in ch.encode_utf16(&mut buf) {
+                            let _ = sess.send(tb_rdp::RdpInputEvent::KeyUnicode {
+                                code_unit: *unit,
+                                pressed: true,
+                            });
+                        }
+                        return gtk4::glib::Propagation::Stop;
+                    }
                 }
                 gtk4::glib::Propagation::Proceed
             });
         }
-        rdp_picture.add_controller(scroll);
+        {
+            let rdp_ref = Rc::clone(&active_rdp);
+            key_ctrl.connect_key_released(move |_, keyval, keycode, _| {
+                if let Some(sess) = rdp_ref.borrow().as_ref() {
+                    if let Some((sc, ext)) = evdev_to_xt_scancode(keycode.saturating_sub(8)) {
+                        let _ = sess.send(tb_rdp::RdpInputEvent::KeyScancode {
+                            scancode: sc,
+                            extended: ext,
+                            pressed: false,
+                        });
+                        return;
+                    }
+                    if let Some(ch) = keyval.to_unicode() {
+                        let mut buf = [0u16; 2];
+                        for unit in ch.encode_utf16(&mut buf) {
+                            let _ = sess.send(tb_rdp::RdpInputEvent::KeyUnicode {
+                                code_unit: *unit,
+                                pressed: false,
+                            });
+                        }
+                    }
+                }
+            });
+        }
+        rdp_picture.add_controller(key_ctrl);
         rdp_box.append(&rdp_banner);
         rdp_box.append(&rdp_picture);
         stack.add_named(&rdp_box, Some("RDP"));
@@ -389,6 +530,9 @@ fn launch_gtk_app() -> ExitCode {
             let breadcrumb_bar = breadcrumb_bar.clone();
             let stack = stack.clone();
             let active_rdp = Rc::clone(&active_rdp);
+            let last_rdp_gen = Rc::clone(&last_rdp_gen);
+            let rdp_last_resize = Rc::clone(&rdp_last_resize);
+            let rdp_was_connected = Rc::clone(&rdp_was_connected);
             let rdp_banner = rdp_banner.clone();
             let rdp_rt = Rc::clone(&rdp_rt);
             let self_ref = Rc::clone(&render_hosts);
@@ -568,6 +712,9 @@ fn launch_gtk_app() -> ExitCode {
                     };
                     let rdp_lbl = rdp_banner.clone();
                     let rdp_slot = Rc::clone(&active_rdp);
+                    let rdp_gen_c = Rc::clone(&last_rdp_gen);
+                    let rdp_res_c = Rc::clone(&rdp_last_resize);
+                    let rdp_conn_c = Rc::clone(&rdp_was_connected);
                     let rdp_rt_c = Rc::clone(&rdp_rt);
                     let host_clone = host.clone();
                     let host_summary = format!(
@@ -580,6 +727,9 @@ fn launch_gtk_app() -> ExitCode {
                     connect_btn.connect_clicked(move |_| {
                         if target_page == "RDP" {
                             rdp_lbl.set_text(&host_summary);
+                            *rdp_gen_c.borrow_mut() = u64::MAX;
+                            *rdp_res_c.borrow_mut() = (0, 0);
+                            *rdp_conn_c.borrow_mut() = false;
                             if let Some(rt) = rdp_rt_c.as_ref() {
                                 let _guard = rt.enter();
                                 let kh = LinuxWorkbenchState::default_vault_path()
@@ -1248,9 +1398,85 @@ fn launch_gtk_app() -> ExitCode {
     }
 }
 
+/// Maps widget pointer coordinates `(x, y)` inside an aspect-fitted RDP canvas
+/// to remote desktop pixel coordinates `(0..remote_w, 0..remote_h)`.
+#[cfg(any(feature = "gtk4-ui", test))]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn rdp_fitted_coords(
+    widget_w: f64,
+    widget_h: f64,
+    remote_w: u32,
+    remote_h: u32,
+    x: f64,
+    y: f64,
+) -> (u16, u16) {
+    let ctl_w = widget_w.max(1.0);
+    let ctl_h = widget_h.max(1.0);
+    let rem_w = f64::from(remote_w.max(1));
+    let rem_h = f64::from(remote_h.max(1));
+    let aspect = rem_w / rem_h;
+    let mut draw_w = ctl_w;
+    let mut draw_h = draw_w / aspect.max(0.1);
+    if draw_h > ctl_h {
+        draw_h = ctl_h;
+        draw_w = draw_h * aspect;
+    }
+    let off_x = (ctl_w - draw_w) / 2.0;
+    let off_y = (ctl_h - draw_h) / 2.0;
+    let nx = ((x - off_x) / draw_w.max(1.0)).clamp(0.0, 1.0);
+    let ny = ((y - off_y) / draw_h.max(1.0)).clamp(0.0, 1.0);
+    let max_x = f64::from(remote_w.saturating_sub(1).min(u32::from(u16::MAX)));
+    let max_y = f64::from(remote_h.saturating_sub(1).min(u32::from(u16::MAX)));
+    (
+        (nx * rem_w).round().clamp(0.0, max_x) as u16,
+        (ny * rem_h).round().clamp(0.0, max_y) as u16,
+    )
+}
+
+/// Maps a Linux evdev keycode (`xkb_keycode - 8`) to an IBM XT Set 1 `(scancode, extended)` pair.
+#[cfg(any(feature = "gtk4-ui", test))]
+fn evdev_to_xt_scancode(evdev_code: u32) -> Option<(u8, bool)> {
+    match evdev_code {
+        // Evdev 1..=83 and 87..=88 match IBM XT Set 1 scancodes 1:1.
+        1..=83 | 87..=88 => u8::try_from(evdev_code).ok().map(|sc| (sc, false)),
+        // ISO 102nd key (< > |)
+        86 => Some((0x56, false)),
+        // Extended keys (E0 prefix)
+        96 => Some((0x1C, true)),  // KP Enter
+        97 => Some((0x1D, true)),  // Right Ctrl
+        98 => Some((0x35, true)),  // KP /
+        100 => Some((0x38, true)), // Right Alt
+        102 => Some((0x47, true)), // Home
+        103 => Some((0x48, true)), // Up
+        104 => Some((0x49, true)), // Page Up
+        105 => Some((0x4B, true)), // Left
+        106 => Some((0x4D, true)), // Right
+        107 => Some((0x4F, true)), // End
+        108 => Some((0x50, true)), // Down
+        109 => Some((0x51, true)), // Page Down
+        110 => Some((0x52, true)), // Insert
+        111 => Some((0x53, true)), // Delete
+        125 => Some((0x5B, true)), // Left Super / Win
+        126 => Some((0x5C, true)), // Right Super / Win
+        127 => Some((0x5D, true)), // Menu / Apps
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rdp_coord_mapping_and_evdev_scancodes_preserve_aspect_and_modifiers() {
+        // 1280x800 fitted inside 1280x1000 leaves 100px black bar top & bottom.
+        let (x, y) = rdp_fitted_coords(1280.0, 1000.0, 1280, 800, 640.0, 500.0);
+        assert_eq!((x, y), (640, 400));
+        assert_eq!(evdev_to_xt_scancode(1), Some((0x01, false))); // Esc
+        assert_eq!(evdev_to_xt_scancode(30), Some((0x1E, false))); // A
+        assert_eq!(evdev_to_xt_scancode(105), Some((0x4B, true))); // Left arrow
+        assert_eq!(evdev_to_xt_scancode(125), Some((0x5B, true))); // Left Win
+    }
 
     #[test]
     fn linux_direct_link_enforces_safemode_pty_and_storage() {

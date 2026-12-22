@@ -1216,6 +1216,7 @@ struct MacWorkspaceRootView: View {
     @State private var fingerprints: [String: String] = [:]
     @State private var closedErrors: [String: String] = [:]
     @State private var rdpConnected: [String: Bool] = [:]
+    @State private var rdpClosed: [String: Bool] = [:]
     @State private var rdpErrors: [String: String] = [:]
     @State private var rdpNlaOverrides: [String: Bool] = [:]
     @State private var rdpReconnectToken: [String: Int] = [:]
@@ -2780,7 +2781,9 @@ struct MacWorkspaceRootView: View {
         let effectiveTls = host.rdpConfig?.enableTls ?? true
         let sessionKey = "\(primaryKey)-r\(rdpReconnectToken[primaryKey] ?? 0)"
         let isConnected = rdpConnected[sessionKey] ?? false
+        let isClosed = rdpClosed[sessionKey] ?? false
         let errorText = rdpErrors[sessionKey]
+        let isRemoteDisconnect = isClosed && (errorText == nil || errorText?.hasPrefix("Remote ") == true)
 
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -2833,8 +2836,9 @@ struct MacWorkspaceRootView: View {
                     password: state.hostPassword(for: host.id),
                     overrideNla: rdpNlaOverrides[primaryKey]
                 ) {
-                    NativeRdpCanvas(session: session) { conn, fp, err in
+                    NativeRdpCanvas(session: session) { conn, closed, fp, err in
                         if rdpConnected[sessionKey] != conn { rdpConnected[sessionKey] = conn }
+                        if rdpClosed[sessionKey] != closed { rdpClosed[sessionKey] = closed }
                         if let fp, fingerprints[primaryKey] != fp { fingerprints[primaryKey] = fp }
                         if rdpErrors[sessionKey] != err { rdpErrors[sessionKey] = err }
                     }
@@ -2842,19 +2846,23 @@ struct MacWorkspaceRootView: View {
                 }
 
                 if !isConnected {
-                    if let errorText, !errorText.isEmpty {
+                    if isClosed || (errorText != nil && !(errorText?.isEmpty ?? true)) {
+                        let cardTitle = isRemoteDisconnect ? "RDP Session Disconnected" : "RDP Connection Failed"
+                        let cardIcon = isRemoteDisconnect ? "rectangle.portrait.and.arrow.right" : "exclamationmark.triangle.fill"
+                        let cardTint = isRemoteDisconnect ? EnvironmentTier.staging.accentHex.swiftUIColor : EnvironmentTier.production.accentHex.swiftUIColor
+                        let cardDetail = (errorText?.isEmpty == false ? errorText! : "The remote RDP session was closed.")
                         VStack(alignment: .leading, spacing: 14) {
                             HStack(spacing: 10) {
                                 ZStack {
                                     Circle()
-                                        .fill(EnvironmentTier.production.accentHex.swiftUIColor.opacity(0.16))
+                                        .fill(cardTint.opacity(0.16))
                                         .frame(width: 34, height: 34)
-                                    Image(systemName: "exclamationmark.triangle.fill")
+                                    Image(systemName: cardIcon)
                                         .font(.system(size: 15))
-                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                        .foregroundStyle(cardTint)
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("RDP Connection Failed")
+                                    Text(cardTitle)
                                         .font(.system(size: 14.5, weight: .bold))
                                         .foregroundStyle(p.text.swiftUIColor)
                                     Text("\(host.username)@\(host.address):\(portString)")
@@ -2865,7 +2873,7 @@ struct MacWorkspaceRootView: View {
                             }
 
                             ScrollView {
-                                Text(errorText)
+                                Text(cardDetail)
                                     .font(.system(size: 12, design: .monospaced))
                                     .foregroundStyle(p.text.swiftUIColor)
                                     .textSelection(.enabled)
@@ -2886,7 +2894,7 @@ struct MacWorkspaceRootView: View {
                                 }
                                 .buttonStyle(TBOutlineButtonStyle(palette: p))
 
-                                if effectiveNla {
+                                if effectiveNla && !isRemoteDisconnect {
                                     Button {
                                         reconnectRdp(primaryKey: primaryKey, sessionKey: sessionKey, overrideNla: false)
                                     } label: {
@@ -2941,6 +2949,7 @@ struct MacWorkspaceRootView: View {
     private func reconnectRdp(primaryKey: String, sessionKey: String, overrideNla: Bool?) {
         backendStore.remove(key: sessionKey)
         rdpConnected.removeValue(forKey: sessionKey)
+        rdpClosed.removeValue(forKey: sessionKey)
         rdpErrors.removeValue(forKey: sessionKey)
         if let overrideNla {
             rdpNlaOverrides[primaryKey] = overrideNla

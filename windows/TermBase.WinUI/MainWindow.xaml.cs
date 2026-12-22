@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using TermBase.WinUI.Interop;
 using Windows.Security.Credentials;
+using Windows.System;
 using Windows.UI;
 
 namespace TermBase.WinUI;
@@ -16,7 +17,7 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int AppBuildNumber = 7;
+    private const int AppBuildNumber = 9;
     private const string VaultResourceName = "app.termbase.cloud";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
     private string _serverOrigin = "https://api.termbase.app";
@@ -27,6 +28,16 @@ public sealed partial class MainWindow : Window
     private string _cachedAccountEmail = "";
     private nint _rdpHandle = nint.Zero;
     private ulong _lastRdpGen = ulong.MaxValue;
+    private uint _rdpRemoteWidth = 1280;
+    private uint _rdpRemoteHeight = 800;
+    private bool _rdpConnected = false;
+    private byte _rdpPressedButton = 0;
+    private ushort _rdpLastResizeW = 0;
+    private ushort _rdpLastResizeH = 0;
+    private string _rdpLastLabel = "";
+    private string _rdpLastAddr = "";
+    private ushort _rdpLastPort = 3389;
+    private string _rdpLastUser = "";
     private WriteableBitmap? _rdpBitmap;
     private readonly DispatcherTimer _rdpTimer;
     private readonly List<JsonElement> _groups = new();
@@ -281,13 +292,21 @@ public sealed partial class MainWindow : Window
         if (string.Equals(proto, "rdp", StringComparison.OrdinalIgnoreCase))
         {
             CloseActiveRdp();
+            _rdpLastLabel = label;
+            _rdpLastAddr = addr;
+            _rdpLastPort = port == 0 ? (ushort)3389 : port;
+            _rdpLastUser = user;
+            _rdpConnected = false;
+            _rdpLastResizeW = 0;
+            _rdpLastResizeH = 0;
             MainScrollViewer.Visibility = Visibility.Collapsed;
             RdpHostPanel.Visibility = Visibility.Visible;
-            RdpBannerText.Text = $"RDP · {user}@{addr}:{port} · TLS + NLA · Connecting…";
-            _rdpHandle = NativeBridge.RdpSessionOpen(addr, port, null, user, null, 1280, 800, 1, 1);
+            RdpBannerText.Text = $"RDP · {user}@{addr}:{_rdpLastPort} · TLS + NLA · Connecting…";
+            _rdpHandle = NativeBridge.RdpSessionOpen(addr, _rdpLastPort, null, user, null, 1280, 800, 1, 1);
             if (_rdpHandle != nint.Zero)
             {
                 _rdpTimer.Start();
+                RdpFocusHost.Focus(FocusState.Programmatic);
             }
             return;
         }
@@ -306,7 +325,58 @@ public sealed partial class MainWindow : Window
             NativeBridge.RdpSessionFree(_rdpHandle);
             _rdpHandle = nint.Zero;
         }
+        _rdpConnected = false;
         _lastRdpGen = ulong.MaxValue;
+    }
+
+    private void OnRdpReconnectClick(object sender, RoutedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(_rdpLastAddr))
+        {
+            LaunchHostStatus(_rdpLastLabel, "rdp", _rdpLastAddr, _rdpLastPort, _rdpLastUser);
+        }
+    }
+
+    private void OnRdpHostSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        SendRdpResizeIfNeeded();
+    }
+
+    private void SendRdpResizeIfNeeded()
+    {
+        if (_rdpHandle == nint.Zero || !_rdpConnected) return;
+        var w = (int)Math.Floor(RdpFocusHost.ActualWidth) & ~1;
+        var h = (int)Math.Floor(RdpFocusHost.ActualHeight);
+        if (w < 320 || h < 200) return;
+        var cw = (ushort)Math.Clamp(w, 320, 7680);
+        var ch = (ushort)Math.Clamp(h, 200, 4320);
+        if (Math.Abs(cw - _rdpLastResizeW) < 16 && Math.Abs(ch - _rdpLastResizeH) < 16) return;
+        _rdpLastResizeW = cw;
+        _rdpLastResizeH = ch;
+        NativeBridge.RdpSessionResize(_rdpHandle, cw, ch);
+    }
+
+    private (ushort x, ushort y) MapRdpPoint(Windows.Foundation.Point pt)
+    {
+        var ctlW = Math.Max(1.0, RdpImage.ActualWidth);
+        var ctlH = Math.Max(1.0, RdpImage.ActualHeight);
+        var remW = Math.Max(1.0, _rdpRemoteWidth);
+        var remH = Math.Max(1.0, _rdpRemoteHeight);
+        var aspect = remW / remH;
+        var drawW = ctlW;
+        var drawH = drawW / Math.Max(0.1, aspect);
+        if (drawH > ctlH)
+        {
+            drawH = ctlH;
+            drawW = drawH * aspect;
+        }
+        var offX = (ctlW - drawW) / 2.0;
+        var offY = (ctlH - drawH) / 2.0;
+        var nx = Math.Clamp((pt.X - offX) / Math.Max(1.0, drawW), 0.0, 1.0);
+        var ny = Math.Clamp((pt.Y - offY) / Math.Max(1.0, drawH), 0.0, 1.0);
+        var rx = (ushort)Math.Clamp((int)Math.Round(nx * remW), 0, Math.Max(0, (int)_rdpRemoteWidth - 1));
+        var ry = (ushort)Math.Clamp((int)Math.Round(ny * remH), 0, Math.Max(0, (int)_rdpRemoteHeight - 1));
+        return (rx, ry);
     }
 
     private unsafe void OnRdpFrameTick(object? sender, object e)
@@ -315,14 +385,55 @@ public sealed partial class MainWindow : Window
         var status = NativeBridge.ConsumeString(NativeBridge.RdpSessionStatusJson(_rdpHandle));
         if (!string.IsNullOrEmpty(status))
         {
-            RdpBannerText.Text = $"RDP · {status}";
+            try
+            {
+                using var doc = JsonDocument.Parse(status);
+                var root = doc.RootElement;
+                var connected = root.TryGetProperty("connected", out var cEl) && cEl.GetBoolean();
+                var closed = root.TryGetProperty("closed", out var clEl) && clEl.GetBoolean();
+                var err = root.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String ? errEl.GetString() : null;
+                var fp = root.TryGetProperty("cert_fingerprint", out var fpEl) && fpEl.ValueKind == JsonValueKind.String ? fpEl.GetString() : null;
+                if (root.TryGetProperty("width", out var wEl) && wEl.TryGetUInt32(out var rw) && rw > 0) _rdpRemoteWidth = rw;
+                if (root.TryGetProperty("height", out var hEl) && hEl.TryGetUInt32(out var rh) && rh > 0) _rdpRemoteHeight = rh;
+                var wasConnected = _rdpConnected;
+                _rdpConnected = connected && !closed;
+                if (_rdpConnected && !wasConnected)
+                {
+                    RdpFocusHost.Focus(FocusState.Programmatic);
+                    SendRdpResizeIfNeeded();
+                }
+                if (!string.IsNullOrEmpty(err))
+                {
+                    RdpBannerText.Text = $"RDP Disconnected · {err}";
+                }
+                else if (closed)
+                {
+                    RdpBannerText.Text = "RDP Session Disconnected · Click Reconnect to resume.";
+                }
+                else if (_rdpConnected)
+                {
+                    RdpBannerText.Text = $"RDP · {_rdpLastUser}@{_rdpLastAddr}:{_rdpLastPort} · {_rdpRemoteWidth}×{_rdpRemoteHeight}{(fp is not null ? $" · {fp}" : "")}";
+                }
+                if (closed)
+                {
+                    _rdpTimer.Stop();
+                    return;
+                }
+            }
+            catch
+            {
+                RdpBannerText.Text = $"RDP · {status}";
+            }
         }
+        if (!_rdpConnected) return;
         var lease = NativeBridge.RdpSessionLockFrame(_rdpHandle);
         try
         {
             if (lease.Pixels == nint.Zero || lease.Width == 0 || lease.Height == 0 || lease.DirtyGen == _lastRdpGen)
                 return;
             _lastRdpGen = lease.DirtyGen;
+            _rdpRemoteWidth = lease.Width;
+            _rdpRemoteHeight = lease.Height;
             if (_rdpBitmap is null || _rdpBitmap.PixelWidth != (int)lease.Width || _rdpBitmap.PixelHeight != (int)lease.Height)
             {
                 _rdpBitmap = new WriteableBitmap((int)lease.Width, (int)lease.Height);
@@ -350,31 +461,159 @@ public sealed partial class MainWindow : Window
 
     private void OnRdpPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (_rdpHandle == nint.Zero) return;
-        var pt = e.GetCurrentPoint(RdpImage).Position;
-        NativeBridge.RdpSessionSendMouse(_rdpHandle, 0, (ushort)Math.Clamp(pt.X, 0, 65535), (ushort)Math.Clamp(pt.Y, 0, 65535), 0, 0);
+        if (_rdpHandle == nint.Zero || !_rdpConnected) return;
+        var (rx, ry) = MapRdpPoint(e.GetCurrentPoint(RdpImage).Position);
+        NativeBridge.RdpSessionSendMouse(_rdpHandle, 0, rx, ry, 0, 0);
     }
 
     private void OnRdpPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_rdpHandle == nint.Zero) return;
+        if (_rdpHandle == nint.Zero || !_rdpConnected) return;
+        RdpFocusHost.Focus(FocusState.Programmatic);
         var cp = e.GetCurrentPoint(RdpImage);
+        var (rx, ry) = MapRdpPoint(cp.Position);
         byte btn = cp.Properties.IsRightButtonPressed ? (byte)2 : (cp.Properties.IsMiddleButtonPressed ? (byte)1 : (byte)0);
-        NativeBridge.RdpSessionSendMouse(_rdpHandle, 1, (ushort)Math.Clamp(cp.Position.X, 0, 65535), (ushort)Math.Clamp(cp.Position.Y, 0, 65535), btn, 0);
+        _rdpPressedButton = btn;
+        NativeBridge.RdpSessionSendMouse(_rdpHandle, 1, rx, ry, btn, 0);
     }
 
     private void OnRdpPointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        if (_rdpHandle == nint.Zero) return;
-        var pt = e.GetCurrentPoint(RdpImage).Position;
-        NativeBridge.RdpSessionSendMouse(_rdpHandle, 2, (ushort)Math.Clamp(pt.X, 0, 65535), (ushort)Math.Clamp(pt.Y, 0, 65535), 0, 0);
+        if (_rdpHandle == nint.Zero || !_rdpConnected) return;
+        var cp = e.GetCurrentPoint(RdpImage);
+        var (rx, ry) = MapRdpPoint(cp.Position);
+        var btn = cp.Properties.PointerUpdateKind switch
+        {
+            Microsoft.UI.Input.PointerUpdateKind.RightButtonReleased => (byte)2,
+            Microsoft.UI.Input.PointerUpdateKind.MiddleButtonReleased => (byte)1,
+            Microsoft.UI.Input.PointerUpdateKind.LeftButtonReleased => (byte)0,
+            _ => _rdpPressedButton
+        };
+        NativeBridge.RdpSessionSendMouse(_rdpHandle, 2, rx, ry, btn, 0);
     }
 
     private void OnRdpPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (_rdpHandle == nint.Zero) return;
+        if (_rdpHandle == nint.Zero || !_rdpConnected) return;
         var cp = e.GetCurrentPoint(RdpImage);
-        NativeBridge.RdpSessionSendMouse(_rdpHandle, 3, (ushort)Math.Clamp(cp.Position.X, 0, 65535), (ushort)Math.Clamp(cp.Position.Y, 0, 65535), 0, (short)Math.Clamp(cp.Properties.MouseWheelDelta, short.MinValue, short.MaxValue));
+        var (rx, ry) = MapRdpPoint(cp.Position);
+        var kind = cp.Properties.IsHorizontalMouseWheel ? (byte)4 : (byte)3;
+        NativeBridge.RdpSessionSendMouse(_rdpHandle, kind, rx, ry, 0, (short)Math.Clamp(cp.Properties.MouseWheelDelta, -240, 240));
+    }
+
+    private void OnRdpKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_rdpHandle == nint.Zero || !_rdpConnected) return;
+        if (TryMapVirtualKeyToXt(e.Key, out var sc, out var ext))
+        {
+            NativeBridge.RdpSessionSendKey(_rdpHandle, sc, ext, 1);
+            e.Handled = true;
+        }
+    }
+
+    private void OnRdpKeyUp(object sender, KeyRoutedEventArgs e)
+    {
+        if (_rdpHandle == nint.Zero || !_rdpConnected) return;
+        if (TryMapVirtualKeyToXt(e.Key, out var sc, out var ext))
+        {
+            NativeBridge.RdpSessionSendKey(_rdpHandle, sc, ext, 0);
+            e.Handled = true;
+        }
+    }
+
+    private static bool TryMapVirtualKeyToXt(VirtualKey key, out byte scancode, out byte extended)
+    {
+        extended = 0;
+        switch (key)
+        {
+            case VirtualKey.Escape: scancode = 0x01; return true;
+            case VirtualKey.Number1: scancode = 0x02; return true;
+            case VirtualKey.Number2: scancode = 0x03; return true;
+            case VirtualKey.Number3: scancode = 0x04; return true;
+            case VirtualKey.Number4: scancode = 0x05; return true;
+            case VirtualKey.Number5: scancode = 0x06; return true;
+            case VirtualKey.Number6: scancode = 0x07; return true;
+            case VirtualKey.Number7: scancode = 0x08; return true;
+            case VirtualKey.Number8: scancode = 0x09; return true;
+            case VirtualKey.Number9: scancode = 0x0A; return true;
+            case VirtualKey.Number0: scancode = 0x0B; return true;
+            case VirtualKey.Back: scancode = 0x0E; return true;
+            case VirtualKey.Tab: scancode = 0x0F; return true;
+            case VirtualKey.Q: scancode = 0x10; return true;
+            case VirtualKey.W: scancode = 0x11; return true;
+            case VirtualKey.E: scancode = 0x12; return true;
+            case VirtualKey.R: scancode = 0x13; return true;
+            case VirtualKey.T: scancode = 0x14; return true;
+            case VirtualKey.Y: scancode = 0x15; return true;
+            case VirtualKey.U: scancode = 0x16; return true;
+            case VirtualKey.I: scancode = 0x17; return true;
+            case VirtualKey.O: scancode = 0x18; return true;
+            case VirtualKey.P: scancode = 0x19; return true;
+            case VirtualKey.Enter: scancode = 0x1C; return true;
+            case VirtualKey.Control:
+            case VirtualKey.LeftControl: scancode = 0x1D; return true;
+            case VirtualKey.RightControl: scancode = 0x1D; extended = 1; return true;
+            case VirtualKey.A: scancode = 0x1E; return true;
+            case VirtualKey.S: scancode = 0x1F; return true;
+            case VirtualKey.D: scancode = 0x20; return true;
+            case VirtualKey.F: scancode = 0x21; return true;
+            case VirtualKey.G: scancode = 0x22; return true;
+            case VirtualKey.H: scancode = 0x23; return true;
+            case VirtualKey.J: scancode = 0x24; return true;
+            case VirtualKey.K: scancode = 0x25; return true;
+            case VirtualKey.L: scancode = 0x26; return true;
+            case VirtualKey.Shift:
+            case VirtualKey.LeftShift: scancode = 0x2A; return true;
+            case VirtualKey.RightShift: scancode = 0x36; return true;
+            case VirtualKey.Z: scancode = 0x2C; return true;
+            case VirtualKey.X: scancode = 0x2D; return true;
+            case VirtualKey.C: scancode = 0x2E; return true;
+            case VirtualKey.V: scancode = 0x2F; return true;
+            case VirtualKey.B: scancode = 0x30; return true;
+            case VirtualKey.N: scancode = 0x31; return true;
+            case VirtualKey.M: scancode = 0x32; return true;
+            case VirtualKey.Menu:
+            case VirtualKey.LeftMenu: scancode = 0x38; return true;
+            case VirtualKey.RightMenu: scancode = 0x38; extended = 1; return true;
+            case VirtualKey.Space: scancode = 0x39; return true;
+            case VirtualKey.CapitalLock: scancode = 0x3A; return true;
+            case VirtualKey.F1: scancode = 0x3B; return true;
+            case VirtualKey.F2: scancode = 0x3C; return true;
+            case VirtualKey.F3: scancode = 0x3D; return true;
+            case VirtualKey.F4: scancode = 0x3E; return true;
+            case VirtualKey.F5: scancode = 0x3F; return true;
+            case VirtualKey.F6: scancode = 0x40; return true;
+            case VirtualKey.F7: scancode = 0x41; return true;
+            case VirtualKey.F8: scancode = 0x42; return true;
+            case VirtualKey.F9: scancode = 0x43; return true;
+            case VirtualKey.F10: scancode = 0x44; return true;
+            case VirtualKey.F11: scancode = 0x57; return true;
+            case VirtualKey.F12: scancode = 0x58; return true;
+            case VirtualKey.Home: scancode = 0x47; extended = 1; return true;
+            case VirtualKey.Up: scancode = 0x48; extended = 1; return true;
+            case VirtualKey.PageUp: scancode = 0x49; extended = 1; return true;
+            case VirtualKey.Left: scancode = 0x4B; extended = 1; return true;
+            case VirtualKey.Right: scancode = 0x4D; extended = 1; return true;
+            case VirtualKey.End: scancode = 0x4F; extended = 1; return true;
+            case VirtualKey.Down: scancode = 0x50; extended = 1; return true;
+            case VirtualKey.PageDown: scancode = 0x51; extended = 1; return true;
+            case VirtualKey.Insert: scancode = 0x52; extended = 1; return true;
+            case VirtualKey.Delete: scancode = 0x53; extended = 1; return true;
+            case VirtualKey.LeftWindows: scancode = 0x5B; extended = 1; return true;
+            case VirtualKey.RightWindows: scancode = 0x5C; extended = 1; return true;
+            case (VirtualKey)0xBD: scancode = 0x0C; return true; // - _
+            case (VirtualKey)0xBB: scancode = 0x0D; return true; // = +
+            case (VirtualKey)0xDB: scancode = 0x1A; return true; // [ {
+            case (VirtualKey)0xDD: scancode = 0x1B; return true; // ] }
+            case (VirtualKey)0xDC: scancode = 0x2B; return true; // \ |
+            case (VirtualKey)0xBA: scancode = 0x27; return true; // ; :
+            case (VirtualKey)0xDE: scancode = 0x28; return true; // ' "
+            case (VirtualKey)0xC0: scancode = 0x29; return true; // ` ~
+            case (VirtualKey)0xBC: scancode = 0x33; return true; // , <
+            case (VirtualKey)0xBE: scancode = 0x34; return true; // . >
+            case (VirtualKey)0xBF: scancode = 0x35; return true; // / ?
+            default: scancode = 0; return false;
+        }
     }
 
     private void OnNavClick(object sender, RoutedEventArgs e)

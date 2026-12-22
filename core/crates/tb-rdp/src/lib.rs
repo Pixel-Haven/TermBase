@@ -32,12 +32,14 @@ use ironrdp::cliprdr::pdu::{
     OwnedFormatDataResponse,
 };
 use ironrdp::cliprdr::{Client as CliprdrClientRole, Cliprdr};
+use ironrdp::connector::connection_activation::ConnectionActivationState;
 use ironrdp::connector::{
     ClientConnector, ClientConnectorState, Config as ConnectorConfig, ConnectionResult,
     Credentials, DesktopSize, Sequence as _,
 };
 use ironrdp::core::WriteBuf;
 use ironrdp::displaycontrol::client::DisplayControlClient;
+use ironrdp::displaycontrol::pdu::MonitorLayoutEntry;
 use ironrdp::dvc::DrdynvcClient;
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::input::{
@@ -48,8 +50,11 @@ use ironrdp::pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp::pdu::nego::SecurityProtocol;
 use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
+use ironrdp::pdu::rdp::multitransport::MultitransportResponsePdu;
 use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp::session::{
+    ActiveStage, ActiveStageBuilder, ActiveStageOutput, GracefulDisconnectReason,
+};
 use ironrdp_async::{FramedWrite as _, connect_begin, mark_as_upgraded, single_sequence_step};
 use ironrdp_tls::{
     CertificateValidation, TlsStream, upgrade_with_certificate_validation_callback_for_endpoint,
@@ -465,7 +470,7 @@ impl RdpSession {
                         cmd_rx,
                         fb_bg,
                         clip_bg,
-                        conn_bg,
+                        Arc::clone(&conn_bg),
                         cert_fp_bg,
                     )
                     .await;
@@ -474,6 +479,7 @@ impl RdpSession {
                     {
                         *g = Some(e.to_string());
                     }
+                    conn_bg.store(false, Ordering::Release);
                     closed_bg.store(true, Ordering::Release);
                 });
             });
@@ -521,9 +527,11 @@ impl RdpSession {
             .framebuffer
             .lock()
             .map_or((0, 0), |fb| (fb.width, fb.height));
+        let closed = self.closed.load(Ordering::Acquire);
+        let connected = !closed && self.connected.load(Ordering::Acquire);
         RdpSessionStatus {
-            connected: self.connected.load(Ordering::Acquire),
-            closed: self.closed.load(Ordering::Acquire),
+            connected,
+            closed,
             width,
             height,
             cert_fingerprint: self.cert_fingerprint.lock().ok().and_then(|g| g.clone()),
@@ -537,15 +545,16 @@ impl RdpSession {
     }
 }
 
-/// Clamps requested desktop width/height into safe protocol bounds.
+/// Clamps requested desktop width/height into safe MS-RDPEDISP protocol bounds (even width).
 pub const fn clamp_desktop_size(width: u16, height: u16) -> (u16, u16) {
-    let w = if width < MIN_DESKTOP_WIDTH {
+    let raw_w = if width < MIN_DESKTOP_WIDTH {
         MIN_DESKTOP_WIDTH
     } else if width > MAX_DESKTOP_WIDTH {
         MAX_DESKTOP_WIDTH
     } else {
         width
     };
+    let w = raw_w & !1;
     let h = if height < MIN_DESKTOP_HEIGHT {
         MIN_DESKTOP_HEIGHT
     } else if height > MAX_DESKTOP_HEIGHT {
@@ -974,7 +983,6 @@ fn build_rdp_auth_attempts(
         return vec![
             RdpAuthAttempt::credssp("CredSSP/NTLM+CBT (qualified)", qacct, opt_dom, false, true),
             RdpAuthAttempt::credssp("CredSSP/SPNEGO+CBT (qualified)", qacct, opt_dom, true, true),
-            RdpAuthAttempt::credssp("CredSSP/NTLM (qualified)", qacct, opt_dom, false, false),
         ];
     }
 
@@ -994,18 +1002,13 @@ fn build_rdp_auth_attempts(
                 true,
                 true,
             ),
-            RdpAuthAttempt::credssp(
-                "CredSSP/NTLM (explicit domain)",
-                user,
-                Some(explicit_dom),
-                false,
-                false,
-            ),
         ];
     }
 
     if user.contains('@') {
         if is_consumer_microsoft_account(user) {
+            // Keep attempts lean (max 2) so a wrong/stale password cannot trip
+            // Windows 11's default 10-attempt account lockout threshold in 2 clicks.
             return vec![
                 RdpAuthAttempt::credssp(
                     "CredSSP/NTLM+CBT (MicrosoftAccount)",
@@ -1015,34 +1018,10 @@ fn build_rdp_auth_attempts(
                     true,
                 ),
                 RdpAuthAttempt::credssp("CredSSP/NTLM+CBT (UPN)", user, None, false, true),
-                RdpAuthAttempt::credssp(
-                    "CredSSP/SPNEGO+CBT (MicrosoftAccount)",
-                    user,
-                    Some("MicrosoftAccount"),
-                    true,
-                    true,
-                ),
-                RdpAuthAttempt::credssp("CredSSP/SPNEGO+CBT (UPN)", user, None, true, true),
-                RdpAuthAttempt::credssp(
-                    "CredSSP/NTLM+CBT (MICROSOFTACCOUNT)",
-                    user,
-                    Some("MICROSOFTACCOUNT"),
-                    false,
-                    true,
-                ),
-                RdpAuthAttempt::credssp_server_domain("CredSSP/NTLM+CBT (ServerDomain)", user),
-                RdpAuthAttempt::credssp(
-                    "CredSSP/NTLM no-CBT (MicrosoftAccount)",
-                    user,
-                    Some("MicrosoftAccount"),
-                    false,
-                    false,
-                ),
             ];
         }
         return vec![
             RdpAuthAttempt::credssp("CredSSP/NTLM+CBT (UPN)", user, None, false, true),
-            RdpAuthAttempt::credssp("CredSSP/SPNEGO+CBT (UPN)", user, None, true, true),
             RdpAuthAttempt::credssp(
                 "CredSSP/NTLM+CBT (MicrosoftAccount)",
                 user,
@@ -1050,22 +1029,12 @@ fn build_rdp_auth_attempts(
                 false,
                 true,
             ),
-            RdpAuthAttempt::credssp(
-                "CredSSP/SPNEGO+CBT (MicrosoftAccount)",
-                user,
-                Some("MicrosoftAccount"),
-                true,
-                true,
-            ),
-            RdpAuthAttempt::credssp("CredSSP/NTLM no-CBT (UPN)", user, None, false, false),
         ];
     }
 
     vec![
         RdpAuthAttempt::credssp("CredSSP/NTLM+CBT", user, None, false, true),
-        RdpAuthAttempt::credssp("CredSSP/SPNEGO+CBT", user, None, true, true),
         RdpAuthAttempt::credssp_server_domain("CredSSP/NTLM+CBT (ServerDomain)", user),
-        RdpAuthAttempt::credssp("CredSSP/NTLM no-CBT", user, None, false, false),
     ]
 }
 
@@ -1533,6 +1502,16 @@ async fn run_rdp_loop(
     };
 
     let activation_factory = conn_result.activation_factory.clone();
+    let io_channel_id = conn_result.io_channel_id;
+    let user_channel_id = conn_result.user_channel_id;
+    let mut refresh_rect_support = conn_result.refresh_rect_support;
+    let mut suppress_output_support = conn_result.suppress_output_support;
+    let mut last_sent_resize: (u32, u32) = (
+        u32::from(conn_result.desktop_size.width),
+        u32::from(conn_result.desktop_size.height),
+    );
+    let mut pending_resize: Option<(u32, u32)> = None;
+
     let mut image = DecodedImage::new(
         PixelFormat::RgbA32,
         conn_result.desktop_size.width,
@@ -1544,8 +1523,8 @@ async fn run_rdp_loop(
 
     let mut stage: ActiveStage = ActiveStageBuilder {
         static_channels: conn_result.static_channels,
-        user_channel_id: conn_result.user_channel_id,
-        io_channel_id: conn_result.io_channel_id,
+        user_channel_id,
+        io_channel_id,
         message_channel_id: conn_result.message_channel_id,
         share_id: conn_result.share_id,
         compression_type: conn_result.compression_type,
@@ -1557,37 +1536,106 @@ async fn run_rdp_loop(
     connected.store(true, Ordering::Release);
     let mut input_db = InputDatabase::new();
     let (mut reader, mut writer) = split_tokio_framed(framed);
+    let mut disconnect_reason: Option<String> = None;
 
     loop {
         let mut needs_reactivation = false;
+        let mut should_exit = false;
         tokio::select! {
             pdu_res = reader.read_pdu() => {
                 let (action, payload) = match pdu_res {
                     Ok(v) => v,
-                    Err(e) => return Err(rdp_err(format!("RDP read error: {e}"))),
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::UnexpectedEof
+                            || e.kind() == std::io::ErrorKind::ConnectionReset
+                            || e.kind() == std::io::ErrorKind::BrokenPipe
+                        {
+                            disconnect_reason = Some(
+                                "Remote PC closed the RDP connection (another user may have signed in locally).".to_owned(),
+                            );
+                            break;
+                        }
+                        return Err(rdp_err(format!("RDP read error: {e}")));
+                    }
                 };
                 let outputs = stage
-                    .process(&mut image, action, &payload, None)
+                    .process(&mut image, action, &payload, reader.last_read_at())
                     .map_err(|e| rdp_err(format!("RDP active stage error: {}", format_error_chain(&e))))?;
-                let mut should_exit = false;
+                let mut fb_dirty = false;
                 for out in outputs {
                     match out {
                         ActiveStageOutput::ResponseFrame(frame) => {
-                            writer.write_all(&frame).await.map_err(|e| rdp_err(format!("RDP write error: {e}")))?;
+                            if !frame.is_empty() {
+                                writer
+                                    .write_all(&frame)
+                                    .await
+                                    .map_err(|e| rdp_err(format!("RDP write error: {e}")))?;
+                            }
                         }
                         ActiveStageOutput::GraphicsUpdate(_) => {
-                            if let Ok(mut fb) = framebuffer.lock() {
-                                fb.update_from_decoded(&image);
+                            fb_dirty = true;
+                        }
+                        ActiveStageOutput::MultitransportRequest(req) => {
+                            let resp = MultitransportResponsePdu::abort(req.request_id);
+                            if let Ok(frame) = stage.encode_multitransport_response(&resp)
+                                && !frame.is_empty()
+                            {
+                                writer
+                                    .write_all(&frame)
+                                    .await
+                                    .map_err(|e| rdp_err(format!("RDP multitransport write error: {e}")))?;
                             }
                         }
                         ActiveStageOutput::DeactivateAll => {
                             needs_reactivation = true;
                         }
-                        ActiveStageOutput::Terminate(_) => {
+                        ActiveStageOutput::Terminate(reason) => {
+                            let info = stage.take_server_error_info();
+                            disconnect_reason = format_disconnect_reason(reason, info.as_ref());
                             should_exit = true;
                         }
                         _ => {}
                     }
+                }
+                if stage.take_graphics_output_reset().is_some() {
+                    fb_dirty = true;
+                }
+                if fb_dirty && let Ok(mut fb) = framebuffer.lock() {
+                    fb.update_from_decoded(&image);
+                }
+                if !should_exit
+                    && !needs_reactivation
+                    && stage.take_bitmap_recovery_request()
+                    && let Ok(frames) = stage.request_full_redraw(
+                        image.width(),
+                        image.height(),
+                        refresh_rect_support,
+                        suppress_output_support,
+                    )
+                {
+                    for frame in frames {
+                        if !frame.is_empty() {
+                            writer
+                                .write_all(&frame)
+                                .await
+                                .map_err(|e| rdp_err(format!("RDP redraw write error: {e}")))?;
+                        }
+                    }
+                }
+                if !should_exit
+                    && !needs_reactivation
+                    && let Some((pw, ph)) = pending_resize
+                    && stage.display_control_ready() == Some(true)
+                    && let Some(Ok(frame)) = stage.encode_resize(pw, ph, None, None)
+                {
+                    if !frame.is_empty() {
+                        writer
+                            .write_all(&frame)
+                            .await
+                            .map_err(|e| rdp_err(format!("RDP resize write error: {e}")))?;
+                    }
+                    last_sent_resize = (pw, ph);
+                    pending_resize = None;
                 }
                 if should_exit {
                     break;
@@ -1606,52 +1654,131 @@ async fn run_rdp_loop(
                     };
                     if let Ok(msgs) = svc_res
                         && let Ok(frame) = stage.process_svc_processor_messages(msgs)
+                        && !frame.is_empty()
                     {
-                        let _ = writer.write_all(&frame).await;
+                        writer
+                            .write_all(&frame)
+                            .await
+                            .map_err(|e| rdp_err(format!("RDP clipboard write error: {e}")))?;
                     }
                 }
             }
             ev = cmd_rx.recv() => {
-                match ev {
-                    Some(RdpInputEvent::Close) | None => {
-                        if let Ok(outs) = stage.graceful_shutdown() {
-                            for out in outs {
-                                if let ActiveStageOutput::ResponseFrame(frame) = out {
-                                    let _ = writer.write_all(&frame).await;
+                // Drain a small burst of queued input events, coalescing consecutive MouseMove
+                // events so fast pointer movement stays responsive without starving PDU reads.
+                let mut batch = Vec::with_capacity(16);
+                if let Some(first) = ev {
+                    batch.push(first);
+                    while batch.len() < 16 {
+                        match cmd_rx.try_recv() {
+                            Ok(next) => {
+                                if matches!(
+                                    (batch.last(), &next),
+                                    (
+                                        Some(RdpInputEvent::MouseMove { .. }),
+                                        RdpInputEvent::MouseMove { .. }
+                                    )
+                                ) {
+                                    if let Some(slot) = batch.last_mut() {
+                                        *slot = next;
+                                    }
+                                } else {
+                                    batch.push(next);
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                } else {
+                    batch.push(RdpInputEvent::Close);
+                }
+
+                let mut fp_batch = Vec::new();
+                for item in batch {
+                    match item {
+                        RdpInputEvent::Close => {
+                            if let Ok(outs) = stage.graceful_shutdown() {
+                                for out in outs {
+                                    if let ActiveStageOutput::ResponseFrame(frame) = out
+                                        && !frame.is_empty()
+                                    {
+                                        let _ = writer.write_all(&frame).await;
+                                    }
+                                }
+                            }
+                            should_exit = true;
+                            break;
+                        }
+                        RdpInputEvent::Resize { width: nw, height: nh } => {
+                            let (cw, ch) = clamp_desktop_size(nw, nh);
+                            let (adj_w, adj_h) = MonitorLayoutEntry::adjust_display_size(
+                                u32::from(cw),
+                                u32::from(ch),
+                            );
+                            if (adj_w, adj_h) != last_sent_resize {
+                                if let Some(res) = stage.encode_resize(adj_w, adj_h, None, None) {
+                                    if let Ok(frame) = res && !frame.is_empty() {
+                                        writer
+                                            .write_all(&frame)
+                                            .await
+                                            .map_err(|e| rdp_err(format!("RDP resize write error: {e}")))?;
+                                    }
+                                    last_sent_resize = (adj_w, adj_h);
+                                    pending_resize = None;
+                                } else {
+                                    pending_resize = Some((adj_w, adj_h));
                                 }
                             }
                         }
-                        break;
-                    }
-                    Some(RdpInputEvent::Resize { width: nw, height: nh }) => {
-                        let (cw, ch) = clamp_desktop_size(nw, nh);
-                        if let Some(Ok(frame)) = stage.encode_resize(u32::from(cw), u32::from(ch), None, None) {
-                            let _ = writer.write_all(&frame).await;
-                        }
-                    }
-                    Some(RdpInputEvent::SetClipboardText(text)) => {
-                        if let Ok(mut slot) = local_clip_text.lock() {
-                            *slot = Some(text);
-                        }
-                        if let Some(cliprdr) = stage.get_svc_processor_mut::<Cliprdr<CliprdrClientRole>>()
-                            && let Ok(msgs) = cliprdr.initiate_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)])
-                            && let Ok(frame) = stage.process_svc_processor_messages(msgs)
-                        {
-                            let _ = writer.write_all(&frame).await;
-                        }
-                    }
-                    Some(input_ev) => {
-                        let fp_events = apply_input_event(&mut input_db, &input_ev);
-                        if !fp_events.is_empty()
-                            && let Ok(outs) = stage.process_fastpath_input(&mut image, &fp_events)
-                        {
-                            for out in outs {
-                                if let ActiveStageOutput::ResponseFrame(frame) = out {
-                                    let _ = writer.write_all(&frame).await;
-                                }
+                        RdpInputEvent::SetClipboardText(text) => {
+                            if let Ok(mut slot) = local_clip_text.lock() {
+                                *slot = Some(text);
+                            }
+                            if let Some(cliprdr) = stage.get_svc_processor_mut::<Cliprdr<CliprdrClientRole>>()
+                                && let Ok(msgs) = cliprdr.initiate_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)])
+                                && let Ok(frame) = stage.process_svc_processor_messages(msgs)
+                                && !frame.is_empty()
+                            {
+                                writer
+                                    .write_all(&frame)
+                                    .await
+                                    .map_err(|e| rdp_err(format!("RDP clipboard write error: {e}")))?;
                             }
                         }
+                        input_ev => {
+                            fp_batch.extend(apply_input_event(&mut input_db, &input_ev));
+                        }
                     }
+                }
+
+                if !fp_batch.is_empty() {
+                    let outs = stage
+                        .process_fastpath_input(&mut image, &fp_batch)
+                        .map_err(|e| rdp_err(format!("RDP input encode error: {}", format_error_chain(&e))))?;
+                    let mut fb_dirty = false;
+                    for out in outs {
+                        match out {
+                            ActiveStageOutput::ResponseFrame(frame) => {
+                                if !frame.is_empty() {
+                                    writer
+                                        .write_all(&frame)
+                                        .await
+                                        .map_err(|e| rdp_err(format!("RDP input write error: {e}")))?;
+                                }
+                            }
+                            ActiveStageOutput::GraphicsUpdate(_) => {
+                                fb_dirty = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if fb_dirty && let Ok(mut fb) = framebuffer.lock() {
+                        fb.update_from_decoded(&image);
+                    }
+                }
+
+                if should_exit {
+                    break;
                 }
             }
         }
@@ -1660,7 +1787,9 @@ async fn run_rdp_loop(
             let mut framed_react = unsplit_tokio_framed(reader, writer);
             let mut activation = activation_factory.create();
             let mut react_buf = WriteBuf::new();
-            while activation.next_pdu_hint().is_some() {
+            // Drive the full Deactivation-Reactivation Sequence (CapabilitiesExchange +
+            // ConnectionFinalization including no-input SendSynchronize/Control/FontList steps).
+            while !activation.state().is_terminal() {
                 single_sequence_step(&mut framed_react, &mut activation, &mut react_buf)
                     .await
                     .map_err(|e| {
@@ -1670,25 +1799,47 @@ async fn run_rdp_loop(
                         ))
                     })?;
             }
-            if let ironrdp::connector::connection_activation::ConnectionActivationState::Finalized {
-                desktop_size,
-                share_id,
-                enable_server_pointer,
-                pointer_software_rendering,
-                ..
-            } = activation.connection_activation_state()
-            {
-                image = DecodedImage::new(
-                    PixelFormat::RgbA32,
-                    desktop_size.width,
-                    desktop_size.height,
-                );
-                if let Ok(mut fb) = framebuffer.lock() {
-                    fb.update_from_decoded(&image);
+            match activation.connection_activation_state() {
+                ConnectionActivationState::Finalized {
+                    desktop_size,
+                    share_id,
+                    static_channel_chunk_size,
+                    enable_server_pointer,
+                    pointer_software_rendering,
+                    refresh_rect_support: new_refresh,
+                    suppress_output_support: new_suppress,
+                    ..
+                } => {
+                    refresh_rect_support = new_refresh;
+                    suppress_output_support = new_suppress;
+                    last_sent_resize = (
+                        u32::from(desktop_size.width),
+                        u32::from(desktop_size.height),
+                    );
+                    image = DecodedImage::new(
+                        PixelFormat::RgbA32,
+                        desktop_size.width,
+                        desktop_size.height,
+                    );
+                    if let Ok(mut fb) = framebuffer.lock() {
+                        fb.update_from_decoded(&image);
+                    }
+                    let _ = stage.reactivate(
+                        io_channel_id,
+                        user_channel_id,
+                        share_id,
+                        enable_server_pointer,
+                        pointer_software_rendering,
+                        static_channel_chunk_size,
+                    );
+                    input_db = InputDatabase::new();
                 }
-                stage.set_share_id(share_id);
-                stage.set_enable_server_pointer(enable_server_pointer);
-                let _ = pointer_software_rendering;
+                ConnectionActivationState::Redirected { .. } => {
+                    return Err(rdp_err(
+                        "RDP server requested session redirection during reactivation",
+                    ));
+                }
+                _ => {}
             }
             let (new_reader, new_writer) = split_tokio_framed(framed_react);
             reader = new_reader;
@@ -1697,7 +1848,35 @@ async fn run_rdp_loop(
     }
 
     let _ = unsplit_tokio_framed(reader, writer);
+    if let Some(reason) = disconnect_reason {
+        return Err(rdp_err(reason));
+    }
     Ok(())
+}
+
+fn format_disconnect_reason(
+    reason: GracefulDisconnectReason,
+    server_error_info: Option<&ironrdp::pdu::rdp::server_error_info::ErrorInfo>,
+) -> Option<String> {
+    if let Some(info) = server_error_info {
+        let desc = info.description();
+        if !desc.is_empty() {
+            return Some(format!("Remote session disconnected: {desc}"));
+        }
+    }
+    match reason {
+        GracefulDisconnectReason::UserInitiated => None,
+        GracefulDisconnectReason::ServerInitiated => Some(
+            "Remote session ended by host (another user signed in locally or the session was disconnected).".to_owned(),
+        ),
+        GracefulDisconnectReason::Other(desc) => {
+            if desc.is_empty() {
+                Some("Remote session disconnected by server.".to_owned())
+            } else {
+                Some(format!("Remote session disconnected: {desc}"))
+            }
+        }
+    }
 }
 
 /// Checks TCP reachability of an RDP endpoint (`host:port`).
@@ -1778,9 +1957,9 @@ mod tests {
     }
 
     #[test]
-    fn microsoft_account_credentials_try_cbt_ntlm_upn_spnego_server_domain_and_no_cbt() {
+    fn microsoft_account_credentials_stay_lean_to_prevent_windows_lockout() {
         let attempts = build_rdp_auth_attempts("user@hotmail.com", None, true);
-        assert_eq!(attempts.len(), 7);
+        assert_eq!(attempts.len(), 2);
         assert_eq!(attempts[0].domain.as_deref(), Some("MicrosoftAccount"));
         assert!(!attempts[0].use_spnego);
         assert!(attempts[0].include_cbt);
@@ -1788,13 +1967,16 @@ mod tests {
         assert_eq!(attempts[1].domain, None);
         assert!(!attempts[1].use_spnego);
         assert!(attempts[1].include_cbt);
-        assert_eq!(attempts[2].domain.as_deref(), Some("MicrosoftAccount"));
-        assert!(attempts[2].use_spnego);
-        assert_eq!(attempts[3].domain, None);
-        assert!(attempts[3].use_spnego);
-        assert_eq!(attempts[4].domain.as_deref(), Some("MICROSOFTACCOUNT"));
-        assert!(attempts[5].use_server_domain);
-        assert!(!attempts[6].include_cbt);
+
+        let corp = build_rdp_auth_attempts("alice@contoso.com", None, true);
+        assert_eq!(corp.len(), 2);
+        assert_eq!(corp[0].domain, None);
+        assert_eq!(corp[1].domain.as_deref(), Some("MicrosoftAccount"));
+
+        let local = build_rdp_auth_attempts("Administrator", None, true);
+        assert_eq!(local.len(), 2);
+        assert!(!local[0].use_server_domain);
+        assert!(local[1].use_server_domain);
 
         let fallback = build_tls_fallback_attempt("user@hotmail.com", None);
         assert!(!fallback.enable_nla);
@@ -1803,8 +1985,28 @@ mod tests {
         // Already-qualified username splits cleanly without duplicating domain.
         let qualified =
             build_rdp_auth_attempts("MicrosoftAccount\\user@hotmail.com", Some("IGNORED"), true);
+        assert_eq!(qualified.len(), 2);
         assert_eq!(qualified[0].domain.as_deref(), Some("MicrosoftAccount"));
         assert_eq!(qualified[0].username, "user@hotmail.com");
         assert!(qualified[0].include_cbt);
+    }
+
+    #[test]
+    fn clamp_desktop_size_aligns_width_even_and_formats_disconnect_reasons() {
+        assert_eq!(clamp_desktop_size(1441, 901), (1440, 901));
+        assert_eq!(
+            clamp_desktop_size(100, 100),
+            (MIN_DESKTOP_WIDTH, MIN_DESKTOP_HEIGHT)
+        );
+        assert!(format_disconnect_reason(GracefulDisconnectReason::UserInitiated, None).is_none());
+        let server_msg =
+            format_disconnect_reason(GracefulDisconnectReason::ServerInitiated, None).unwrap();
+        assert!(server_msg.contains("signed in locally"));
+        let other_msg = format_disconnect_reason(
+            GracefulDisconnectReason::Other("Another user connected".to_owned()),
+            None,
+        )
+        .unwrap();
+        assert!(other_msg.contains("Another user connected"));
     }
 }

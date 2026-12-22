@@ -168,14 +168,25 @@
               <RowDefinition Height="Auto" />
               <RowDefinition Height="*" />
             </Grid.RowDefinitions>
-            <Border Grid.Row="0" Background="#78350F" Padding="10,4">
-              <TextBlock x:Name="RdpBannerText" Text="RDP · TLS + NLA" Foreground="#FFFFFF" FontFamily="Cascadia Mono, Consolas" FontSize="11" />
+            <Border Grid.Row="0" Background="#134E2A" Padding="10,4">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="RdpBannerText" Text="RDP · TLS + NLA" Foreground="#FFFFFF" FontFamily="Cascadia Mono, Consolas" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <Button Grid.Column="1" Content="Reconnect" Click="OnRdpReconnectClick" Padding="8,2" FontSize="11" Background="#232323" Foreground="#E5E5E5" BorderBrush="#333333" BorderThickness="1" CornerRadius="4" Margin="8,0,0,0" />
+              </Grid>
             </Border>
-            <Image x:Name="RdpImage" Grid.Row="1" Stretch="Uniform"
-                   PointerMoved="OnRdpPointerMoved"
-                   PointerPressed="OnRdpPointerPressed"
-                   PointerReleased="OnRdpPointerReleased"
-                   PointerWheelChanged="OnRdpPointerWheelChanged" />
+            <ContentControl x:Name="RdpFocusHost" Grid.Row="1" IsTabStop="True"
+                            HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                            KeyDown="OnRdpKeyDown" KeyUp="OnRdpKeyUp" SizeChanged="OnRdpHostSizeChanged">
+              <Image x:Name="RdpImage" Stretch="Uniform"
+                     PointerMoved="OnRdpPointerMoved"
+                     PointerPressed="OnRdpPointerPressed"
+                     PointerReleased="OnRdpPointerReleased"
+                     PointerWheelChanged="OnRdpPointerWheelChanged" />
+            </ContentControl>
           </Grid>
         </Grid>
 

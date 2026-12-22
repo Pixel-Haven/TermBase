@@ -33,20 +33,41 @@ public enum KeychainHygiene {
     }
 
     @discardableResult
-    public static func saveSecret(_ value: String, account: String, service: String = "app.termbase.host-secrets") -> Bool {
+    public static func saveSecretWithStatus(
+        _ value: String,
+        account: String,
+        service: String = "app.termbase.host-secrets"
+    ) -> OSStatus {
         let data = Data(value.utf8)
         let matchQuery: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        SecItemDelete(matchQuery as CFDictionary)
+        let updateAttrs: [String: Any] = [
+            kSecValueData as String: data,
+        ]
+        let updateStatus = SecItemUpdate(matchQuery as CFDictionary, updateAttrs as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return errSecSuccess
+        }
+        if updateStatus != errSecItemNotFound {
+            SecItemDelete(matchQuery as CFDictionary)
+        }
         var addQuery = deviceSecretQuery(account: account, service: service)
         addQuery[kSecValueData as String] = data
-        return SecItemAdd(addQuery as CFDictionary, nil) == errSecSuccess
+        return SecItemAdd(addQuery as CFDictionary, nil)
     }
 
-    public static func loadSecret(account: String, service: String = "app.termbase.host-secrets") -> String? {
+    @discardableResult
+    public static func saveSecret(_ value: String, account: String, service: String = "app.termbase.host-secrets") -> Bool {
+        saveSecretWithStatus(value, account: account, service: service) == errSecSuccess
+    }
+
+    public static func loadSecretWithStatus(
+        account: String,
+        service: String = "app.termbase.host-secrets"
+    ) -> (value: String?, status: OSStatus) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -56,8 +77,12 @@ public enum KeychainHygiene {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        guard status == errSecSuccess, let data = item as? Data else { return (nil, status) }
+        return (String(data: data, encoding: .utf8), status)
+    }
+
+    public static func loadSecret(account: String, service: String = "app.termbase.host-secrets") -> String? {
+        loadSecretWithStatus(account: account, service: service).value
     }
 
     public static func deleteSecret(account: String, service: String = "app.termbase.host-secrets") {

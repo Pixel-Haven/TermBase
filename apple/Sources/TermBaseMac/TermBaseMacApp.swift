@@ -21,9 +21,11 @@ struct TBOutlineButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(palette.text.swiftUIColor)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
                 .background(
                     configuration.isPressed
                         ? palette.activeTab.swiftUIColor
@@ -57,9 +59,11 @@ struct TBPrimaryEmeraldButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(foreground)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5.5)
                 .background(accent.opacity(configuration.isPressed ? 0.80 : (isHovered ? 0.92 : 1.0)))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onHover { isHovered = $0 }
@@ -261,20 +265,114 @@ struct TBVioletAiButtonStyle: ButtonStyle {
             ? Color(red: 0xDD / 255.0, green: 0xD6 / 255.0, blue: 0xFE / 255.0)
             : Color(red: 0x5B / 255.0, green: 0x21 / 255.0, blue: 0xB6 / 255.0)
         let violet = Color(red: 0xA7 / 255.0, green: 0x8B / 255.0, blue: 0xFA / 255.0)
-        let bgAlpha: Double = configuration.isPressed ? 0.28 : (isActive ? 0.22 : (isDark ? 0.14 : 0.09))
+        let bgAlpha: Double = configuration.isPressed ? 0.28 : (isActive ? 0.24 : (isDark ? 0.14 : 0.09))
         let borderAlpha: Double = isActive ? 0.8 : (isDark ? 0.45 : 0.35)
         return configuration.label
             .font(.system(size: 11.5, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(fg)
-            .padding(.horizontal, 9)
-            .frame(height: 24)
+            .frame(minWidth: 26, minHeight: 26)
             .background(violet.opacity(bgAlpha))
             .overlay(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .stroke(violet.opacity(borderAlpha), lineWidth: 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .focusEffectDisabled()
     }
+}
+
+/// Uniform tactile icon-only button for toolbars, titlebar chrome, and host cards (zero text clutter).
+struct TBChromeIconButton: View {
+    let systemImage: String
+    let tooltip: String
+    let palette: TermBasePalette
+    var isActive: Bool = false
+    var accent: Color? = nil
+    var width: CGFloat = 28
+    var height: CGFloat = 26
+    var iconSize: CGFloat = 12
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let resolvedFg: Color = {
+            if let accent {
+                return accent
+            }
+            if isActive {
+                return palette.brandEmerald.swiftUIColor
+            }
+            return isHovered ? palette.text.swiftUIColor : palette.muted.swiftUIColor
+        }()
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: isActive ? .semibold : .medium))
+                .foregroundStyle(resolvedFg)
+                .frame(width: width, height: height)
+                .background(
+                    isActive
+                        ? palette.activeTab.swiftUIColor
+                        : (isHovered ? palette.hover.swiftUIColor : palette.toolbar.swiftUIColor)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(
+                            isHovered || isActive ? palette.subtle.swiftUIColor.opacity(0.85) : palette.border.swiftUIColor,
+                            lineWidth: 1
+                        )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { isHovered = $0 }
+        .help(tooltip)
+        .accessibilityLabel(tooltip)
+    }
+}
+
+/// Compact emerald/accent icon-only primary action button (never wraps text).
+struct TBAccentIconButton: View {
+    let systemImage: String
+    let tooltip: String
+    var accent: Color = Color(red: 0x22 / 255.0, green: 0xC5 / 255.0, blue: 0x5E / 255.0)
+    var foreground: Color = Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0)
+    var width: CGFloat = 30
+    var height: CGFloat = 26
+    var iconSize: CGFloat = 11.5
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: .bold))
+                .foregroundStyle(foreground)
+                .frame(width: width, height: height)
+                .background(accent.opacity(isHovered ? 0.90 : 1.0))
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { isHovered = $0 }
+        .help(tooltip)
+        .accessibilityLabel(tooltip)
+    }
+}
+
+/// Invisible AppKit hit region enabling native window dragging inside our frameless unified top bar.
+private struct TBTitlebarDragRegion: NSViewRepresentable {
+    final class DragView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+    }
+    func makeNSView(context: Context) -> DragView { DragView() }
+    func updateNSView(_ nsView: DragView, context: Context) {}
 }
 
 struct TBProtocolBadge: View {
@@ -341,6 +439,8 @@ private struct TBWorkspaceTabPill: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help("Close Tab")
             }
         }
         .padding(.horizontal, 10)
@@ -416,17 +516,15 @@ private struct TBGroupCard: View {
             Spacer(minLength: 4)
 
             if isHovered {
-                Button(action: onEdit) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11))
-                        .foregroundStyle(palette.muted.swiftUIColor)
-                        .frame(width: 24, height: 24)
-                        .background(palette.toolbar.swiftUIColor)
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(palette.border.swiftUIColor, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("Edit Group")
+                TBChromeIconButton(
+                    systemImage: "slider.horizontal.3",
+                    tooltip: "Edit Group Settings",
+                    palette: palette,
+                    width: 26,
+                    height: 24,
+                    iconSize: 11,
+                    action: onEdit
+                )
             } else {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -515,8 +613,10 @@ private struct TBHostGridCard: View {
                         .frame(width: 5.5, height: 5.5)
                     Text(host.environment.badgeTitle)
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .lineLimit(1)
                         .foregroundStyle(host.environment == .default ? palette.muted.swiftUIColor : host.environment.accentHex.swiftUIColor)
                 }
+                .fixedSize()
                 .padding(.horizontal, 6.5)
                 .padding(.vertical, 2.5)
                 .background(
@@ -537,12 +637,13 @@ private struct TBHostGridCard: View {
 
             Rectangle().fill(palette.border.swiftUIColor.opacity(0.65)).frame(height: 1)
 
-            // Bottom Row: Protocol / Group Metadata + Action Buttons
+            // Bottom Row: Protocol / Group Metadata + Compact Icon-Only Actions with Tooltips
             HStack(spacing: 6) {
                 HStack(spacing: 5) {
                     Text(host.protocolKind.rawValue)
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.subtle.swiftUIColor)
+                        .fixedSize()
                     Text("·")
                         .foregroundStyle(palette.subtle.swiftUIColor)
                     Text(groupLabel ?? host.jumpSummary)
@@ -550,43 +651,47 @@ private struct TBHostGridCard: View {
                         .foregroundStyle(palette.muted.swiftUIColor)
                         .lineLimit(1)
                 }
+                .layoutPriority(0)
 
                 Spacer(minLength: 4)
 
-                Button(action: onEdit) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11))
-                        .frame(width: 24, height: 22)
-                }
-                .buttonStyle(TBOutlineButtonStyle(palette: palette))
-                .help("Edit Host Settings")
+                HStack(spacing: 5) {
+                    TBChromeIconButton(
+                        systemImage: "slider.horizontal.3",
+                        tooltip: "Edit Host Settings",
+                        palette: palette,
+                        width: 28,
+                        height: 26,
+                        iconSize: 11,
+                        action: onEdit
+                    )
 
-                if host.protocolKind == .ssh {
-                    Button(action: onSftp) {
-                        Image(systemName: "folder")
-                            .font(.system(size: 11))
-                            .frame(width: 24, height: 22)
+                    if host.protocolKind == .ssh {
+                        TBChromeIconButton(
+                            systemImage: "folder",
+                            tooltip: "Open Dual-Pane SFTP Browser",
+                            palette: palette,
+                            width: 28,
+                            height: 26,
+                            iconSize: 11,
+                            action: onSftp
+                        )
                     }
-                    .buttonStyle(TBOutlineButtonStyle(palette: palette))
-                    .help("Open Dual-Pane SFTP Browser")
-                }
 
-                Button(action: onConnect) {
-                    HStack(spacing: 4) {
-                        Image(systemName: host.protocolKind == .rdp ? "display" : "terminal")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(isConnected ? "Open" : "Connect")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                }
-                .buttonStyle(
-                    TBPrimaryEmeraldButtonStyle(
+                    TBAccentIconButton(
+                        systemImage: isConnected ? "arrow.up.right" : "play.fill",
+                        tooltip: isConnected ? "Focus Active Session (\(host.label))" : "Connect to \(host.label) (Double-click)",
                         accent: host.environment == .production
                             ? host.environment.accentHex.swiftUIColor
                             : palette.brandEmerald.swiftUIColor,
-                        foreground: host.environment == .production ? .white : Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0)
+                        foreground: (host.environment == .production || palette.brandEmerald.g < 0xB0) ? .white : Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0),
+                        width: 30,
+                        height: 26,
+                        iconSize: 10.5,
+                        action: onConnect
                     )
-                )
+                }
+                .fixedSize()
             }
         }
         .padding(14)
@@ -702,38 +807,41 @@ private struct TBHostDirectoryCard: View {
                     )
                 )
                 .clipShape(Capsule())
+                .fixedSize()
 
-                Button(action: onEdit) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11.5))
-                        .frame(width: 24, height: 22)
-                }
-                .buttonStyle(TBOutlineButtonStyle(palette: palette))
-                .help("Edit Host Settings")
+                TBChromeIconButton(
+                    systemImage: "slider.horizontal.3",
+                    tooltip: "Edit Host Settings",
+                    palette: palette,
+                    width: 28,
+                    height: 26,
+                    iconSize: 11,
+                    action: onEdit
+                )
 
                 if host.protocolKind == .ssh {
-                    Button(action: onSftp) {
-                        Label("SFTP", systemImage: "folder")
-                            .font(.system(size: 11.5, weight: .medium))
-                    }
-                    .buttonStyle(TBOutlineButtonStyle(palette: palette))
-                    .help("Open Dual-Pane SFTP Browser")
+                    TBChromeIconButton(
+                        systemImage: "folder",
+                        tooltip: "Open Dual-Pane SFTP Browser",
+                        palette: palette,
+                        width: 28,
+                        height: 26,
+                        iconSize: 11,
+                        action: onSftp
+                    )
                 }
 
-                Button(action: onConnect) {
-                    HStack(spacing: 4) {
-                        Image(systemName: host.protocolKind == .rdp ? "display" : "terminal")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text(isConnected ? "Open" : "Connect")
-                    }
-                }
-                .buttonStyle(
-                    TBPrimaryEmeraldButtonStyle(
-                        accent: host.environment == .production
-                            ? host.environment.accentHex.swiftUIColor
-                            : palette.brandEmerald.swiftUIColor,
-                        foreground: host.environment == .production ? .white : Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0)
-                    )
+                TBAccentIconButton(
+                    systemImage: isConnected ? "arrow.up.right" : "play.fill",
+                    tooltip: isConnected ? "Focus Active Session (\(host.label))" : "Connect to \(host.label) (Double-click)",
+                    accent: host.environment == .production
+                        ? host.environment.accentHex.swiftUIColor
+                        : palette.brandEmerald.swiftUIColor,
+                    foreground: (host.environment == .production || palette.brandEmerald.g < 0xB0) ? .white : Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0),
+                    width: 30,
+                    height: 26,
+                    iconSize: 10.5,
+                    action: onConnect
                 )
             }
         }
@@ -773,6 +881,16 @@ private struct TBHostDirectoryCard: View {
 
 final class TermBaseAppDelegate: NSObject, NSApplicationDelegate {
     weak var state: TermBaseAppState?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let args = CommandLine.arguments
+        if let snapIdx = args.firstIndex(of: "--render-snapshots"), snapIdx + 1 < args.count {
+            let outDir = args[snapIdx + 1]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                TermBaseMacApp.renderVerificationSnapshots(to: outDir)
+            }
+        }
+    }
 
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "app.termbase" || url.scheme == "termbase" {
@@ -819,10 +937,7 @@ private struct TBWindowCloseGuard: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
-            if let window = view.window, window.delegate !== context.coordinator {
-                context.coordinator.previousDelegate = window.delegate
-                window.delegate = context.coordinator
-            }
+            Self.configureWindow(view.window, coordinator: context.coordinator)
         }
         return view
     }
@@ -830,10 +945,22 @@ private struct TBWindowCloseGuard: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         context.coordinator.state = state
         DispatchQueue.main.async {
-            if let window = nsView.window, window.delegate !== context.coordinator {
-                context.coordinator.previousDelegate = window.delegate
-                window.delegate = context.coordinator
-            }
+            Self.configureWindow(nsView.window, coordinator: context.coordinator)
+        }
+    }
+
+    @MainActor
+    private static func configureWindow(_ window: NSWindow?, coordinator: Coordinator) {
+        guard let window else { return }
+        if !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
+        }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = false
+        if window.delegate !== coordinator {
+            coordinator.previousDelegate = window.delegate
+            window.delegate = coordinator
         }
     }
 
@@ -876,6 +1003,9 @@ struct TermBaseMacApp: App {
                 .frame(minWidth: 1120, minHeight: 700)
                 .onAppear {
                     delegate.state = appState
+                    if CommandLine.arguments.contains("--render-snapshots") {
+                        return
+                    }
                     appState.refreshAuthProviders()
                     if appState.accessToken != nil {
                         appState.refreshCloudAccount()
@@ -888,6 +1018,7 @@ struct TermBaseMacApp: App {
                     }
                 }
         }
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
@@ -925,6 +1056,64 @@ struct TermBaseMacApp: App {
                     .keyboardShortcut("w", modifiers: .command)
             }
         }
+    }
+
+    @MainActor
+    static func renderVerificationSnapshots(to directoryPath: String) {
+        let outDir = URL(fileURLWithPath: directoryPath, isDirectory: true)
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let tmpVault = outDir.appendingPathComponent("_snapshot_vault.json").path
+        let demoState = TermBaseAppState(vaultPath: tmpVault)
+        demoState.groups = [
+            SavedGroup(id: "grp-prod", name: "Production Cluster", environment: .production),
+            SavedGroup(id: "grp-office", name: "Office Workstations", environment: .local),
+        ]
+        demoState.hosts = [
+            SavedHost(id: "local-shell", label: "Local Shell", username: NSUserName(), address: "localhost", port: 0, protocolKind: .localPty, environment: .local, safeMode: .off, groupName: "Local", jumpSummary: "Unix openpty"),
+            SavedHost(id: "orbit-rdp", label: "Orbit", username: "mhdnashath@hotmail.com", address: "124.195.201.14", port: 58422, protocolKind: .rdp, environment: .local, safeMode: .off, groupName: "General", jumpSummary: "Direct", rdpConfig: RdpHostConfig()),
+            SavedHost(id: "api-prod", label: "api-prod-01", username: "deploy", address: "10.0.14.22", port: 22, protocolKind: .ssh, environment: .production, safeMode: .guarded, groupName: "General", jumpSummary: "via bastion-sg"),
+        ]
+        demoState.account = CloudAccountInfo(id: "u1", email: "masigning@gmail.com", displayName: "Mohamed Nashath")
+        demoState.accessToken = "snapshot"
+        demoState.updateStatus = .upToDate(version: "0.1.0", build: 7)
+
+        func capture(mode: TermBaseThemeMode, filename: String) {
+            demoState.themeMode = mode
+            let size = CGSize(width: 1280, height: 780)
+            let rootView = MacWorkspaceRootView(state: demoState)
+                .frame(width: size.width, height: size.height)
+                .preferredColorScheme(mode == .dark ? .dark : .light)
+            let hosting = NSHostingView(rootView: rootView)
+            hosting.frame = CGRect(origin: .zero, size: size)
+            let win = NSWindow(
+                contentRect: CGRect(origin: CGPoint(x: -4000, y: -4000), size: size),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            win.titleVisibility = .hidden
+            win.titlebarAppearsTransparent = true
+            win.isMovableByWindowBackground = false
+            win.contentView = hosting
+            win.orderFront(nil)
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+            hosting.layoutSubtreeIfNeeded()
+            let targetView = win.contentView?.superview ?? hosting
+            if let rep = targetView.bitmapImageRepForCachingDisplay(in: targetView.bounds) {
+                targetView.cacheDisplay(in: targetView.bounds, to: rep)
+                if let data = rep.representation(using: .png, properties: [:]) {
+                    try? data.write(to: outDir.appendingPathComponent(filename))
+                }
+            }
+            win.orderOut(nil)
+        }
+
+        capture(mode: .dark, filename: "termbase_macos_dark.png")
+        capture(mode: .light, filename: "termbase_macos_light.png")
+        try? FileManager.default.removeItem(atPath: tmpVault)
+        exit(0)
     }
 }
 
@@ -1017,6 +1206,7 @@ struct MacWorkspaceRootView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .ignoresSafeArea(.all, edges: .top)
         .background(p.canvas.swiftUIColor)
         .foregroundStyle(p.text.swiftUIColor)
         .tint(p.brandEmerald.swiftUIColor)
@@ -1106,125 +1296,116 @@ struct MacWorkspaceRootView: View {
         }
     }
 
-    // MARK: - Top Tab Strip (38px Pure Neutral)
+    // MARK: - Unified Frameless Top Tab Strip (40px Pure Neutral, Traffic Lights Inline — 1:1 QryBase)
 
     private func topTabBar(p: TermBasePalette) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
-                    state.sidebarVisible.toggle()
-                }
-            } label: {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(state.sidebarVisible ? p.text.swiftUIColor : p.muted.swiftUIColor)
-                    .frame(width: 26, height: 24)
-                    .background(state.sidebarVisible ? p.hover.swiftUIColor : Color.clear)
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help("Toggle Side Panel (⌘B)")
-
-            TBWorkspaceTabPill(
-                title: "Vaults",
-                icon: "square.grid.2x2",
-                isActive: state.activeTabID == "vaults",
-                accent: p.brandEmerald.swiftUIColor,
-                closeable: false,
-                palette: p,
-                isDark: isDark,
-                onSelect: { state.activeTabID = "vaults" },
-                onClose: nil
-            )
-
-            Rectangle()
-                .fill(p.border.swiftUIColor)
-                .frame(width: 1, height: 16)
-                .padding(.horizontal, 2)
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(state.openTabs) { tab in
-                        TBWorkspaceTabPill(
-                            title: tab.title,
-                            icon: iconForTab(tab),
-                            isActive: state.activeTabID == tab.id,
-                            accent: tab.environment.accentHex.swiftUIColor,
-                            closeable: true,
-                            palette: p,
-                            isDark: isDark,
-                            onSelect: { state.activeTabID = tab.id },
-                            onClose: { closeTabAndCleanup(id: tab.id) }
-                        )
-                    }
-
-                    Button {
-                        state.openLocalShellTab()
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.muted.swiftUIColor)
-                            .frame(width: 24, height: 24)
-                            .background(p.toolbar.swiftUIColor)
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                    }
-                    .buttonStyle(.plain)
-                    .help("New Local Shell Tab (⌘T)")
-                }
-            }
-
-            Spacer(minLength: 8)
+        ZStack {
+            TBTitlebarDragRegion()
 
             HStack(spacing: 6) {
-                Button {
-                    state.aiComposerVisible.toggle()
-                } label: {
+                // Clearance for macOS inline window traffic lights (red / yellow / green)
+                Spacer().frame(width: 68)
+
+                TBChromeIconButton(
+                    systemImage: "sidebar.left",
+                    tooltip: state.sidebarVisible ? "Hide Side Panel (⌘B)" : "Show Side Panel (⌘B)",
+                    palette: p,
+                    isActive: state.sidebarVisible,
+                    width: 28,
+                    height: 26,
+                    iconSize: 12.5
+                ) {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        state.sidebarVisible.toggle()
+                    }
+                }
+
+                TBWorkspaceTabPill(
+                    title: "Vaults",
+                    icon: "square.grid.2x2",
+                    isActive: state.activeTabID == "vaults",
+                    accent: p.brandEmerald.swiftUIColor,
+                    closeable: false,
+                    palette: p,
+                    isDark: isDark,
+                    onSelect: { state.activeTabID = "vaults" },
+                    onClose: nil
+                )
+
+                Rectangle()
+                    .fill(p.border.swiftUIColor)
+                    .frame(width: 1, height: 16)
+                    .padding(.horizontal, 2)
+
+                ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
+                        ForEach(state.openTabs) { tab in
+                            TBWorkspaceTabPill(
+                                title: tab.title,
+                                icon: iconForTab(tab),
+                                isActive: state.activeTabID == tab.id,
+                                accent: tab.environment.accentHex.swiftUIColor,
+                                closeable: true,
+                                palette: p,
+                                isDark: isDark,
+                                onSelect: { state.activeTabID = tab.id },
+                                onClose: { closeTabAndCleanup(id: tab.id) }
+                            )
+                        }
+
+                        TBChromeIconButton(
+                            systemImage: "plus",
+                            tooltip: "New Local Shell Tab (⌘T)",
+                            palette: p,
+                            width: 26,
+                            height: 26,
+                            iconSize: 11
+                        ) {
+                            state.openLocalShellTab()
+                        }
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    Button {
+                        state.aiComposerVisible.toggle()
+                    } label: {
                         Image(systemName: "sparkles")
-                            .font(.system(size: 10.5))
-                        Text("AI")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(width: 28, height: 26)
+                    }
+                    .buttonStyle(TBVioletAiButtonStyle(isDark: isDark, isActive: state.aiComposerVisible))
+                    .help("Inline AI Shell Composer (⌘⇧K)")
+                    .accessibilityLabel("Inline AI Shell Composer")
+
+                    TBChromeIconButton(
+                        systemImage: "magnifyingglass",
+                        tooltip: "Command Palette (⌘K)",
+                        palette: p,
+                        width: 28,
+                        height: 26,
+                        iconSize: 11.5
+                    ) {
+                        state.commandPaletteVisible.toggle()
+                    }
+
+                    TBChromeIconButton(
+                        systemImage: isDark ? "sun.max" : "moon",
+                        tooltip: isDark ? "Switch to Pure-Neutral Light Mode" : "Switch to Pure-Neutral Dark Mode",
+                        palette: p,
+                        width: 28,
+                        height: 26,
+                        iconSize: 12
+                    ) {
+                        state.themeMode = isDark ? .light : .dark
                     }
                 }
-                .buttonStyle(TBVioletAiButtonStyle(isDark: isDark, isActive: state.aiComposerVisible))
-                .help("Inline AI Shell Composer (⌘⇧K)")
-
-                Button {
-                    state.commandPaletteVisible.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 10.5))
-                        Text("⌘K")
-                            .font(.system(size: 11, design: .monospaced))
-                    }
-                    .foregroundStyle(p.muted.swiftUIColor)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(p.toolbar.swiftUIColor)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help("Command Palette (⌘K)")
-
-                Button {
-                    state.themeMode = isDark ? .light : .dark
-                } label: {
-                    Image(systemName: isDark ? "sun.max" : "moon")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.muted.swiftUIColor)
-                        .frame(width: 26, height: 24)
-                        .background(p.toolbar.swiftUIColor)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-                .buttonStyle(.plain)
-                .help("Toggle Pure-Neutral Dark / Light Theme")
             }
+            .padding(.horizontal, 10)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 38)
+        .frame(height: 40)
         .background(p.rail.swiftUIColor)
         .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
     }
@@ -1264,23 +1445,21 @@ struct MacWorkspaceRootView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
                     .help("Visit pixelhaven.mv")
                 }
                 Spacer()
-                Button {
+                TBChromeIconButton(
+                    systemImage: "plus",
+                    tooltip: "New Host Connection (⌘N)",
+                    palette: p,
+                    width: 26,
+                    height: 26,
+                    iconSize: 11
+                ) {
                     state.editingHost = nil
                     state.newHostSheetVisible = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(p.text.swiftUIColor)
-                        .frame(width: 24, height: 24)
-                        .background(p.canvas.swiftUIColor)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
-                .buttonStyle(.plain)
-                .help("New Host Connection (⌘N)")
             }
             .padding(.horizontal, 12)
             .padding(.top, 12)
@@ -1341,6 +1520,7 @@ struct MacWorkspaceRootView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
                     }
 
                     // Quick Connect Hosts right inside the persistent sidebar
@@ -1352,15 +1532,14 @@ struct MacWorkspaceRootView: View {
                         Button {
                             state.openLocalShellTab()
                         } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "terminal")
-                                    .font(.system(size: 9))
-                                Text("Shell")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                            }
-                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                            Image(systemName: "terminal")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.brandEmerald.swiftUIColor)
+                                .frame(width: 22, height: 20)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
                         .help("Open New Local Shell (⌘T)")
                     }
                     .padding(.horizontal, 8)
@@ -1394,6 +1573,7 @@ struct MacWorkspaceRootView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
                     }
                 }
                 .padding(.horizontal, 8)
@@ -1428,6 +1608,7 @@ struct MacWorkspaceRootView: View {
                             .foregroundStyle(p.muted.swiftUIColor)
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
                     .help("Check for Software Updates")
                 }
                 .padding(.horizontal, 2)
@@ -1479,6 +1660,7 @@ struct MacWorkspaceRootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .help("Switch Personal, Organization, or Nested Team Vault")
         .popover(isPresented: $showVaultPopover, arrowEdge: .trailing) {
             VStack(alignment: .leading, spacing: 4) {
@@ -1600,6 +1782,7 @@ struct MacWorkspaceRootView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .popover(isPresented: $showUserPopover, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 4) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1653,6 +1836,7 @@ struct MacWorkspaceRootView: View {
                         .foregroundStyle(p.muted.swiftUIColor)
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 7)
@@ -1723,6 +1907,7 @@ struct MacWorkspaceRootView: View {
                     .foregroundStyle(p.muted.swiftUIColor)
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("Open Software Updates")
         case .checking:
             HStack(spacing: 5) {
@@ -1740,6 +1925,7 @@ struct MacWorkspaceRootView: View {
                     .foregroundStyle(p.brandEmerald.swiftUIColor)
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("TermBase is up to date")
         case .disabled:
             Button {
@@ -1750,6 +1936,7 @@ struct MacWorkspaceRootView: View {
                     .foregroundStyle(p.muted.swiftUIColor)
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
         case let .available(resp, _):
             Button {
                 state.updateSheetVisible = true
@@ -1768,6 +1955,7 @@ struct MacWorkspaceRootView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("Click to download and install update")
         case let .downloading(progress, _, _):
             Button {
@@ -1781,6 +1969,7 @@ struct MacWorkspaceRootView: View {
                 }
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
         case .verifying:
             Button {
                 state.updateSheetVisible = true
@@ -1793,6 +1982,7 @@ struct MacWorkspaceRootView: View {
                 }
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
         case let .readyToInstall(_, ver, _):
             Button {
                 state.updateSheetVisible = true
@@ -1810,6 +2000,7 @@ struct MacWorkspaceRootView: View {
                 .clipShape(Capsule())
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("Install verified update and relaunch TermBase")
         case .failed:
             Button {
@@ -1822,6 +2013,7 @@ struct MacWorkspaceRootView: View {
                     .lineLimit(1)
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("Click to retry update check")
         }
     }
@@ -1902,9 +2094,10 @@ struct MacWorkspaceRootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
     }
 
-    // MARK: - Termius-Style Hosts Directory (Groups + Cards Grid)
+    // MARK: - Termius-Style Hosts Directory (Groups + Cards Grid, Icon-Only Chrome with Tooltips)
 
     private var hostsDirectoryPanel: some View {
         let p = state.palette
@@ -1913,8 +2106,8 @@ struct MacWorkspaceRootView: View {
         let isSearching = !state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return VStack(spacing: 0) {
-            // Top Action Bar
-            HStack(spacing: 8) {
+            // Top Action Bar (Clean Search + Icon-Only Action Buttons with Tooltips)
+            HStack(spacing: 7) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
@@ -1932,6 +2125,8 @@ struct MacWorkspaceRootView: View {
                                 .foregroundStyle(p.muted.swiftUIColor)
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help("Clear Filter")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -1953,6 +2148,7 @@ struct MacWorkspaceRootView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
                     .help("Card Grid View")
 
                     Button {
@@ -1966,6 +2162,7 @@ struct MacWorkspaceRootView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
                     .help("Compact List View")
                 }
                 .padding(2)
@@ -1973,38 +2170,52 @@ struct MacWorkspaceRootView: View {
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
-                Button {
+                TBChromeIconButton(
+                    systemImage: "folder.badge.plus",
+                    tooltip: "New Group",
+                    palette: p,
+                    width: 30,
+                    height: 30,
+                    iconSize: 12.5
+                ) {
                     state.editingGroup = nil
                     state.newGroupSheetVisible = true
-                } label: {
-                    Label("New Group", systemImage: "folder.badge.plus")
                 }
-                .buttonStyle(TBOutlineButtonStyle(palette: p))
-                .help("Create a host group or subgroup")
 
-                Button {
+                TBChromeIconButton(
+                    systemImage: "terminal",
+                    tooltip: "New Local Shell Tab (⌘T)",
+                    palette: p,
+                    width: 30,
+                    height: 30,
+                    iconSize: 12
+                ) {
                     state.openLocalShellTab()
-                } label: {
-                    Label("Local Shell", systemImage: "terminal")
                 }
-                .buttonStyle(TBOutlineButtonStyle(palette: p))
-                .help("Open a new local PTY shell tab (⌘T)")
 
-                Button {
+                TBChromeIconButton(
+                    systemImage: "square.and.arrow.down",
+                    tooltip: "Import Connections… (⌘⇧I)",
+                    palette: p,
+                    width: 30,
+                    height: 30,
+                    iconSize: 12
+                ) {
                     state.importSheetVisible = true
-                } label: {
-                    Label("Import…", systemImage: "square.and.arrow.down")
                 }
-                .buttonStyle(TBOutlineButtonStyle(palette: p))
-                .help("Import hosts & tunnels from OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, .rdp, or CSV/JSON (⌘⇧I)")
 
-                Button {
+                TBAccentIconButton(
+                    systemImage: "plus",
+                    tooltip: "New Host Connection (⌘N)",
+                    accent: p.brandEmerald.swiftUIColor,
+                    foreground: isDark ? Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0) : .white,
+                    width: 32,
+                    height: 30,
+                    iconSize: 13
+                ) {
                     state.editingHost = nil
                     state.newHostSheetVisible = true
-                } label: {
-                    Label("New Host", systemImage: "plus")
                 }
-                .buttonStyle(TBPrimaryEmeraldButtonStyle())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -2015,19 +2226,16 @@ struct MacWorkspaceRootView: View {
             if let activeGid = state.activeGroupId, !isSearching {
                 let crumbs = state.groupBreadcrumbs(for: activeGid)
                 HStack(spacing: 6) {
-                    Button {
+                    TBChromeIconButton(
+                        systemImage: "chevron.left",
+                        tooltip: "Parent Group",
+                        palette: p,
+                        width: 24,
+                        height: 22,
+                        iconSize: 11
+                    ) {
                         state.activeGroupId = crumbs.dropLast().last?.id
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.text.swiftUIColor)
-                            .frame(width: 24, height: 22)
-                            .background(p.panel.swiftUIColor)
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
-                    .buttonStyle(.plain)
-                    .help("Back")
 
                     Button {
                         state.activeGroupId = nil
@@ -2041,6 +2249,7 @@ struct MacWorkspaceRootView: View {
                         .foregroundStyle(p.muted.swiftUIColor)
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
 
                     ForEach(crumbs) { grp in
                         Image(systemName: "chevron.right")
@@ -2054,19 +2263,23 @@ struct MacWorkspaceRootView: View {
                                 .foregroundStyle(grp.id == activeGid ? p.text.swiftUIColor : p.muted.swiftUIColor)
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
                     }
 
                     Spacer()
 
                     if let currentGroup = crumbs.last {
-                        Button {
+                        TBChromeIconButton(
+                            systemImage: "slider.horizontal.3",
+                            tooltip: "Edit Group Settings",
+                            palette: p,
+                            width: 26,
+                            height: 24,
+                            iconSize: 11
+                        ) {
                             state.editingGroup = currentGroup
                             state.newGroupSheetVisible = true
-                        } label: {
-                            Label("Edit Group", systemImage: "slider.horizontal.3")
-                                .font(.system(size: 11, weight: .medium))
                         }
-                        .buttonStyle(TBOutlineButtonStyle(palette: p))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -2143,7 +2356,7 @@ struct MacWorkspaceRootView: View {
                                 }
 
                                 LazyVGrid(
-                                    columns: [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: 12)],
+                                    columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)],
                                     spacing: 12
                                 ) {
                                     ForEach(visibleGroups) { grp in
@@ -2293,56 +2506,55 @@ struct MacWorkspaceRootView: View {
 
                 Spacer()
 
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if primaryHost.protocolKind == .ssh {
-                        Button {
+                        TBChromeIconButton(
+                            systemImage: "folder",
+                            tooltip: "Open Dual-Pane SFTP Browser",
+                            palette: p,
+                            width: 26,
+                            height: 24,
+                            iconSize: 11
+                        ) {
                             state.openSftpTab(host: primaryHost)
-                        } label: {
-                            Label("SFTP", systemImage: "folder")
-                                .font(.system(size: 11, weight: .medium))
                         }
-                        .buttonStyle(TBOutlineButtonStyle(palette: p))
                     }
 
-                    Button {
+                    TBChromeIconButton(
+                        systemImage: splitHost == nil ? "rectangle.split.2x1" : "rectangle",
+                        tooltip: "Split Terminal Pane (⌘D)",
+                        palette: p,
+                        isActive: splitHost != nil,
+                        width: 26,
+                        height: 24,
+                        iconSize: 11.5
+                    ) {
                         state.toggleSplitOnActiveTab()
-                    } label: {
-                        Image(systemName: splitHost == nil ? "rectangle.split.2x1" : "rectangle")
-                            .font(.system(size: 11.5))
-                            .frame(width: 24, height: 20)
                     }
-                    .buttonStyle(TBOutlineButtonStyle(palette: p))
-                    .help("Split Terminal Pane (⌘D)")
 
-                    Button {
+                    TBChromeIconButton(
+                        systemImage: "dot.radiowaves.left.and.right",
+                        tooltip: state.broadcastEnabled ? "Disable MultiExec Broadcast" : "Enable MultiExec Broadcast",
+                        palette: p,
+                        isActive: state.broadcastEnabled,
+                        accent: state.broadcastEnabled ? EnvironmentTier.staging.accentHex.swiftUIColor : nil,
+                        width: 26,
+                        height: 24,
+                        iconSize: 11
+                    ) {
                         state.broadcastEnabled.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "dot.radiowaves.left.and.right")
-                                .font(.system(size: 10.5))
-                            Text("Broadcast")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .foregroundStyle(state.broadcastEnabled ? Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0) : p.text.swiftUIColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(state.broadcastEnabled ? EnvironmentTier.staging.accentHex.swiftUIColor : p.panel.swiftUIColor)
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(state.broadcastEnabled ? EnvironmentTier.staging.accentHex.swiftUIColor : p.border.swiftUIColor, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
-                    .help("Toggle MultiExec Broadcast to all panes")
 
                     Button {
                         state.aiComposerVisible.toggle()
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "sparkles").font(.system(size: 10))
-                            Text("AI")
-                        }
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 26, height: 24)
                     }
                     .buttonStyle(TBVioletAiButtonStyle(isDark: isDark, isActive: state.aiComposerVisible))
                     .help("Inline AI Shell Composer (⌘⇧K)")
+                    .accessibilityLabel("Inline AI Shell Composer")
                 }
             }
             .padding(.horizontal, 12)
@@ -2446,6 +2658,7 @@ struct MacWorkspaceRootView: View {
                             .foregroundStyle(p.muted.swiftUIColor)
                     }
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
                     .help("Hide Command Bar")
                 }
                 .padding(.horizontal, 12)
@@ -2494,13 +2707,13 @@ struct MacWorkspaceRootView: View {
                 Button {
                     state.showCommandBar.toggle()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "apple.terminal").font(.system(size: 10))
-                        Text("Command Bar").font(.system(size: 10.5))
-                    }
-                    .foregroundStyle(state.showCommandBar ? p.brandEmerald.swiftUIColor : p.muted.swiftUIColor)
+                    Image(systemName: "apple.terminal")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(state.showCommandBar ? p.brandEmerald.swiftUIColor : p.muted.swiftUIColor)
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help("Toggle Safe-Mode Command Bar")
             }
             .padding(.horizontal, 12)
             .frame(height: 24)
@@ -2545,6 +2758,7 @@ struct MacWorkspaceRootView: View {
                         .foregroundStyle(.white.opacity(0.9))
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .help("Edit Host Credentials & RDP Settings")
 
                 Button {
@@ -2555,6 +2769,7 @@ struct MacWorkspaceRootView: View {
                         .foregroundStyle(.white.opacity(0.9))
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .help("Reconnect RDP Session")
             }
             .padding(.horizontal, 12)
@@ -2667,6 +2882,9 @@ struct MacWorkspaceRootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(white: 0x16 / 255.0))
+        }
+        .onChange(of: state.hostRevision[host.id] ?? 0) { _, _ in
+            reconnectRdp(primaryKey: primaryKey, sessionKey: sessionKey, overrideNla: nil)
         }
     }
 

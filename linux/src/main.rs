@@ -93,10 +93,12 @@ fn launch_gtk_app() -> ExitCode {
         spacer.set_hexpand(true);
         tab_bar.append(&spacer);
 
-        let theme_btn = gtk4::Button::with_label("Theme");
-        theme_btn.add_css_class("tb-tab");
-        let palette_btn = gtk4::Button::with_label("Ctrl+K");
+        let palette_btn = gtk4::Button::from_icon_name("system-search-symbolic");
+        palette_btn.set_tooltip_text(Some("Command Palette (Ctrl+K)"));
         palette_btn.add_css_class("tb-tab");
+        let theme_btn = gtk4::Button::from_icon_name("weather-clear-night-symbolic");
+        theme_btn.set_tooltip_text(Some("Toggle Pure-Neutral Dark / Light Theme"));
+        theme_btn.add_css_class("tb-tab");
         tab_bar.append(&palette_btn);
         tab_bar.append(&theme_btn);
 
@@ -108,22 +110,30 @@ fn launch_gtk_app() -> ExitCode {
         stack.set_hexpand(true);
         stack.set_vexpand(true);
 
-        // Hosts page (Termius-style Groups + Host Cards Grid)
+        // Hosts page (Termius-style Groups + Host Cards Grid, Icon-Only Actions with Tooltips)
         let hosts_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        let hosts_toolbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let hosts_toolbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         hosts_toolbar.add_css_class("tb-toolbar");
         let filter_entry = gtk4::SearchEntry::new();
         filter_entry.set_hexpand(true);
         filter_entry.set_placeholder_text(Some("Filter hosts, groups, tags…"));
-        let new_group_btn = gtk4::Button::with_label("+ New Group");
-        let import_btn = gtk4::Button::with_label("Import…");
-        let new_host_btn = gtk4::Button::with_label("+ New Host");
-        let new_rdp_btn = gtk4::Button::with_label("+ RDP Host");
+        let new_group_btn = gtk4::Button::from_icon_name("folder-new-symbolic");
+        new_group_btn.set_tooltip_text(Some("New Group"));
+        new_group_btn.add_css_class("tb-btn-neutral");
+        let import_btn = gtk4::Button::from_icon_name("document-open-symbolic");
+        import_btn.set_tooltip_text(Some("Import Connections…"));
+        import_btn.add_css_class("tb-btn-neutral");
+        let new_rdp_btn = gtk4::Button::from_icon_name("video-display-symbolic");
+        new_rdp_btn.set_tooltip_text(Some("New RDP Host"));
+        new_rdp_btn.add_css_class("tb-btn-neutral");
+        let new_host_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+        new_host_btn.set_tooltip_text(Some("New Host Connection"));
+        new_host_btn.add_css_class("tb-btn-primary");
         hosts_toolbar.append(&filter_entry);
         hosts_toolbar.append(&new_group_btn);
         hosts_toolbar.append(&import_btn);
-        hosts_toolbar.append(&new_host_btn);
         hosts_toolbar.append(&new_rdp_btn);
+        hosts_toolbar.append(&new_host_btn);
         hosts_box.append(&hosts_toolbar);
 
         let breadcrumb_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -547,7 +557,8 @@ fn launch_gtk_app() -> ExitCode {
                     proto_lbl.set_xalign(0.0);
                     proto_lbl.add_css_class("tb-muted");
 
-                    let connect_btn = gtk4::Button::with_label("Connect");
+                    let connect_btn = gtk4::Button::from_icon_name("media-playback-start-symbolic");
+                    connect_btn.set_tooltip_text(Some(&format!("Connect to {}", host.label)));
                     connect_btn.add_css_class("tb-btn-primary");
                     let st_stack = stack.clone();
                     let target_page = if host.protocol == Protocol::Rdp {
@@ -701,12 +712,12 @@ fn launch_gtk_app() -> ExitCode {
         ota_status.add_css_class("tb-muted");
         ota_status.set_xalign(0.0);
         ota_status.set_hexpand(true);
+        let ota_btn = gtk4::Button::from_icon_name("software-update-available-symbolic");
+        ota_btn.set_tooltip_text(Some("Check for Software Updates"));
+        ota_btn.add_css_class("tb-nav-btn");
         ota_row.append(&ota_spinner);
         ota_row.append(&ota_status);
-
-        let ota_btn = gtk4::Button::with_label("Check for Updates");
-        ota_btn.add_css_class("tb-nav-btn");
-        sidebar.append(&ota_btn);
+        ota_row.append(&ota_btn);
         sidebar.append(&ota_row);
 
         // Wire sidebar toggle button (starts visible = true)

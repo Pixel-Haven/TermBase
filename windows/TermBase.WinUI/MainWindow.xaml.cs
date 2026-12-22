@@ -16,7 +16,7 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int AppBuildNumber = 6;
+    private const int AppBuildNumber = 7;
     private const string VaultResourceName = "app.termbase.cloud";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
     private string _serverOrigin = "https://api.termbase.app";
@@ -38,6 +38,8 @@ public sealed partial class MainWindow : Window
     {
         LoadPersistedCloudSession();
         InitializeComponent();
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(TopDragRegion);
         _rdpTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _rdpTimer.Tick += OnRdpFrameTick;
         Closed += (_, _) => CloseActiveRdp();
@@ -451,13 +453,15 @@ public sealed partial class MainWindow : Window
 
         var btn = new Button
         {
-            Content = "Connect",
+            Content = new FontIcon { Glyph = "\uE768", FontSize = 11 },
             Background = Solid(env == "production" ? "#E5484D" : "#22C55E"),
             Foreground = Solid(env == "production" ? "#FFFFFF" : "#0D0D0D"),
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Padding = new Thickness(12, 4, 12, 4),
+            Width = 30,
+            Height = 26,
+            Padding = new Thickness(0),
             CornerRadius = new CornerRadius(6)
         };
+        ToolTipService.SetToolTip(btn, $"Connect to {label}");
         Grid.SetColumn(btn, 1);
         btn.Click += (_, _) => LaunchHostStatus(label, proto, addr, port, user);
         bottom.Children.Add(btn);
@@ -494,7 +498,8 @@ public sealed partial class MainWindow : Window
     private void OnToggleViewModeClick(object sender, RoutedEventArgs e)
     {
         _cardGridMode = !_cardGridMode;
-        ViewModeToggleBtn.Content = _cardGridMode ? "Cards" : "List";
+        ViewModeToggleIcon.Glyph = _cardGridMode ? "\uF0E2" : "\uE8FD";
+        ToolTipService.SetToolTip(ViewModeToggleBtn, _cardGridMode ? "Card Grid View (click for List)" : "List View (click for Cards)");
         RenderSection();
     }
 

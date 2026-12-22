@@ -184,12 +184,20 @@ public struct MobileRootView: View {
             }
             .navigationTitle("TermBase")
             .toolbar {
-                ToolbarItem {
+                ToolbarItemGroup {
+                    Button {
+                        showAccountSheet = true
+                    } label: {
+                        Image(systemName: state.account == nil ? "person.crop.circle" : "person.crop.circle.fill")
+                    }
+                    .accessibilityLabel("Account and Cloud Sync")
+
                     Button {
                         state.themeMode = state.themeMode == .dark ? .light : .dark
                     } label: {
                         Image(systemName: state.themeMode == .dark ? "sun.max" : "moon")
                     }
+                    .accessibilityLabel(state.themeMode == .dark ? "Switch to Light Mode" : "Switch to Dark Mode")
                 }
             }
         } detail: {
@@ -242,7 +250,7 @@ public struct MobileRootView: View {
                 }
             }
             .padding(11)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
             .background(isSel ? p.activeTab.swiftUIColor : p.canvas.swiftUIColor)
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)

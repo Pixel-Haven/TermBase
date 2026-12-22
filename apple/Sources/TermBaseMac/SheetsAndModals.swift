@@ -442,6 +442,8 @@ struct HostEditorSheet: View {
                                 .foregroundStyle(p.muted.swiftUIColor)
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help(showPassword ? "Hide Password" : "Show Password")
                     }
                 }
             }
@@ -525,6 +527,8 @@ struct HostEditorSheet: View {
                                 .foregroundStyle(p.muted.swiftUIColor)
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .help(showPassword ? "Hide Password" : "Show Password")
                     }
                 }
             }

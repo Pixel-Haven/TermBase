@@ -811,7 +811,7 @@ fn build_connector_config(params: &RdpConnectParams, width: u16, height: u16) ->
         platform,
         enable_server_pointer: true,
         request_data: None,
-        autologon: true,
+        autologon: !params.password.is_empty(),
         enable_audio_playback: false,
         enable_audio_capture: false,
         redirect_multiple_audio_devices: false,
@@ -877,12 +877,41 @@ fn is_consumer_microsoft_account(username: &str) -> bool {
         || s == "windowslive.com"
 }
 
-/// A single CredSSP authentication strategy attempt (`username`, `domain`, SPNEGO vs raw NTLM).
+/// A single RDP authentication strategy attempt (`username`, `domain`, NLA/CredSSP vs TLS, SPNEGO vs raw NTLM).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RdpAuthAttempt {
+    label: &'static str,
     username: String,
     domain: Option<String>,
+    enable_nla: bool,
     use_spnego: bool,
+}
+
+impl RdpAuthAttempt {
+    fn credssp(
+        label: &'static str,
+        username: &str,
+        domain: Option<&str>,
+        use_spnego: bool,
+    ) -> Self {
+        Self {
+            label,
+            username: username.to_owned(),
+            domain: domain.map(ToOwned::to_owned),
+            enable_nla: true,
+            use_spnego,
+        }
+    }
+
+    fn tls_only(label: &'static str, username: &str, domain: Option<String>) -> Self {
+        Self {
+            label,
+            username: username.to_owned(),
+            domain,
+            enable_nla: false,
+            use_spnego: false,
+        }
+    }
 }
 
 /// Builds an ordered list of CredSSP credential/domain/package attempts so local accounts,
@@ -893,103 +922,136 @@ fn build_rdp_auth_attempts(
     raw_domain: Option<&str>,
     enable_nla: bool,
 ) -> Vec<RdpAuthAttempt> {
-    let user = raw_username.trim().to_owned();
+    let user = raw_username.trim();
     let dom = raw_domain
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
 
     if !enable_nla {
-        return vec![RdpAuthAttempt {
-            username: user,
-            domain: dom,
-            use_spnego: false,
-        }];
+        let effective_dom =
+            if dom.is_none() && !user.contains('\\') && is_consumer_microsoft_account(user) {
+                Some("MicrosoftAccount".to_owned())
+            } else {
+                dom
+            };
+        return vec![RdpAuthAttempt::tls_only(
+            "TLS (no NLA)",
+            user,
+            effective_dom,
+        )];
     }
 
     // If username already includes a domain prefix (e.g. `MicrosoftAccount\u@h.com` or `CORP\alice`),
     // never pass a separate NetBIOS domain (sspi rejects duplicate domain with MixedFormat).
     if user.contains('\\') {
         return vec![
-            RdpAuthAttempt {
-                username: user.clone(),
-                domain: None,
-                use_spnego: true,
-            },
-            RdpAuthAttempt {
-                username: user,
-                domain: None,
-                use_spnego: false,
-            },
+            RdpAuthAttempt::credssp("CredSSP/NTLM (qualified)", user, None, false),
+            RdpAuthAttempt::credssp("CredSSP/SPNEGO (qualified)", user, None, true),
         ];
     }
 
-    if let Some(explicit_dom) = dom {
+    if let Some(explicit_dom) = dom.as_deref() {
         return vec![
-            RdpAuthAttempt {
-                username: user.clone(),
-                domain: Some(explicit_dom.clone()),
-                use_spnego: true,
-            },
-            RdpAuthAttempt {
-                username: user,
-                domain: Some(explicit_dom),
-                use_spnego: false,
-            },
+            RdpAuthAttempt::credssp(
+                "CredSSP/NTLM (explicit domain)",
+                user,
+                Some(explicit_dom),
+                false,
+            ),
+            RdpAuthAttempt::credssp(
+                "CredSSP/SPNEGO (explicit domain)",
+                user,
+                Some(explicit_dom),
+                true,
+            ),
         ];
     }
 
     if user.contains('@') {
-        if is_consumer_microsoft_account(&user) {
+        if is_consumer_microsoft_account(user) {
             return vec![
-                RdpAuthAttempt {
-                    username: user.clone(),
-                    domain: Some("MicrosoftAccount".to_owned()),
-                    use_spnego: true,
-                },
-                RdpAuthAttempt {
-                    username: user.clone(),
-                    domain: Some("MicrosoftAccount".to_owned()),
-                    use_spnego: false,
-                },
-                RdpAuthAttempt {
-                    username: user,
-                    domain: None,
-                    use_spnego: true,
-                },
+                RdpAuthAttempt::credssp(
+                    "CredSSP/NTLM (MicrosoftAccount)",
+                    user,
+                    Some("MicrosoftAccount"),
+                    false,
+                ),
+                RdpAuthAttempt::credssp("CredSSP/NTLM (UPN)", user, None, false),
+                RdpAuthAttempt::credssp(
+                    "CredSSP/SPNEGO (MicrosoftAccount)",
+                    user,
+                    Some("MicrosoftAccount"),
+                    true,
+                ),
+                RdpAuthAttempt::credssp("CredSSP/SPNEGO (UPN)", user, None, true),
             ];
         }
         return vec![
-            RdpAuthAttempt {
-                username: user.clone(),
-                domain: None,
-                use_spnego: true,
-            },
-            RdpAuthAttempt {
-                username: user.clone(),
-                domain: Some("MicrosoftAccount".to_owned()),
-                use_spnego: true,
-            },
-            RdpAuthAttempt {
-                username: user,
-                domain: None,
-                use_spnego: false,
-            },
+            RdpAuthAttempt::credssp("CredSSP/NTLM (UPN)", user, None, false),
+            RdpAuthAttempt::credssp("CredSSP/SPNEGO (UPN)", user, None, true),
+            RdpAuthAttempt::credssp(
+                "CredSSP/NTLM (MicrosoftAccount)",
+                user,
+                Some("MicrosoftAccount"),
+                false,
+            ),
+            RdpAuthAttempt::credssp(
+                "CredSSP/SPNEGO (MicrosoftAccount)",
+                user,
+                Some("MicrosoftAccount"),
+                true,
+            ),
         ];
     }
 
     vec![
-        RdpAuthAttempt {
-            username: user.clone(),
-            domain: None,
-            use_spnego: true,
-        },
-        RdpAuthAttempt {
-            username: user,
-            domain: None,
-            use_spnego: false,
-        },
+        RdpAuthAttempt::credssp("CredSSP/NTLM", user, None, false),
+        RdpAuthAttempt::credssp("CredSSP/SPNEGO", user, None, true),
     ]
+}
+
+fn build_tls_fallback_attempt(raw_username: &str, raw_domain: Option<&str>) -> RdpAuthAttempt {
+    let user = raw_username.trim();
+    let dom = raw_domain
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let effective_dom =
+        if dom.is_none() && !user.contains('\\') && is_consumer_microsoft_account(user) {
+            Some("MicrosoftAccount".to_owned())
+        } else {
+            dom
+        };
+    RdpAuthAttempt::tls_only("TLS fallback (PROTOCOL_SSL)", user, effective_dom)
+}
+
+fn format_rdp_failure_summary(
+    params: &RdpConnectParams,
+    traces: &[String],
+    fallback_note: Option<&str>,
+) -> String {
+    let pw_state = if params.password.is_empty() {
+        "empty"
+    } else {
+        "saved"
+    };
+    let mut lines = Vec::with_capacity(traces.len() + 3);
+    if let Some(first) = traces.first() {
+        lines.push(first.clone());
+    }
+    if traces.len() > 1 {
+        lines.push(String::new());
+        lines.push(format!("Auth attempts (password: {pw_state}):"));
+        for (idx, trace) in traces.iter().enumerate() {
+            lines.push(format!("  {}. {trace}", idx + 1));
+        }
+    }
+    if let Some(note) = fallback_note {
+        lines.push(format!("  • {note}"));
+    }
+    let joined = lines.join("\n");
+    enrich_rdp_auth_hint(params, &joined)
 }
 
 fn enrich_rdp_auth_hint(params: &RdpConnectParams, base_err: &str) -> String {
@@ -1057,6 +1119,7 @@ async fn establish_rdp_connection(
     let mut attempt_params = params.clone();
     attempt_params.username.clone_from(&attempt.username);
     attempt_params.domain.clone_from(&attempt.domain);
+    attempt_params.config.enable_nla = attempt.enable_nla;
 
     let mut framed = TokioFramed::new(tcp);
     let mut connector = ClientConnector::new(
@@ -1317,7 +1380,8 @@ async fn run_rdp_loop(
         params.config.enable_nla,
     );
 
-    let mut last_err: Option<TermBaseError> = None;
+    let mut attempt_traces: Vec<String> = Vec::new();
+    let mut had_retryable_auth_failure = false;
     let mut established: Option<(
         TokioFramed<RdpTransport>,
         ConnectionResult,
@@ -1344,17 +1408,62 @@ async fn run_rdp_loop(
                 break;
             }
             Err((retryable_auth, err)) => {
-                last_err = Some(err);
-                if !retryable_auth {
+                attempt_traces.push(format!("[{}] {}", attempt.label, err.message));
+                if retryable_auth {
+                    had_retryable_auth_failure = true;
+                } else {
                     break;
                 }
             }
         }
     }
 
+    // If all CredSSP/NLA attempts were rejected by LSASS (common for Windows 10/11
+    // Microsoft Accounts without a cached NTLM hash), automatically attempt a single
+    // TLS-encrypted PROTOCOL_SSL logon (still enforcing strict TOFU SHA-256 pinning).
+    // Servers that strictly enforce NLA immediately reject with HYBRID_REQUIRED_BY_SERVER.
+    let mut fallback_note: Option<String> = None;
+    if established.is_none()
+        && had_retryable_auth_failure
+        && params.config.enable_nla
+        && params.config.enable_tls
+    {
+        let tls_fallback = build_tls_fallback_attempt(&params.username, params.domain.as_deref());
+        let (clip_tx, clip_rx) = mpsc::unbounded_channel::<ClipboardMessage>();
+        match establish_rdp_connection(
+            &params,
+            &tls_fallback,
+            &known_hosts_path,
+            width,
+            height,
+            &clipboard_out,
+            &local_clip_text,
+            clip_tx,
+            &cert_fingerprint,
+        )
+        .await
+        {
+            Ok((framed, conn_result)) => {
+                established = Some((framed, conn_result, clip_rx));
+            }
+            Err((_, err)) => {
+                fallback_note = Some(format!(
+                    "Automatic TLS fallback declined by server: {}",
+                    err.message
+                ));
+            }
+        }
+    }
+
     let Some((framed, conn_result, mut clip_rx)) = established else {
-        let raw_msg = last_err.map_or_else(|| "RDP connection failed".to_owned(), |e| e.message);
-        return Err(rdp_err(enrich_rdp_auth_hint(&params, &raw_msg)));
+        if attempt_traces.is_empty() {
+            return Err(rdp_err("RDP connection failed"));
+        }
+        return Err(rdp_err(format_rdp_failure_summary(
+            &params,
+            &attempt_traces,
+            fallback_note.as_deref(),
+        )));
     };
 
     let activation_factory = conn_result.activation_factory.clone();
@@ -1603,14 +1712,21 @@ mod tests {
     }
 
     #[test]
-    fn microsoft_account_credentials_prioritize_microsoft_account_domain_and_spnego() {
+    fn microsoft_account_credentials_try_raw_ntlm_upn_and_spnego_and_tls_fallback() {
         let attempts = build_rdp_auth_attempts("user@hotmail.com", None, true);
-        assert!(attempts.len() >= 3);
+        assert_eq!(attempts.len(), 4);
         assert_eq!(attempts[0].domain.as_deref(), Some("MicrosoftAccount"));
-        assert!(attempts[0].use_spnego);
-        assert_eq!(attempts[1].domain.as_deref(), Some("MicrosoftAccount"));
+        assert!(!attempts[0].use_spnego);
+        assert_eq!(attempts[1].domain, None);
         assert!(!attempts[1].use_spnego);
-        assert_eq!(attempts[2].domain, None);
+        assert_eq!(attempts[2].domain.as_deref(), Some("MicrosoftAccount"));
+        assert!(attempts[2].use_spnego);
+        assert_eq!(attempts[3].domain, None);
+        assert!(attempts[3].use_spnego);
+
+        let fallback = build_tls_fallback_attempt("user@hotmail.com", None);
+        assert!(!fallback.enable_nla);
+        assert_eq!(fallback.domain.as_deref(), Some("MicrosoftAccount"));
 
         // Already-qualified username must not double-apply domain.
         let qualified =

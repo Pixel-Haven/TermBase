@@ -6,25 +6,33 @@
     Title="TermBase">
   <Grid x:Name="RootGrid" Background="#1E1E1E">
     <Grid.RowDefinitions>
-      <RowDefinition Height="38" />
+      <RowDefinition Height="40" />
       <RowDefinition Height="*" />
     </Grid.RowDefinitions>
 
-    <!-- Top Horizontal Tab Strip (Pure-neutral #191919) -->
-    <Border Grid.Row="0" Background="#191919" BorderBrush="#333333" BorderThickness="0,0,0,1" Padding="10,0">
+    <!-- Unified Frameless Top Tab Strip (40px Pure-neutral #191919, caption clearance on right) -->
+    <Border Grid.Row="0" Background="#191919" BorderBrush="#333333" BorderThickness="0,0,0,1" Padding="10,0,148,0">
       <Grid>
         <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto" />
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
-          <Button Content="☰" Click="OnToggleSidebarClick" ToolTipService.ToolTip="Toggle Side Panel (Ctrl+B)" Background="#1D1D1D" Foreground="#E5E5E5" FontSize="12" Padding="8,4" />
-          <Button Content="Vaults" Click="OnVaultsTabClick" Background="#2D2D2D" Foreground="#E5E5E5" FontSize="12" Padding="10,4" />
+        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+          <Button Click="OnToggleSidebarClick" ToolTipService.ToolTip="Toggle Side Panel (Ctrl+B)" Background="#1D1D1D" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" Width="28" Height="26" Padding="0" CornerRadius="6">
+            <FontIcon Glyph="&#xE700;" FontSize="12" />
+          </Button>
+          <Button Content="Vaults" Click="OnVaultsTabClick" Background="#2D2D2D" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" FontSize="12" Height="26" Padding="10,0" CornerRadius="6" />
           <TextBlock x:Name="ActiveTabTitle" Text="Hosts" Foreground="#8E8E8E" VerticalAlignment="Center" FontSize="12" Margin="6,0,0,0" />
         </StackPanel>
-        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
-          <Button Content="AI" Click="OnOpenAiClick" Background="#1D1D1D" Foreground="#A78BFA" FontSize="11" Padding="8,3" />
-          <Button Content="Ctrl+K" Click="OnOpenPaletteClick" Background="#1D1D1D" Foreground="#E5E5E5" FontSize="11" Padding="8,3" />
+        <Border x:Name="TopDragRegion" Grid.Column="1" Background="Transparent" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+          <Button Click="OnOpenAiClick" ToolTipService.ToolTip="Inline AI Shell Composer (Ctrl+Shift+K)" Background="#221E33" BorderBrush="#6D53B8" BorderThickness="1" Foreground="#DDD6FE" Width="28" Height="26" Padding="0" CornerRadius="6">
+            <FontIcon Glyph="&#xE945;" FontSize="12" />
+          </Button>
+          <Button Click="OnOpenPaletteClick" ToolTipService.ToolTip="Command Palette (Ctrl+K)" Background="#1D1D1D" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" Width="28" Height="26" Padding="0" CornerRadius="6">
+            <FontIcon Glyph="&#xE721;" FontSize="12" />
+          </Button>
         </StackPanel>
       </Grid>
     </Border>
@@ -108,8 +116,10 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <TextBlock x:Name="OtaStatusText" Text="v0.1.0" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
-              <Button Grid.Column="1" Content="Updates" Click="OnCheckUpdatesClick" Background="Transparent" Foreground="#8E8E8E" FontSize="10" Padding="4,2" />
+              <TextBlock x:Name="OtaStatusText" Text="v0.1.0 (b7)" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
+              <Button Grid.Column="1" Click="OnCheckUpdatesClick" ToolTipService.ToolTip="Check for Software Updates" Background="Transparent" Foreground="#8E8E8E" Width="24" Height="22" Padding="0">
+                <FontIcon Glyph="&#xE895;" FontSize="11" />
+              </Button>
             </Grid>
           </StackPanel>
         </Grid>
@@ -130,11 +140,19 @@
               <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <TextBox x:Name="SearchBox" PlaceholderText="Filter hosts, groups, tags…" TextChanged="OnSearchChanged" Background="#1E1E1E" Foreground="#E5E5E5" BorderBrush="#333333" />
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="8,0,0,0">
-              <Button x:Name="ViewModeToggleBtn" Content="Cards" Click="OnToggleViewModeClick" Background="#2D2D2D" Foreground="#22C55E" />
-              <Button Content="+ New Group" Click="OnNewGroupClick" Background="#2D2D2D" Foreground="#E5E5E5" />
-              <Button Content="Import…" Click="OnImportHostsClick" Background="#2D2D2D" Foreground="#E5E5E5" />
-              <Button Content="+ New Host" Click="OnNewHostClick" Background="#22C55E" Foreground="#111111" FontWeight="SemiBold" />
+            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="8,0,0,0">
+              <Button x:Name="ViewModeToggleBtn" Click="OnToggleViewModeClick" ToolTipService.ToolTip="Switch Card Grid / List View" Background="#232323" BorderBrush="#333333" BorderThickness="1" Foreground="#22C55E" Width="30" Height="30" Padding="0" CornerRadius="6">
+                <FontIcon x:Name="ViewModeToggleIcon" Glyph="&#xF0E2;" FontSize="12" />
+              </Button>
+              <Button Click="OnNewGroupClick" ToolTipService.ToolTip="New Group" Background="#232323" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" Width="30" Height="30" Padding="0" CornerRadius="6">
+                <FontIcon Glyph="&#xE8F4;" FontSize="12" />
+              </Button>
+              <Button Click="OnImportHostsClick" ToolTipService.ToolTip="Import Connections…" Background="#232323" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" Width="30" Height="30" Padding="0" CornerRadius="6">
+                <FontIcon Glyph="&#xE896;" FontSize="12" />
+              </Button>
+              <Button Click="OnNewHostClick" ToolTipService.ToolTip="New Host Connection" Background="#22C55E" Foreground="#0D0D0D" Width="32" Height="30" Padding="0" CornerRadius="6">
+                <FontIcon Glyph="&#xE710;" FontSize="13" />
+              </Button>
             </StackPanel>
           </Grid>
         </Border>

@@ -72,6 +72,7 @@ public final class TermBaseAppState {
     public var openTabs: [OpenTab] = []
     public var groups: [SavedGroup] = []
     public var hosts: [SavedHost] = []
+    public var hostRevision: [String: Int] = [:]
     public var tunnels: [PortForwardRule] = []
     public var keychainItems: [KeychainEntry] = []
     public var snippets: [SnippetItem] = []
@@ -430,11 +431,18 @@ public final class TermBaseAppState {
             hosts.append(resolved)
         }
         if let password, !password.isEmpty {
-            KeychainHygiene.saveSecret(password, account: "host:\(resolved.id):password")
+            let st = KeychainHygiene.saveSecretWithStatus(password, account: "host:\(resolved.id):password")
+            if st != errSecSuccess {
+                showToast("Warning: macOS Keychain could not save host password (status \(st))")
+            }
         }
         if let keyPem, !keyPem.isEmpty {
-            KeychainHygiene.saveSecret(keyPem, account: "host:\(resolved.id):key")
+            let st = KeychainHygiene.saveSecretWithStatus(keyPem, account: "host:\(resolved.id):key")
+            if st != errSecSuccess {
+                showToast("Warning: macOS Keychain could not save private key (status \(st))")
+            }
         }
+        hostRevision[resolved.id] = (hostRevision[resolved.id] ?? 0) + 1
         selectedHostID = resolved.id
         saveVault()
     }
@@ -451,11 +459,31 @@ public final class TermBaseAppState {
     }
 
     public func hostPassword(for hostID: String) -> String? {
-        KeychainHygiene.loadSecret(account: "host:\(hostID):password")
+        if let direct = KeychainHygiene.loadSecret(account: "host:\(hostID):password"), !direct.isEmpty {
+            return direct
+        }
+        if let host = hosts.first(where: { $0.id == hostID }),
+           let kcId = host.keychainItemId, !kcId.isEmpty,
+           let entry = keychainItems.first(where: { $0.id == kcId }),
+           entry.kind == "password"
+        {
+            return KeychainHygiene.loadSecret(account: "key:\(kcId)")
+        }
+        return nil
     }
 
     public func hostKeyPem(for hostID: String) -> String? {
-        KeychainHygiene.loadSecret(account: "host:\(hostID):key")
+        if let direct = KeychainHygiene.loadSecret(account: "host:\(hostID):key"), !direct.isEmpty {
+            return direct
+        }
+        if let host = hosts.first(where: { $0.id == hostID }),
+           let kcId = host.keychainItemId, !kcId.isEmpty,
+           let entry = keychainItems.first(where: { $0.id == kcId }),
+           entry.kind != "password"
+        {
+            return KeychainHygiene.loadSecret(account: "key:\(kcId)")
+        }
+        return nil
     }
 
     @discardableResult

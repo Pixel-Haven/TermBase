@@ -38,9 +38,18 @@ struct SftpBrowserPanel: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
 
-                Button(loading ? "Loading…" : "List Remote") { loadRemote() }
-                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
-                    .disabled(selectedHostId.isEmpty || loading)
+                TBAccentIconButton(
+                    systemImage: loading ? "hourglass" : "arrow.clockwise",
+                    tooltip: loading ? "Loading Remote Directory…" : "List Remote Directory",
+                    accent: p.brandEmerald.swiftUIColor,
+                    width: 30,
+                    height: 28,
+                    iconSize: 11.5
+                ) {
+                    loadRemote()
+                }
+                .disabled(selectedHostId.isEmpty || loading)
+                .opacity((selectedHostId.isEmpty || loading) ? 0.45 : 1)
 
                 TextField("New folder", text: $newFolderName)
                     .textFieldStyle(.plain)
@@ -51,9 +60,18 @@ struct SftpBrowserPanel: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
 
-                Button("New Folder") { createRemoteDir() }
-                    .buttonStyle(TBOutlineButtonStyle(palette: p))
-                    .disabled(selectedHostId.isEmpty || newFolderName.isEmpty)
+                TBChromeIconButton(
+                    systemImage: "folder.badge.plus",
+                    tooltip: "Create Remote Folder",
+                    palette: p,
+                    width: 30,
+                    height: 28,
+                    iconSize: 12
+                ) {
+                    createRemoteDir()
+                }
+                .disabled(selectedHostId.isEmpty || newFolderName.isEmpty)
+                .opacity((selectedHostId.isEmpty || newFolderName.isEmpty) ? 0.45 : 1)
 
                 Spacer()
                 Text(statusText)
@@ -169,6 +187,8 @@ struct SftpBrowserPanel: View {
                                                     .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
                                             }
                                             .buttonStyle(.plain)
+                                            .focusEffectDisabled()
+                                            .help("Delete Remote File")
                                         }
                                     }
                                     .padding(.horizontal, 12)
@@ -281,13 +301,19 @@ struct PortForwardingPanel: View {
                     tbInputField("Target host", text: $targetHost, width: 130, mono: true, palette: p)
                     tbInputField("Port", text: $targetPort, width: 68, mono: true, palette: p)
                 }
-                Button("Add Rule") {
+                TBAccentIconButton(
+                    systemImage: "plus",
+                    tooltip: "Add Port Forwarding Rule",
+                    accent: p.brandEmerald.swiftUIColor,
+                    width: 30,
+                    height: 28,
+                    iconSize: 12
+                ) {
                     guard !label.isEmpty, !hostId.isEmpty, let bp = UInt16(bindPort) else { return }
                     let env = state.hosts.first(where: { $0.id == hostId })?.environment ?? .default
                     state.addTunnel(PortForwardRule(hostId: hostId, label: label, direction: direction, bindPort: bp, targetHost: targetHost, targetPort: UInt16(targetPort) ?? 0, environment: env))
                     label = ""
                 }
-                .buttonStyle(TBPrimaryEmeraldButtonStyle())
                 Spacer()
             }
             .padding(.horizontal, 14)
@@ -327,16 +353,40 @@ struct PortForwardingPanel: View {
                                 Text("RX \(rule.bytesRx)B · TX \(rule.bytesTx)B · \(rule.activeConnections) conn")
                                     .font(.system(size: 10.5, design: .monospaced))
                                     .foregroundStyle(p.muted.swiftUIColor)
-                                Button(rule.active ? "Stop" : "Start") { state.toggleTunnel(id: rule.id) }
-                                    .buttonStyle(rule.active ? AnyButtonStyle(TBOutlineButtonStyle(palette: p)) : AnyButtonStyle(TBPrimaryEmeraldButtonStyle()))
-                                Button {
-                                    state.deleteTunnel(id: rule.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                if rule.active {
+                                    TBChromeIconButton(
+                                        systemImage: "stop.fill",
+                                        tooltip: "Stop Tunnel",
+                                        palette: p,
+                                        width: 28,
+                                        height: 26,
+                                        iconSize: 10.5
+                                    ) {
+                                        state.toggleTunnel(id: rule.id)
+                                    }
+                                } else {
+                                    TBAccentIconButton(
+                                        systemImage: "play.fill",
+                                        tooltip: "Start Tunnel",
+                                        accent: p.brandEmerald.swiftUIColor,
+                                        width: 28,
+                                        height: 26,
+                                        iconSize: 10.5
+                                    ) {
+                                        state.toggleTunnel(id: rule.id)
+                                    }
                                 }
-                                .buttonStyle(TBOutlineButtonStyle(palette: p))
+                                TBChromeIconButton(
+                                    systemImage: "trash",
+                                    tooltip: "Delete Tunnel Rule",
+                                    palette: p,
+                                    accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                                    width: 28,
+                                    height: 26,
+                                    iconSize: 11
+                                ) {
+                                    state.deleteTunnel(id: rule.id)
+                                }
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -387,12 +437,18 @@ struct KeychainPanel: View {
                     .background(p.canvas.swiftUIColor)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 6))
-                Button("Add Key") {
+                TBAccentIconButton(
+                    systemImage: "plus",
+                    tooltip: "Save Keychain Identity",
+                    accent: p.brandEmerald.swiftUIColor,
+                    width: 30,
+                    height: 28,
+                    iconSize: 12
+                ) {
                     guard !label.isEmpty else { return }
                     state.addKeychainEntry(KeychainEntry(label: label, kind: kind, defaultUsername: username), secret: secret)
                     label = ""; username = ""; secret = ""
                 }
-                .buttonStyle(TBPrimaryEmeraldButtonStyle())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -426,14 +482,17 @@ struct KeychainPanel: View {
                                         .foregroundStyle(p.muted.swiftUIColor)
                                 }
                                 Spacer()
-                                Button {
+                                TBChromeIconButton(
+                                    systemImage: "trash",
+                                    tooltip: "Delete Keychain Identity",
+                                    palette: p,
+                                    accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                                    width: 28,
+                                    height: 26,
+                                    iconSize: 11
+                                ) {
                                     state.deleteKeychainEntry(id: item.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
                                 }
-                                .buttonStyle(TBOutlineButtonStyle(palette: p))
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -461,12 +520,18 @@ struct SnippetsPanel: View {
             HStack(spacing: 8) {
                 tbInputField("Snippet name", text: $name, width: 180, palette: p)
                 tbInputField("Command template…", text: $bodyText, mono: true, palette: p)
-                Button("Save Snippet") {
+                TBAccentIconButton(
+                    systemImage: "plus",
+                    tooltip: "Save Command Snippet",
+                    accent: p.brandEmerald.swiftUIColor,
+                    width: 30,
+                    height: 28,
+                    iconSize: 12
+                ) {
                     guard !name.isEmpty, !bodyText.isEmpty else { return }
                     state.addSnippet(SnippetItem(name: name, body: bodyText))
                     name = ""; bodyText = ""
                 }
-                .buttonStyle(TBPrimaryEmeraldButtonStyle())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -492,14 +557,17 @@ struct SnippetsPanel: View {
                                         .foregroundStyle(p.muted.swiftUIColor)
                                 }
                                 Spacer()
-                                Button {
+                                TBChromeIconButton(
+                                    systemImage: "trash",
+                                    tooltip: "Delete Snippet",
+                                    palette: p,
+                                    accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                                    width: 28,
+                                    height: 26,
+                                    iconSize: 11
+                                ) {
                                     state.deleteSnippet(id: s.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
                                 }
-                                .buttonStyle(TBOutlineButtonStyle(palette: p))
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -536,13 +604,19 @@ struct WorkspacesPanel: View {
                     Button("Single Pane") { secondaryId = "" }
                     ForEach(state.hosts) { h in Button(h.label) { secondaryId = h.id } }
                 }
-                Button("Save Layout") {
+                TBAccentIconButton(
+                    systemImage: "plus",
+                    tooltip: "Save Split Workspace Layout",
+                    accent: p.brandEmerald.swiftUIColor,
+                    width: 30,
+                    height: 28,
+                    iconSize: 12
+                ) {
                     guard !name.isEmpty, !primaryId.isEmpty else { return }
                     let ids = secondaryId.isEmpty ? [primaryId] : [primaryId, secondaryId]
                     state.addWorkspace(SavedWorkspace(name: name, hostIds: ids))
                     name = ""
                 }
-                .buttonStyle(TBPrimaryEmeraldButtonStyle())
                 Spacer()
             }
             .padding(.horizontal, 14)
@@ -569,16 +643,27 @@ struct WorkspacesPanel: View {
                                         .foregroundStyle(p.muted.swiftUIColor)
                                 }
                                 Spacer()
-                                Button("Launch") { state.openWorkspace(ws) }
-                                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
-                                Button {
-                                    state.deleteWorkspace(id: ws.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                TBAccentIconButton(
+                                    systemImage: "play.fill",
+                                    tooltip: "Launch Workspace (\(ws.name))",
+                                    accent: p.brandEmerald.swiftUIColor,
+                                    width: 28,
+                                    height: 26,
+                                    iconSize: 10.5
+                                ) {
+                                    state.openWorkspace(ws)
                                 }
-                                .buttonStyle(TBOutlineButtonStyle(palette: p))
+                                TBChromeIconButton(
+                                    systemImage: "trash",
+                                    tooltip: "Delete Workspace",
+                                    palette: p,
+                                    accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                                    width: 28,
+                                    height: 26,
+                                    iconSize: 11
+                                ) {
+                                    state.deleteWorkspace(id: ws.id)
+                                }
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -606,8 +691,16 @@ struct KnownHostsPanel: View {
                 Text("Verified SSH Host Fingerprints")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
-                Button("Refresh") { state.loadKnownHosts() }
-                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                TBChromeIconButton(
+                    systemImage: "arrow.clockwise",
+                    tooltip: "Refresh Verified Host Keys",
+                    palette: p,
+                    width: 28,
+                    height: 26,
+                    iconSize: 11.5
+                ) {
+                    state.loadKnownHosts()
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -634,8 +727,17 @@ struct KnownHostsPanel: View {
                                         .foregroundStyle(p.muted.swiftUIColor)
                                 }
                                 Spacer()
-                                Button("Forget", role: .destructive) { state.removeKnownHost(item) }
-                                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                                TBChromeIconButton(
+                                    systemImage: "trash",
+                                    tooltip: "Forget Pinned Host Fingerprint",
+                                    palette: p,
+                                    accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                                    width: 28,
+                                    height: 26,
+                                    iconSize: 11
+                                ) {
+                                    state.removeKnownHost(item)
+                                }
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
@@ -667,11 +769,29 @@ struct OrgsAndTeamsPanel: View {
                         .foregroundStyle(p.muted.swiftUIColor)
                 }
                 Spacer()
-                Button(!state.isSignedIn ? "Sign In…" : "Refresh") {
-                    if !state.isSignedIn { state.accountModalVisible = true }
-                    else { state.refreshCloudAccount() }
+                if !state.isSignedIn {
+                    TBAccentIconButton(
+                        systemImage: "person.badge.key",
+                        tooltip: "Sign In to TermBase Cloud",
+                        accent: p.brandEmerald.swiftUIColor,
+                        width: 30,
+                        height: 28,
+                        iconSize: 12
+                    ) {
+                        state.accountModalVisible = true
+                    }
+                } else {
+                    TBChromeIconButton(
+                        systemImage: "arrow.clockwise",
+                        tooltip: "Refresh Organizations & Teams",
+                        palette: p,
+                        width: 28,
+                        height: 26,
+                        iconSize: 11.5
+                    ) {
+                        state.refreshCloudAccount()
+                    }
                 }
-                .buttonStyle(TBOutlineButtonStyle(palette: p))
             }
 
             if !state.isSignedIn {
@@ -730,6 +850,7 @@ struct OrgsAndTeamsPanel: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(.plain)
+                            .focusEffectDisabled()
                         }
                         if state.orgs.isEmpty {
                             Text("No organizations yet.")

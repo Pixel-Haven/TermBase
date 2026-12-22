@@ -369,7 +369,7 @@ impl LinuxWorkbenchState {
     }
 
     /// Monotonic desktop build number matching release manifests.
-    pub const BUILD_NUMBER: u64 = 6;
+    pub const BUILD_NUMBER: u64 = 7;
 
     /// Checks and cryptographically verifies the signed Ed25519 OTA manifest from the configured server origin.
     pub async fn check_ota_updates(&self) -> tb_core::Result<(OtaUpdateCheckResponse, bool)> {

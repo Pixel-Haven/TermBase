@@ -49,6 +49,7 @@ fn launch_gtk_app() -> ExitCode {
 
     use gtk4::prelude::*;
     use libadwaita as adw;
+    use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
     use state::SidebarSection;
     use tb_core::{Host, Protocol, TunnelDirection};
     use tb_pty::LocalPtySession;

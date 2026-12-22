@@ -342,7 +342,7 @@ impl LinuxWorkbenchState {
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {
-            "amd64"
+            "x64"
         };
         client
             .check_and_verify_updates("linux", arch, CORE_VERSION, Some(Self::BUILD_NUMBER))

@@ -782,7 +782,7 @@ public sealed partial class MainWindow : Window
         {
             var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64
                 ? "arm64"
-                : "amd64";
+                : "x64";
             var url = $"{_serverOrigin.TrimEnd('/')}/v2/updates/latest?platform=windows&arch={arch}&current_version={Uri.EscapeDataString(AppVersion)}&current_build={AppBuildNumber}";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.Add("Accept", "application/json");

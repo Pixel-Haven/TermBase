@@ -57,8 +57,8 @@ type Config struct {
 	AllowedOrigins []string
 }
 
-// PasskeySummary is the public metadata returned to the Account Portal Security view.
-type PasskeySummary struct {
+// Summary is the public metadata returned to the Account Portal Security view.
+type Summary struct {
 	ID           string     `json:"id"`
 	CredentialID string     `json:"credential_id"`
 	Name         string     `json:"name"`
@@ -159,9 +159,9 @@ func New(pool *pgxpool.Pool, cfg Config) *Service {
 func (s *Service) RPID() string { return s.rpID }
 
 // List returns all registered passkeys for accountID.
-func (s *Service) List(ctx context.Context, accountID string) ([]PasskeySummary, error) {
+func (s *Service) List(ctx context.Context, accountID string) ([]Summary, error) {
 	if s == nil || s.pool == nil {
-		return []PasskeySummary{}, nil
+		return []Summary{}, nil
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, credential_id, name, algorithm, transports, last_used_at, created_at
@@ -171,15 +171,15 @@ func (s *Service) List(ctx context.Context, accountID string) ([]PasskeySummary,
 	`, accountID)
 	if err != nil {
 		if strings.Contains(err.Error(), "account_passkeys") && strings.Contains(err.Error(), "does not exist") {
-			return []PasskeySummary{}, nil
+			return []Summary{}, nil
 		}
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]PasskeySummary, 0)
+	out := make([]Summary, 0)
 	for rows.Next() {
 		var (
-			item   PasskeySummary
+			item   Summary
 			credID []byte
 		)
 		if err := rows.Scan(&item.ID, &credID, &item.Name, &item.Algorithm, &item.Transports, &item.LastUsedAt, &item.CreatedAt); err != nil {
@@ -270,13 +270,13 @@ func (s *Service) BeginRegistration(ctx context.Context, accountID, email, displ
 }
 
 // FinishRegistration verifies a WebAuthn attestation response and stores the passkey public key.
-func (s *Service) FinishRegistration(ctx context.Context, accountID string, req FinishRegistrationRequest) (PasskeySummary, error) {
+func (s *Service) FinishRegistration(ctx context.Context, accountID string, req FinishRegistrationRequest) (Summary, error) {
 	if strings.TrimSpace(req.ChallengeID) == "" {
-		return PasskeySummary{}, ErrInvalidChallenge
+		return Summary{}, ErrInvalidChallenge
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return PasskeySummary{}, err
+		return Summary{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -294,13 +294,13 @@ func (s *Service) FinishRegistration(ctx context.Context, accountID string, req 
 		FOR UPDATE
 	`, tbcrypto.SHA256Hex([]byte(req.ChallengeID))).Scan(&chalID, &challengeB64, &chalAccID, &expiresAt, &consumedAt)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (consumedAt != nil || time.Now().UTC().After(expiresAt) || chalAccID == nil || *chalAccID != accountID)) {
-		return PasskeySummary{}, ErrInvalidChallenge
+		return Summary{}, ErrInvalidChallenge
 	}
 	if err != nil {
-		return PasskeySummary{}, err
+		return Summary{}, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE webauthn_challenges SET consumed_at = now() WHERE id = $1::uuid`, chalID); err != nil {
-		return PasskeySummary{}, err
+		return Summary{}, err
 	}
 
 	parsed, err := VerifyRegistrationResponse(
@@ -308,7 +308,7 @@ func (s *Service) FinishRegistration(ctx context.Context, accountID string, req 
 		req.Response.ClientDataJSON, req.Response.AttestationObject,
 	)
 	if err != nil {
-		return PasskeySummary{}, err
+		return Summary{}, err
 	}
 
 	name := strings.TrimSpace(req.Name)
@@ -320,7 +320,7 @@ func (s *Service) FinishRegistration(ctx context.Context, accountID string, req 
 	}
 	transports := sanitizeTransports(req.Response.Transports)
 
-	var out PasskeySummary
+	var out Summary
 	err = tx.QueryRow(ctx, `
 		INSERT INTO account_passkeys (account_id, credential_id, public_key_spki, algorithm, sign_count, name, transports)
 		VALUES ($1::uuid, $2, $3, $4, $5, $6, $7)
@@ -330,14 +330,14 @@ func (s *Service) FinishRegistration(ctx context.Context, accountID string, req 
 	)
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "23505") {
-			return PasskeySummary{}, ErrCredentialExists
+			return Summary{}, ErrCredentialExists
 		}
-		return PasskeySummary{}, fmt.Errorf("store passkey: %w", err)
+		return Summary{}, fmt.Errorf("store passkey: %w", err)
 	}
 	out.CredentialID = base64.RawURLEncoding.EncodeToString(parsed.CredentialID)
 
 	if err := tx.Commit(ctx); err != nil {
-		return PasskeySummary{}, err
+		return Summary{}, err
 	}
 	return out, nil
 }

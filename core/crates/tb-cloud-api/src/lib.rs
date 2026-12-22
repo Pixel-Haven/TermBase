@@ -447,8 +447,14 @@ impl CloudApiClient {
         arch: &str,
         resp: &OtaUpdateCheckResponse,
     ) -> Result<()> {
+        let lower_arch = arch.to_ascii_lowercase();
+        let norm_arch = match lower_arch.as_str() {
+            "amd64" | "x86_64" | "x64" => "x64",
+            "aarch64" | "arm64" => "arm64",
+            other => other,
+        };
         let mut payload = format!(
-            "{}|{platform}|{arch}|{}|{}",
+            "{}|{platform}|{norm_arch}|{}|{}",
             resp.signature_domain, resp.latest_version, resp.build_number
         );
         if let Some(art) = &resp.artifact {

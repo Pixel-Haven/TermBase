@@ -220,9 +220,10 @@ func enrichAdjustment(adj *PlanAdjustment) {
 	adj.SubtotalCents = sub
 	adj.DiscountCents = disc
 	adj.FinalTotalCents = total
-	if adj.DiscountType == "comp" {
+	switch adj.DiscountType {
+	case "comp":
 		adj.DiscountPercent = 100
-	} else if adj.DiscountType == "fixed" {
+	case "fixed":
 		adj.DiscountPercent = effPct
 	}
 }
@@ -399,9 +400,9 @@ func (s *AdjustmentStore) CreateAdjustment(
 	}
 
 	var (
-		targetAccID *string = req.TargetAccountID
-		targetEmail string  = strings.ToLower(strings.TrimSpace(req.TargetEmail))
-		targetOrgID *string = req.TargetOrgID
+		targetAccID = req.TargetAccountID
+		targetEmail = strings.ToLower(strings.TrimSpace(req.TargetEmail))
+		targetOrgID = req.TargetOrgID
 		targetName  string
 	)
 	if targetType == "account" {

@@ -747,7 +747,7 @@ fn launch_gtk_app() -> ExitCode {
                                 let arch = if cfg!(target_arch = "aarch64") {
                                     "arm64"
                                 } else {
-                                    "amd64"
+                                    "x64"
                                 };
                                 client
                                     .check_and_verify_updates(

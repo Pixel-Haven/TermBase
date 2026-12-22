@@ -290,3 +290,38 @@ import Testing
     #expect(state.hostPassword(for: "h-orig") == nil)
     #expect(state.hostPassword(for: dupIntoB!.id) == "vault-only-password")
 }
+
+@MainActor
+@Test func orgVaultScopingAndDeviceKeyGenerationWorkCleanly() {
+    let keys = NativeCloud.generateDeviceKeys()
+    #expect(keys != nil)
+    #expect((keys?["machine_id_hash"]?.count ?? 0) == 64)
+    #expect((keys?["dsk_seed_b64"]?.count ?? 0) >= 40)
+    #expect((keys?["dsk_public_key_b64"]?.count ?? 0) >= 40)
+    #expect((keys?["dek_public_key_b64"]?.count ?? 0) >= 40)
+
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tb-org-scope-\(UUID().uuidString).json").path
+    defer { try? FileManager.default.removeItem(atPath: tmp) }
+    let state = TermBaseAppState(vaultPath: tmp)
+
+    let orgScope = "org:0196f1a2-0000-7000-8000-000000000099"
+    state.upsertHost(SavedHost(id: "h-personal", vaultId: "personal", label: "Personal Box", username: "me", address: "10.0.0.2", port: 22))
+    state.upsertHost(SavedHost(id: "h-org", vaultId: orgScope, label: "Pixel Haven Prod", username: "ops", address: "10.0.4.12", port: 22))
+    state.upsertGroup(SavedGroup(id: "g-org", vaultId: orgScope, name: "Infra"))
+
+    // Personal vault excludes org hosts/groups
+    state.selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
+    #expect(state.filteredHosts.contains(where: { $0.id == "h-personal" }))
+    #expect(!state.filteredHosts.contains(where: { $0.id == "h-org" }))
+    #expect(state.subgroups(in: nil).isEmpty)
+
+    // Org vault shows org hosts/groups and isolates personal hosts
+    state.selectWorkspace(scope: orgScope, name: "Pixel Haven", role: .admin)
+    #expect(state.filteredHosts.map(\.id) == ["h-org"])
+    #expect(state.subgroups(in: nil).map(\.id) == ["g-org"])
+
+    // All Vaults shows both
+    state.selectWorkspace(scope: "all", name: "All Vaults", role: .owner)
+    #expect(state.filteredHosts.contains(where: { $0.id == "h-personal" }))
+    #expect(state.filteredHosts.contains(where: { $0.id == "h-org" }))
+}

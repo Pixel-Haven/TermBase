@@ -70,6 +70,53 @@ pub enum DuplicateTargetGroup {
     Group(String),
 }
 
+/// Organization summary fetched from `GET /v2/orgs`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudOrgInfo {
+    pub id: String,
+    pub name: String,
+    pub slug: String,
+    pub role: String,
+}
+
+/// Nested team summary fetched from `GET /v2/orgs/{org_id}`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudTeamInfo {
+    pub id: String,
+    pub organization_id: String,
+    pub parent_team_id: Option<String>,
+    pub name: String,
+    pub role: String,
+}
+
+/// Authorized vault sync scope returned by `GET /v2/sync/scopes`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudScopeInfo {
+    pub scope: String,
+    pub role: String,
+    pub epoch: i64,
+    pub horizon: i64,
+    pub stopped: bool,
+}
+
+/// Result of a coordinated cloud workspace refresh + sync pull/push.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct CloudWorkspaceSnapshot {
+    pub email: String,
+    pub display_name: String,
+    pub orgs: Vec<CloudOrgInfo>,
+    pub teams: Vec<CloudTeamInfo>,
+    pub scopes: Vec<CloudScopeInfo>,
+    pub pulled_groups: Vec<Group>,
+    pub pulled_hosts: Vec<Host>,
+    pub pushed_count: usize,
+    pub pulled_count: usize,
+}
+
 /// Persistent workbench state backed by atomic `0600` `tb-storage`.
 #[allow(dead_code)]
 pub struct LinuxWorkbenchState {
@@ -79,8 +126,12 @@ pub struct LinuxWorkbenchState {
     pub server_origin: String,
     pub active_section: SidebarSection,
     pub active_group_id: Option<String>,
+    pub active_vault_scope: String,
     pub access_token: Option<String>,
     pub account_email: Option<String>,
+    pub orgs: Vec<CloudOrgInfo>,
+    pub teams: Vec<CloudTeamInfo>,
+    pub sync_scopes: Vec<CloudScopeInfo>,
 }
 
 #[allow(dead_code)]
@@ -179,6 +230,11 @@ impl LinuxWorkbenchState {
         } else {
             None
         };
+        let (cached_orgs, cached_teams) = if access_token.is_some() {
+            Self::load_cached_cloud_orgs(&config_dir)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Self {
             vault_path,
             doc,
@@ -186,9 +242,206 @@ impl LinuxWorkbenchState {
             server_origin,
             active_section: SidebarSection::Hosts,
             active_group_id: None,
+            active_vault_scope: "personal".to_owned(),
             access_token,
             account_email,
+            orgs: cached_orgs,
+            teams: cached_teams,
+            sync_scopes: Vec::new(),
         }
+    }
+
+    fn load_cached_cloud_orgs(
+        config_dir: &std::path::Path,
+    ) -> (Vec<CloudOrgInfo>, Vec<CloudTeamInfo>) {
+        let Ok(raw) = std::fs::read_to_string(config_dir.join("cloud_cache.json")) else {
+            return (Vec::new(), Vec::new());
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return (Vec::new(), Vec::new());
+        };
+        let orgs = val
+            .get("organizations")
+            .and_then(serde_json::Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|row| {
+                        Some(CloudOrgInfo {
+                            id: row.get("id")?.as_str()?.to_owned(),
+                            name: row.get("name")?.as_str()?.to_owned(),
+                            slug: row
+                                .get("slug")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            role: row
+                                .get("role")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("member")
+                                .to_owned(),
+                        })
+                    })
+                    .collect()
+            });
+        let teams = val
+            .get("teams")
+            .and_then(serde_json::Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|row| {
+                        Some(CloudTeamInfo {
+                            id: row.get("id")?.as_str()?.to_owned(),
+                            organization_id: row
+                                .get("organization_id")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            parent_team_id: row
+                                .get("parent_team_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            name: row.get("name")?.as_str()?.to_owned(),
+                            role: row
+                                .get("role")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("member")
+                                .to_owned(),
+                        })
+                    })
+                    .collect()
+            });
+        (orgs, teams)
+    }
+
+    /// Persists non-secret cloud org/team metadata so restarts render immediately with zero flash.
+    pub fn persist_cloud_cache(&self) {
+        let Some(dir) = self.vault_path.parent() else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
+        if let Some(ref em) = self.account_email {
+            let _ = std::fs::write(dir.join("account_email"), em);
+        }
+        let org_json: Vec<serde_json::Value> = self
+            .orgs
+            .iter()
+            .map(|o| {
+                serde_json::json!({
+                    "id": o.id,
+                    "name": o.name,
+                    "slug": o.slug,
+                    "role": o.role,
+                })
+            })
+            .collect();
+        let team_json: Vec<serde_json::Value> = self
+            .teams
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "id": t.id,
+                    "organization_id": t.organization_id,
+                    "parent_team_id": t.parent_team_id,
+                    "name": t.name,
+                    "role": t.role,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "origin": self.server_origin,
+            "organizations": org_json,
+            "teams": team_json,
+        });
+        let _ = std::fs::write(dir.join("cloud_cache.json"), payload.to_string());
+    }
+
+    /// Saves a pasted or OAuth-exchanged bearer token into TermBase's encrypted vault.
+    pub fn sign_in_with_token(&mut self, token: &str) -> tb_core::Result<()> {
+        let trimmed = token.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(tb_core::TermBaseError::invalid_input(
+                "bearer token must not be empty",
+            ));
+        }
+        save_local_secret(&self.vault_path, "cloud", "oauth-access-token", &trimmed)?;
+        self.access_token = Some(trimmed);
+        Ok(())
+    }
+
+    /// Clears local cloud session and encrypted token.
+    pub fn sign_out(&mut self) {
+        self.access_token = None;
+        self.account_email = None;
+        self.orgs.clear();
+        self.teams.clear();
+        self.sync_scopes.clear();
+        "personal".clone_into(&mut self.active_vault_scope);
+        self.active_group_id = None;
+        let _ = delete_local_secret(&self.vault_path, "cloud", "oauth-access-token");
+        if let Some(dir) = self.vault_path.parent() {
+            let _ = std::fs::remove_file(dir.join("account_email"));
+            let _ = std::fs::remove_file(dir.join("cloud_cache.json"));
+        }
+    }
+
+    /// Returns whether `vault_id` belongs to the currently selected vault scope filter.
+    pub fn matches_active_vault(&self, vault_id: &str) -> bool {
+        if self.active_vault_scope == "all" {
+            return true;
+        }
+        let norm = if vault_id.trim().is_empty() {
+            "personal"
+        } else {
+            vault_id
+        };
+        norm == self.active_vault_scope
+    }
+
+    /// Target vault scope when creating new hosts or folders.
+    pub fn effective_write_vault(&self) -> String {
+        if self.active_vault_scope == "all" {
+            "personal".to_owned()
+        } else {
+            self.active_vault_scope.clone()
+        }
+    }
+
+    /// Applies a refreshed cloud workspace snapshot and merges any pulled org/team records.
+    pub fn apply_cloud_snapshot(&mut self, snap: CloudWorkspaceSnapshot) {
+        self.account_email = Some(snap.email);
+        self.orgs = snap.orgs;
+        self.teams = snap.teams;
+        self.sync_scopes = snap.scopes;
+        let mut changed = false;
+        for grp in snap.pulled_groups {
+            if let Some(existing) = self.doc.groups.iter_mut().find(|g| g.id == grp.id) {
+                if existing.name != grp.name || existing.vault_id != grp.vault_id {
+                    *existing = grp;
+                    changed = true;
+                }
+            } else {
+                self.doc.groups.push(grp);
+                changed = true;
+            }
+        }
+        for host in snap.pulled_hosts {
+            if let Some(existing) = self.doc.hosts.iter_mut().find(|h| h.id == host.id) {
+                if existing.label != host.label
+                    || existing.address != host.address
+                    || existing.vault_id != host.vault_id
+                {
+                    *existing = host;
+                    changed = true;
+                }
+            } else {
+                self.doc.hosts.push(host);
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.save();
+        }
+        self.persist_cloud_cache();
     }
 
     /// Persists non-secret theme preference (`0600`) so launch never flashes wrong theme.
@@ -365,7 +618,7 @@ impl LinuxWorkbenchState {
         }
         let grp = Group {
             id: format!("grp-{}", self.doc.groups.len() + 1),
-            vault_id: "personal".to_owned(),
+            vault_id: self.effective_write_vault(),
             parent_group_id,
             name: trimmed,
             default_username: None,
@@ -395,7 +648,8 @@ impl LinuxWorkbenchState {
         let fmt = ImportSourceFormat::from_slug(format_slug).ok_or_else(|| {
             tb_core::TermBaseError::invalid_input(format!("unsupported format: {format_slug}"))
         })?;
-        let summary = parse_import(fmt, content, filename_hint, "personal")?;
+        let write_vault = self.effective_write_vault();
+        let summary = parse_import(fmt, content, filename_hint, &write_vault)?;
         let detected = summary
             .detected_format
             .unwrap_or(fmt)
@@ -528,7 +782,305 @@ impl LinuxWorkbenchState {
     }
 
     /// Monotonic desktop build number matching release manifests.
-    pub const BUILD_NUMBER: u64 = 7;
+    pub const BUILD_NUMBER: u64 = 11;
+
+    /// Fetches `/v2/me`, `/v2/orgs`, nested teams for each org, `/v2/sync/scopes`,
+    /// registers this Linux device (`POST /v2/devices`), and pulls org/team vault changes.
+    #[allow(clippy::too_many_lines)]
+    pub async fn fetch_cloud_workspace(
+        origin: &str,
+        token: &str,
+        vault_path: &std::path::Path,
+        local_groups: Vec<Group>,
+        local_hosts: Vec<Host>,
+    ) -> tb_core::Result<CloudWorkspaceSnapshot> {
+        let client = CloudApiClient::new(origin)?;
+        let me = client.get_me(token).await?;
+        let email = me
+            .get("email")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                tb_core::TermBaseError::new(
+                    tb_core::ErrorCode::TransportError,
+                    "missing email in /v2/me response",
+                )
+            })?
+            .to_owned();
+        let display_name = me
+            .get("display_name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(&email)
+            .to_owned();
+
+        let orgs_val = client.list_orgs(token).await.unwrap_or_default();
+        let org_rows = orgs_val
+            .get("organizations")
+            .or_else(|| orgs_val.get("orgs"))
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut orgs = Vec::new();
+        for row in &org_rows {
+            if let (Some(id), Some(name)) = (
+                row.get("id").and_then(serde_json::Value::as_str),
+                row.get("name").and_then(serde_json::Value::as_str),
+            ) {
+                let slug = row
+                    .get("slug")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let role = row
+                    .get("caller_role")
+                    .or_else(|| row.get("role"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("member")
+                    .to_owned();
+                orgs.push(CloudOrgInfo {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    slug,
+                    role,
+                });
+            }
+        }
+
+        let mut teams = Vec::new();
+        for org in &orgs {
+            if let Ok(detail) = client.get_org_detail(token, &org.id).await
+                && let Some(t_arr) = detail.get("teams").and_then(serde_json::Value::as_array)
+            {
+                for t_row in t_arr {
+                    if let (Some(tid), Some(tname)) = (
+                        t_row.get("id").and_then(serde_json::Value::as_str),
+                        t_row.get("name").and_then(serde_json::Value::as_str),
+                    ) {
+                        teams.push(CloudTeamInfo {
+                            id: tid.to_owned(),
+                            organization_id: org.id.clone(),
+                            parent_team_id: t_row
+                                .get("parent_team_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            name: tname.to_owned(),
+                            role: t_row
+                                .get("caller_role")
+                                .or_else(|| t_row.get("role"))
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("member")
+                                .to_owned(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Register or refresh this Linux installation via POST /v2/devices
+        let dev_account = format!("device-identity:{origin}");
+        let dev_val: Option<serde_json::Value> =
+            load_local_secret(vault_path, "cloud", &dev_account)
+                .ok()
+                .flatten()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .or_else(|| {
+                    let generated = CloudApiClient::generate_device_identity().ok()?;
+                    let _ = save_local_secret(
+                        vault_path,
+                        "cloud",
+                        &dev_account,
+                        &generated.to_string(),
+                    );
+                    Some(generated)
+                });
+        let mut dsk_seed_b64: Option<String> = None;
+        if let Some(ref dv) = dev_val {
+            dsk_seed_b64 = dv
+                .get("dsk_seed_b64")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            let reg_body = serde_json::json!({
+                "machine_id_hash": dv.get("machine_id_hash").and_then(serde_json::Value::as_str).unwrap_or(""),
+                "install_id": dv.get("install_id").and_then(serde_json::Value::as_str).unwrap_or(""),
+                "platform": "linux",
+                "name": std::env::var("HOSTNAME").unwrap_or_else(|_| "TermBase Linux".to_owned()),
+                "app_version": CORE_VERSION,
+                "os_version": "Linux",
+                "key_device_id": dv.get("key_device_id").and_then(serde_json::Value::as_str).unwrap_or(""),
+                "dsk_public_key_b64": dv.get("dsk_public_key_b64").and_then(serde_json::Value::as_str).unwrap_or(""),
+                "dek_public_key_b64": dv.get("dek_public_key_b64").and_then(serde_json::Value::as_str).unwrap_or(""),
+            });
+            let _ = client.register_device(token, &reg_body).await;
+        }
+
+        let scopes_val = client.list_sync_scopes(token).await.unwrap_or_default();
+        let mut scopes = Vec::new();
+        if let Some(arr) = scopes_val
+            .get("scopes")
+            .and_then(serde_json::Value::as_array)
+        {
+            for row in arr {
+                if let Some(sc) = row.get("scope").and_then(serde_json::Value::as_str) {
+                    scopes.push(CloudScopeInfo {
+                        scope: sc.to_owned(),
+                        role: row
+                            .get("role")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("member")
+                            .to_owned(),
+                        epoch: row
+                            .get("epoch")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(1),
+                        horizon: row
+                            .get("horizon")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(0),
+                        stopped: row
+                            .get("stopped")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                    });
+                }
+            }
+        }
+
+        let mut pulled_groups = Vec::new();
+        let mut pulled_hosts = Vec::new();
+        let mut pulled_count = 0usize;
+        let mut pushed_count = 0usize;
+        for sc in scopes.iter().filter(|s| !s.stopped) {
+            let mut server_versions = std::collections::HashMap::<String, i64>::new();
+            if let Ok(page) = client.pull_sync_changes(token, &sc.scope, None).await
+                && let Some(recs) = page.get("records").and_then(serde_json::Value::as_array)
+            {
+                for rec in recs {
+                    let kind = rec
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let rid = rec
+                        .get("record_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let ver = rec
+                        .get("version")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0);
+                    server_versions.insert(format!("{kind}|{rid}"), ver);
+                    if rec
+                        .get("deleted")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    if let Some(fields) = rec.get("fields").and_then(serde_json::Value::as_object) {
+                        let mut full = fields.clone();
+                        full.insert("id".to_owned(), serde_json::json!(rid));
+                        full.insert("vault_id".to_owned(), serde_json::json!(sc.scope));
+                        let obj = serde_json::Value::Object(full);
+                        if kind == "group" {
+                            if let Ok(g) = serde_json::from_value::<Group>(obj) {
+                                pulled_groups.push(g);
+                                pulled_count += 1;
+                            }
+                        } else if kind == "host"
+                            && let Ok(h) = serde_json::from_value::<Host>(obj)
+                        {
+                            pulled_hosts.push(h);
+                            pulled_count += 1;
+                        }
+                    }
+                }
+            }
+            if sc.role.eq_ignore_ascii_case("readonly") {
+                continue;
+            }
+            if let Some(ref seed) = dsk_seed_b64 {
+                let mut changes = Vec::new();
+                for g in local_groups.iter().filter(|g| {
+                    (if g.vault_id.is_empty() {
+                        "personal"
+                    } else {
+                        g.vault_id.as_str()
+                    }) == sc.scope
+                }) {
+                    if let Ok(mut patch) = serde_json::to_value(g)
+                        && let Some(map) = patch.as_object_mut()
+                    {
+                        map.remove("id");
+                        let base_ver = server_versions
+                            .get(&format!("group|{}", g.id))
+                            .copied()
+                            .unwrap_or(0);
+                        changes.push(serde_json::json!({
+                            "kind": "group",
+                            "record_id": g.id,
+                            "base_version": base_ver,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        }));
+                    }
+                }
+                for h in local_hosts.iter().filter(|h| {
+                    h.protocol != Protocol::LocalPty
+                        && (if h.vault_id.is_empty() {
+                            "personal"
+                        } else {
+                            h.vault_id.as_str()
+                        }) == sc.scope
+                }) {
+                    if let Ok(mut patch) = serde_json::to_value(h)
+                        && let Some(map) = patch.as_object_mut()
+                    {
+                        map.remove("id");
+                        map.remove("pre_connect_hook");
+                        map.remove("post_disconnect_hook");
+                        let base_ver = server_versions
+                            .get(&format!("host|{}", h.id))
+                            .copied()
+                            .unwrap_or(0);
+                        changes.push(serde_json::json!({
+                            "kind": "host",
+                            "record_id": h.id,
+                            "base_version": base_ver,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        }));
+                    }
+                }
+                if !changes.is_empty() {
+                    let payload = serde_json::json!({ "epoch": sc.epoch, "changes": changes });
+                    if let Ok(res) = client
+                        .push_sync_changes_with_seed_b64(token, seed, &sc.scope, &payload)
+                        .await
+                        && let Some(results) =
+                            res.get("results").and_then(serde_json::Value::as_array)
+                    {
+                        pushed_count += results
+                            .iter()
+                            .filter(|r| {
+                                r.get("status").and_then(serde_json::Value::as_str)
+                                    == Some("applied")
+                            })
+                            .count();
+                    }
+                }
+            }
+        }
+
+        Ok(CloudWorkspaceSnapshot {
+            email,
+            display_name,
+            orgs,
+            teams,
+            scopes,
+            pulled_groups,
+            pulled_hosts,
+            pushed_count,
+            pulled_count,
+        })
+    }
 
     /// Checks and cryptographically verifies the signed Ed25519 OTA manifest from the configured server origin.
     pub async fn check_ota_updates(&self) -> tb_core::Result<(OtaUpdateCheckResponse, bool)> {

@@ -246,6 +246,55 @@ impl CloudApiClient {
         self.get_json("/v2/me", Some(access_token)).await
     }
 
+    /// Generates a fresh device identity bundle (`install_id`, `key_device_id`, `machine_id_hash`,
+    /// `dsk_seed_b64`, `dsk_public_key_b64`, `dek_public_key_b64`) for `POST /v2/devices`.
+    pub fn generate_device_identity() -> Result<Value> {
+        let (signing_seed_b64, signing_pub_b64, encryption_pub_b64) =
+            tb_keys::generate_device_keys_b64()?;
+        let install_id = Uuid::now_v7().to_string();
+        let key_device_id = Uuid::now_v7().to_string();
+        let machine_id_hash = tb_keys::sha256_hex_str(&format!("termbase-device:{install_id}"));
+        Ok(serde_json::json!({
+            "install_id": install_id,
+            "key_device_id": key_device_id,
+            "machine_id_hash": machine_id_hash,
+            "dsk_seed_b64": signing_seed_b64.as_str(),
+            "dsk_public_key_b64": signing_pub_b64,
+            "dek_public_key_b64": encryption_pub_b64,
+        }))
+    }
+
+    /// Calls `GET /v2/devices`.
+    pub async fn list_devices(&self, access_token: &str) -> Result<Value> {
+        self.get_json("/v2/devices", Some(access_token)).await
+    }
+
+    /// Calls `POST /v2/devices` to register or refresh this installation's DSK/DEK keys.
+    pub async fn register_device(&self, access_token: &str, body: &Value) -> Result<Value> {
+        self.post_json("/v2/devices", Some(access_token), body)
+            .await
+    }
+
+    /// Pushes a DPoP-signed sync batch using a base64url-encoded 32-byte Ed25519 DSK seed.
+    pub async fn push_sync_changes_with_seed_b64(
+        &self,
+        access_token: &str,
+        dsk_seed_b64: &str,
+        scope: &str,
+        payload: &Value,
+    ) -> Result<Value> {
+        let seed = tb_keys::decode_ed25519_seed_b64(dsk_seed_b64)?;
+        let now_unix = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        )
+        .unwrap_or(0);
+        let idem_key = format!("tb-sync-{}", Uuid::now_v7());
+        self.push_sync_changes(access_token, &seed, scope, payload, &idem_key, now_unix)
+            .await
+    }
+
     /// Calls `GET /v2/orgs`.
     pub async fn list_orgs(&self, access_token: &str) -> Result<Value> {
         self.get_json("/v2/orgs", Some(access_token)).await

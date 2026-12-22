@@ -87,12 +87,15 @@ public final class TermBaseAppState {
     public var orgs: [CloudOrgSummary] = []
     public var selectedOrgId: String?
     public var orgTeams: [CloudTeamSummary] = []
+    public var allTeams: [CloudTeamSummary] = []
     public var incomingInvitations: [CloudIncomingInvitation] = []
     public var syncScopes: [CloudSyncScopeInfo] = []
     public var cloudLoading: Bool = false
     public var cloudError: String?
     public var pendingOAuthState: String?
     public var pendingOAuthVerifier: String?
+    private var syncRecordVersions: [String: Int64] = [:]
+    private var lastRegisteredAccountId: String?
 
     public var isSignedIn: Bool {
         if let tok = accessToken, !tok.isEmpty { return true }
@@ -201,29 +204,69 @@ public final class TermBaseAppState {
         let account: CloudAccountInfo
         let orgs: [CloudOrgSummary]
         let syncScopes: [CloudSyncScopeInfo]
+        let allTeams: [CloudTeamSummary]?
     }
 
     private func restoreCachedCloudProfile() {
+        if let verData = UserDefaults.standard.data(forKey: "termbase.syncRecordVersions"),
+           let verMap = try? JSONDecoder().decode([String: Int64].self, from: verData)
+        {
+            self.syncRecordVersions = verMap
+        }
         guard let data = UserDefaults.standard.data(forKey: "termbase.cachedCloudProfile"),
               let cached = try? JSONDecoder().decode(CachedCloudProfile.self, from: data),
               cached.origin == serverOrigin
         else { return }
         self.account = cached.account
         self.orgs = cached.orgs
+        self.allTeams = cached.allTeams ?? []
+        if let firstOrg = cached.orgs.first, self.selectedOrgId == nil {
+            self.selectedOrgId = firstOrg.id
+            self.orgTeams = self.allTeams.filter { $0.organizationId == firstOrg.id }
+        }
         self.syncScopes = cached.syncScopes
         self.syncStatusText = "E2EE Synced (tb1)"
     }
 
     private func saveCachedCloudProfile() {
         guard let acct = account else { return }
-        let payload = CachedCloudProfile(origin: serverOrigin, account: acct, orgs: orgs, syncScopes: syncScopes)
+        let payload = CachedCloudProfile(
+            origin: serverOrigin,
+            account: acct,
+            orgs: orgs,
+            syncScopes: syncScopes,
+            allTeams: allTeams
+        )
         if let data = try? JSONEncoder().encode(payload) {
             UserDefaults.standard.set(data, forKey: "termbase.cachedCloudProfile")
+        }
+        if let verData = try? JSONEncoder().encode(syncRecordVersions) {
+            UserDefaults.standard.set(verData, forKey: "termbase.syncRecordVersions")
         }
     }
 
     private func clearCachedCloudProfile() {
         UserDefaults.standard.removeObject(forKey: "termbase.cachedCloudProfile")
+        UserDefaults.standard.removeObject(forKey: "termbase.syncRecordVersions")
+        syncRecordVersions = [:]
+    }
+
+    public var effectiveWriteVaultScope: String {
+        activeVaultScope == "all" ? "personal" : activeVaultScope
+    }
+
+    private func matchesActiveVault(_ itemVaultId: String) -> Bool {
+        if activeVaultScope == "all" { return true }
+        let norm = itemVaultId.isEmpty ? "personal" : itemVaultId
+        return norm == activeVaultScope
+    }
+
+    public var scopedHosts: [SavedHost] {
+        hosts.filter { matchesActiveVault($0.vaultId) }
+    }
+
+    public var scopedGroups: [SavedGroup] {
+        groups.filter { matchesActiveVault($0.vaultId) }
     }
 
     public var palette: TermBasePalette {
@@ -231,9 +274,10 @@ public final class TermBaseAppState {
     }
 
     public var filteredHosts: [SavedHost] {
+        let base = scopedHosts
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return hosts }
-        return hosts.filter {
+        if q.isEmpty { return base }
+        return base.filter {
             $0.label.lowercased().contains(q)
                 || $0.address.lowercased().contains(q)
                 || groupDisplayName(for: $0).lowercased().contains(q)
@@ -250,15 +294,16 @@ public final class TermBaseAppState {
     }
 
     public func resolvedGroupId(for host: SavedHost) -> String? {
+        let pool = scopedGroups
         if let gid = host.groupId, !gid.isEmpty {
-            if groups.contains(where: { $0.id == gid }) { return gid }
-            if let byName = groups.first(where: { $0.name.caseInsensitiveCompare(gid) == .orderedSame }) {
+            if pool.contains(where: { $0.id == gid }) { return gid }
+            if let byName = pool.first(where: { $0.name.caseInsensitiveCompare(gid) == .orderedSame }) {
                 return byName.id
             }
         }
         let gn = host.groupName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !gn.isEmpty, gn != "General", gn != "Local",
-           let byName = groups.first(where: { $0.name.caseInsensitiveCompare(gn) == .orderedSame })
+           let byName = pool.first(where: { $0.name.caseInsensitiveCompare(gn) == .orderedSame })
         {
             return byName.id
         }
@@ -266,13 +311,14 @@ public final class TermBaseAppState {
     }
 
     public func subgroups(in parentId: String?) -> [SavedGroup] {
+        let pool = scopedGroups
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !q.isEmpty {
-            return groups
+            return pool
                 .filter { $0.name.lowercased().contains(q) || $0.tags.contains(where: { $0.lowercased().contains(q) }) }
                 .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
-        return groups
+        return pool
             .filter { $0.parentGroupId == parentId }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -282,26 +328,27 @@ public final class TermBaseAppState {
         if !q.isEmpty {
             return filteredHosts
         }
-        return hosts.filter { resolvedGroupId(for: $0) == activeGroupId }
+        return scopedHosts.filter { resolvedGroupId(for: $0) == activeGroupId }
     }
 
     public func recursiveHostCount(in groupId: String) -> Int {
+        let poolGroups = scopedGroups
         var visited: Set<String> = [groupId]
         var queue: [String] = [groupId]
         while let current = queue.first {
             queue.removeFirst()
-            for child in groups where child.parentGroupId == current && visited.insert(child.id).inserted {
+            for child in poolGroups where child.parentGroupId == current && visited.insert(child.id).inserted {
                 queue.append(child.id)
             }
         }
-        return hosts.filter { host in
+        return scopedHosts.filter { host in
             guard let gid = resolvedGroupId(for: host) else { return false }
             return visited.contains(gid)
         }.count
     }
 
     public func childSubgroupCount(in groupId: String) -> Int {
-        groups.filter { $0.parentGroupId == groupId }.count
+        scopedGroups.filter { $0.parentGroupId == groupId }.count
     }
 
     public func groupBreadcrumbs(for groupId: String?) -> [SavedGroup] {
@@ -438,7 +485,7 @@ public final class TermBaseAppState {
         }
         let created = SavedGroup(
             id: "grp-\(UUID().uuidString.prefix(8).lowercased())",
-            vaultId: activeVaultScope,
+            vaultId: effectiveWriteVaultScope,
             parentGroupId: nil,
             name: trimmed,
             environment: env
@@ -621,14 +668,14 @@ public final class TermBaseAppState {
                 continue
             }
             var host = incoming
-            host.vaultId = activeVaultScope
+            host.vaultId = effectiveWriteVaultScope
             hosts.append(host)
             hostsAdded += 1
         }
 
         for incomingTunnel in preview.tunnels {
             var rule = incomingTunnel
-            rule.vaultId = activeVaultScope
+            rule.vaultId = effectiveWriteVaultScope
             if let mappedHostId = idRemap[rule.hostId] {
                 rule.hostId = mappedHostId
             }
@@ -1049,9 +1096,75 @@ public final class TermBaseAppState {
         }
     }
 
+    private nonisolated static func ensureDeviceIdentityAndRegister(
+        origin: String,
+        token: String,
+        vaultPath: String,
+        appVersion: String
+    ) -> String? {
+        let accountKey = "device-identity:\(origin)"
+        var identity: [String: String]?
+        if let raw = NativeSecretVault.get(account: accountKey, namespace: "cloud", vaultPath: vaultPath),
+           let data = raw.data(using: .utf8),
+           let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
+           dict["dsk_seed_b64"] != nil,
+           dict["install_id"] != nil
+        {
+            identity = dict
+        } else if let generated = NativeCloud.generateDeviceKeys() {
+            identity = generated
+            if let data = try? JSONSerialization.data(withJSONObject: generated),
+               let encoded = String(data: data, encoding: .utf8)
+            {
+                NativeSecretVault.set(encoded, account: accountKey, namespace: "cloud", vaultPath: vaultPath)
+            }
+        }
+        guard let idMap = identity,
+              let installId = idMap["install_id"],
+              let keyDeviceId = idMap["key_device_id"],
+              let machineHash = idMap["machine_id_hash"],
+              let dskPub = idMap["dsk_public_key_b64"],
+              let dekPub = idMap["dek_public_key_b64"],
+              let dskSeed = idMap["dsk_seed_b64"]
+        else { return nil }
+
+        let body: [String: Any] = [
+            "machine_id_hash": machineHash,
+            "install_id": installId,
+            "platform": "macos",
+            "name": Host.current().localizedName ?? "TermBase Mac",
+            "app_version": appVersion,
+            "os_version": ProcessInfo.processInfo.operatingSystemVersionString,
+            "key_device_id": keyDeviceId,
+            "dsk_public_key_b64": dskPub,
+            "dek_public_key_b64": dekPub,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: body),
+           let payloadJSON = String(data: data, encoding: .utf8)
+        {
+            _ = NativeCloud.registerDevice(origin: origin, token: token, payloadJSON: payloadJSON)
+        }
+        return dskSeed
+    }
+
+    public func signInWithDesktopToken(_ rawToken: String) {
+        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            cloudError = "Paste a valid access token from the TermBase Account Portal."
+            return
+        }
+        accessToken = trimmed
+        saveVaultSecret(trimmed, account: "oauth-access-token", namespace: "cloud")
+        syncStatusText = "Signed in (tb1)"
+        cloudError = nil
+        refreshCloudAccount()
+    }
+
     public func refreshCloudAccount() {
-        guard let token = accessToken else { return }
+        guard let token = accessToken, !token.isEmpty else { return }
         let origin = serverOrigin
+        let vPath = vaultPath
+        let appVer = TermBaseUpdater.currentAppVersion
         cloudLoading = true
         cloudError = nil
         Task {
@@ -1060,21 +1173,291 @@ public final class TermBaseAppState {
                 let orgs = NativeCloud.listOrgs(origin: origin, token: token)
                 let invs = NativeCloud.listInvitations(origin: origin, token: token)
                 let scopes = NativeCloud.listSyncScopes(origin: origin, token: token)
-                return (me, orgs, invs, scopes)
+                var teamsAll: [CloudTeamSummary] = []
+                for org in orgs {
+                    let tList = NativeCloud.listTeams(origin: origin, token: token, orgId: org.id)
+                    teamsAll.append(contentsOf: tList)
+                }
+                let dskSeed: String?
+                if me != nil {
+                    dskSeed = Self.ensureDeviceIdentityAndRegister(
+                        origin: origin,
+                        token: token,
+                        vaultPath: vPath,
+                        appVersion: appVer
+                    )
+                } else {
+                    dskSeed = nil
+                }
+                return (me, orgs, invs, scopes, teamsAll, dskSeed)
             }.value
             self.cloudLoading = false
             if let acct = payload.0 {
                 self.account = acct
                 self.orgs = payload.1
                 self.incomingInvitations = payload.2
-                self.syncScopes = payload.3
-                self.saveCachedCloudProfile()
-                if let firstOrg = payload.1.first, self.selectedOrgId == nil {
-                    self.selectOrg(firstOrg.id)
+                self.allTeams = payload.4
+                let enrichedScopes = payload.3.map { sc -> CloudSyncScopeInfo in
+                    if sc.scope == "personal" {
+                        return CloudSyncScopeInfo(scope: sc.scope, name: "Personal Vault", role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
+                    }
+                    if sc.scope.hasPrefix("org:") {
+                        let oid = String(sc.scope.dropFirst(4))
+                        let label = payload.1.first(where: { $0.id == oid })?.name ?? sc.name
+                        return CloudSyncScopeInfo(scope: sc.scope, name: label, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
+                    }
+                    if sc.scope.hasPrefix("team:") {
+                        let tid = String(sc.scope.dropFirst(5))
+                        let label = payload.4.first(where: { $0.id == tid })?.name ?? sc.name
+                        return CloudSyncScopeInfo(scope: sc.scope, name: label, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
+                    }
+                    return sc
                 }
-                self.syncStatusText = "E2EE Synced (tb1)"
+                self.syncScopes = enrichedScopes
+                let chosenOrgId = self.selectedOrgId.flatMap { id in payload.1.contains(where: { $0.id == id }) ? id : nil } ?? payload.1.first?.id
+                self.selectedOrgId = chosenOrgId
+                if let oid = chosenOrgId {
+                    self.orgTeams = payload.4.filter { $0.organizationId == oid }
+                } else {
+                    self.orgTeams = []
+                }
+                self.lastRegisteredAccountId = acct.id
+                self.saveCachedCloudProfile()
+                self.syncStatusText = "E2EE Synced · \(payload.1.count) org(s)"
+                self.syncAllVaults(preloadedDskSeed: payload.5)
             } else if self.account != nil {
                 self.syncStatusText = "Offline · cached (tb1)"
+            } else {
+                self.cloudError = "Unable to reach \(origin) or session token expired."
+            }
+        }
+    }
+
+    public func syncAllVaults(preloadedDskSeed: String? = nil) {
+        guard let token = accessToken, !token.isEmpty else { return }
+        let origin = serverOrigin
+        let vPath = vaultPath
+        let appVer = TermBaseUpdater.currentAppVersion
+        let scopesSnapshot = syncScopes.filter { !$0.stopped }
+        guard !scopesSnapshot.isEmpty else { return }
+        let hostsSnapshot = hosts
+        let groupsSnapshot = groups
+        let versionsSnapshot = syncRecordVersions
+
+        Task {
+            let outcome = await Task.detached(priority: .utility) { () -> (
+                pulledGroups: [SavedGroup],
+                pulledHosts: [SavedHost],
+                deletedGroupIds: Set<String>,
+                deletedHostIds: Set<String>,
+                versions: [String: Int64],
+                pushedCount: Int,
+                pulledCount: Int
+            ) in
+                let dskSeed = preloadedDskSeed ?? Self.ensureDeviceIdentityAndRegister(
+                    origin: origin,
+                    token: token,
+                    vaultPath: vPath,
+                    appVersion: appVer
+                )
+                var versions = versionsSnapshot
+                var pulledGroups: [SavedGroup] = []
+                var pulledHosts: [SavedHost] = []
+                var deletedGroupIds: Set<String> = []
+                var deletedHostIds: Set<String> = []
+                var pulledCount = 0
+                var pushedCount = 0
+
+                for sc in scopesSnapshot {
+                    // 1. Pull records for this scope
+                    if let page = NativeCloud.syncPull(origin: origin, token: token, scope: sc.scope, cursor: nil),
+                       let records = page["records"] as? [[String: Any]]
+                    {
+                        for rec in records {
+                            guard let kind = rec["kind"] as? String,
+                                  let recId = rec["record_id"] as? String
+                            else { continue }
+                            let ver = (rec["version"] as? NSNumber)?.int64Value ?? 0
+                            let deleted = (rec["deleted"] as? Bool) ?? false
+                            versions["\(sc.scope)|\(kind)|\(recId)"] = ver
+                            if deleted {
+                                if kind == "group" { deletedGroupIds.insert(recId) }
+                                if kind == "host" { deletedHostIds.insert(recId) }
+                                continue
+                            }
+                            guard var fields = rec["fields"] as? [String: Any] else { continue }
+                            fields["id"] = recId
+                            fields["vault_id"] = sc.scope
+                            if kind == "group", let grp = SavedGroup.fromRustDict(fields) {
+                                pulledGroups.append(grp)
+                                pulledCount += 1
+                            } else if kind == "host", let host = SavedHost.fromRustDict(fields) {
+                                pulledHosts.append(host)
+                                pulledCount += 1
+                            }
+                        }
+                    }
+
+                    // 2. Push local records belonging to this writable scope
+                    let canWrite = sc.role.lowercased() != "readonly"
+                    guard canWrite, let seed = dskSeed, !seed.isEmpty else { continue }
+
+                    var changes: [[String: Any]] = []
+                    for grp in groupsSnapshot where (grp.vaultId.isEmpty ? "personal" : grp.vaultId) == sc.scope {
+                        let key = "\(sc.scope)|group|\(grp.id)"
+                        let baseVer = versions[key] ?? 0
+                        var patch = grp.toRustDict()
+                        patch.removeValue(forKey: "id")
+                        changes.append([
+                            "kind": "group",
+                            "record_id": grp.id,
+                            "base_version": baseVer,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        ])
+                    }
+                    for host in hostsSnapshot where host.protocolKind != .localPty && (host.vaultId.isEmpty ? "personal" : host.vaultId) == sc.scope {
+                        let key = "\(sc.scope)|host|\(host.id)"
+                        let baseVer = versions[key] ?? 0
+                        var patch = host.toRustDict()
+                        patch.removeValue(forKey: "id")
+                        // Never transmit hook strings if scope disables hook_sync; keep metadata strictly non-secret.
+                        patch.removeValue(forKey: "pre_connect_hook")
+                        patch.removeValue(forKey: "post_disconnect_hook")
+                        changes.append([
+                            "kind": "host",
+                            "record_id": host.id,
+                            "base_version": baseVer,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        ])
+                    }
+                    guard !changes.isEmpty else { continue }
+                    let pushPayload: [String: Any] = [
+                        "epoch": sc.epoch,
+                        "changes": changes,
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: pushPayload),
+                       let bodyJSON = String(data: data, encoding: .utf8),
+                       let res = NativeCloud.syncPush(origin: origin, token: token, dskSeedB64: seed, scope: sc.scope, payloadJSON: bodyJSON),
+                       let results = res["results"] as? [[String: Any]]
+                    {
+                        for r in results {
+                            let status = (r["status"] as? String) ?? ""
+                            let kind = (r["kind"] as? String) ?? ""
+                            let rid = (r["record_id"] as? String) ?? ""
+                            if status == "applied", let newVer = (r["version"] as? NSNumber)?.int64Value {
+                                versions["\(sc.scope)|\(kind)|\(rid)"] = newVer
+                                pushedCount += 1
+                            } else if status == "conflict",
+                                      let cur = r["current"] as? [String: Any],
+                                      let curVer = (cur["version"] as? NSNumber)?.int64Value
+                            {
+                                versions["\(sc.scope)|\(kind)|\(rid)"] = curVer
+                            }
+                        }
+                    }
+                }
+                return (pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, versions, pushedCount, pulledCount)
+            }.value
+
+            var changed = false
+            for gid in outcome.deletedGroupIds {
+                let before = self.groups.count
+                self.groups.removeAll { $0.id == gid }
+                if self.groups.count != before { changed = true }
+            }
+            for hid in outcome.deletedHostIds {
+                let before = self.hosts.count
+                self.hosts.removeAll { $0.id == hid && $0.protocolKind != .localPty }
+                if self.hosts.count != before { changed = true }
+            }
+            for grp in outcome.pulledGroups {
+                if let idx = self.groups.firstIndex(where: { $0.id == grp.id }) {
+                    if self.groups[idx] != grp {
+                        self.groups[idx] = grp
+                        changed = true
+                    }
+                } else {
+                    self.groups.append(grp)
+                    changed = true
+                }
+            }
+            for host in outcome.pulledHosts {
+                if let idx = self.hosts.firstIndex(where: { $0.id == host.id }) {
+                    if self.hosts[idx] != host {
+                        self.hosts[idx] = host
+                        changed = true
+                    }
+                } else {
+                    self.hosts.append(host)
+                    changed = true
+                }
+            }
+            self.syncRecordVersions = outcome.versions
+            if changed {
+                self.saveVault()
+            }
+            self.saveCachedCloudProfile()
+            self.syncStatusText = "Synced \(scopesSnapshot.count) vault(s) · ↑\(outcome.pushedCount) ↓\(outcome.pulledCount)"
+        }
+    }
+
+    public func createOrganization(name: String, slug: String) {
+        guard let token = accessToken, !token.isEmpty else {
+            cloudError = "Sign in to TermBase Cloud first."
+            return
+        }
+        let origin = serverOrigin
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanName.isEmpty, !cleanSlug.isEmpty else {
+            cloudError = "Organization name and slug are required."
+            return
+        }
+        cloudLoading = true
+        cloudError = nil
+        Task {
+            let res = await Task.detached(priority: .userInitiated) {
+                NativeCloud.createOrg(origin: origin, token: token, name: cleanName, slug: cleanSlug)
+            }.value
+            self.cloudLoading = false
+            switch res {
+            case let .success(org):
+                self.showToast("Created organization \"\(org.name)\"")
+                self.selectedOrgId = org.id
+                self.refreshCloudAccount()
+            case let .failure(err):
+                self.cloudError = err.localizedDescription
+            }
+        }
+    }
+
+    public func createTeam(orgId: String, name: String, slug: String, parentTeamId: String? = nil) {
+        guard let token = accessToken, !token.isEmpty else {
+            cloudError = "Sign in to TermBase Cloud first."
+            return
+        }
+        let origin = serverOrigin
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleanName.isEmpty, !cleanSlug.isEmpty else {
+            cloudError = "Team name and slug are required."
+            return
+        }
+        cloudLoading = true
+        cloudError = nil
+        Task {
+            let res = await Task.detached(priority: .userInitiated) {
+                NativeCloud.createTeam(origin: origin, token: token, orgId: orgId, name: cleanName, slug: cleanSlug, parentTeamId: parentTeamId)
+            }.value
+            self.cloudLoading = false
+            switch res {
+            case let .success(team):
+                self.showToast("Created team \"\(team.name)\"")
+                self.refreshCloudAccount()
+            case let .failure(err):
+                self.cloudError = err.localizedDescription
             }
         }
     }
@@ -1083,6 +1466,7 @@ public final class TermBaseAppState {
         activeVaultScope = scope
         activeVaultName = name
         activeVaultRole = role
+        activeGroupId = nil
         if scope.hasPrefix("org:") {
             let orgId = String(scope.dropFirst(4))
             selectOrg(orgId)
@@ -1091,13 +1475,22 @@ public final class TermBaseAppState {
 
     public func selectOrg(_ orgId: String) {
         selectedOrgId = orgId
+        let cached = allTeams.filter { $0.organizationId == orgId }
+        if !cached.isEmpty {
+            orgTeams = cached
+        }
         guard let token = accessToken else { return }
         let origin = serverOrigin
         Task {
             let teams = await Task.detached(priority: .userInitiated) {
                 NativeCloud.listTeams(origin: origin, token: token, orgId: orgId)
             }.value
-            self.orgTeams = teams
+            if self.selectedOrgId == orgId {
+                self.orgTeams = teams
+            }
+            self.allTeams.removeAll { $0.organizationId == orgId }
+            self.allTeams.append(contentsOf: teams)
+            self.saveCachedCloudProfile()
         }
     }
 
@@ -1135,9 +1528,11 @@ public final class TermBaseAppState {
         account = nil
         orgs = []
         orgTeams = []
+        allTeams = []
         incomingInvitations = []
         syncScopes = []
         selectedOrgId = nil
+        lastRegisteredAccountId = nil
         activeVaultScope = "personal"
         activeVaultName = "Personal Vault"
         activeVaultRole = .owner

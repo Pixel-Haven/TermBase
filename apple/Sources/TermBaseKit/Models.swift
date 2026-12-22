@@ -778,15 +778,19 @@ public struct CloudOrgSummary: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-public struct CloudTeamSummary: Identifiable, Equatable, Sendable {
+public struct CloudTeamSummary: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let parentTeamId: String?
+    public let organizationId: String
+    public let role: String
 
-    public init(id: String, name: String, parentTeamId: String?) {
+    public init(id: String, name: String, parentTeamId: String?, organizationId: String = "", role: String = "member") {
         self.id = id
         self.name = name
         self.parentTeamId = parentTeamId
+        self.organizationId = organizationId
+        self.role = role
     }
 }
 
@@ -811,11 +815,17 @@ public struct CloudSyncScopeInfo: Codable, Identifiable, Equatable, Sendable {
     public let scope: String
     public let name: String
     public let role: String
+    public let epoch: Int64
+    public let horizon: Int64
+    public let stopped: Bool
 
-    public init(scope: String, name: String, role: String) {
+    public init(scope: String, name: String, role: String, epoch: Int64 = 1, horizon: Int64 = 0, stopped: Bool = false) {
         self.scope = scope
         self.name = name
         self.role = role
+        self.epoch = epoch
+        self.horizon = horizon
+        self.stopped = stopped
     }
 }
 

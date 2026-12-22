@@ -19,15 +19,18 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int AppBuildNumber = 10;
+    private const int AppBuildNumber = 11;
     private const string VaultResourceName = "app.termbase.cloud";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
     private string _serverOrigin = "https://api.termbase.app";
     private string _currentSection = "Hosts";
     private string? _activeGroupId = null;
+    private string _activeVaultScope = "personal";
+    private bool _suppressVaultSelectorEvent = false;
     private bool _cardGridMode = true;
     private string? _accessToken = null;
     private string _cachedAccountEmail = "";
+    private string _syncStatusSummary = "Local Vault";
     private nint _rdpHandle = nint.Zero;
     private ulong _lastRdpGen = ulong.MaxValue;
     private uint _rdpRemoteWidth = 1280;
@@ -45,8 +48,14 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _rdpTimer;
     private readonly List<JsonElement> _groups = new();
     private readonly List<JsonElement> _hosts = new();
+    private readonly List<CloudOrgRecord> _orgs = new();
+    private readonly List<CloudTeamRecord> _teams = new();
+    private readonly List<CloudScopeRecord> _syncScopes = new();
 
-    private sealed record CloudUiCache(string Origin, string Email);
+    private sealed record CloudOrgRecord(string Id, string Name, string Slug, string Role);
+    private sealed record CloudTeamRecord(string Id, string OrgId, string? ParentTeamId, string Name, string Role);
+    private sealed record CloudScopeRecord(string Scope, string Role, long Epoch, long Horizon, bool Stopped);
+    private sealed record CloudUiCache(string Origin, string Email, List<CloudOrgRecord>? Orgs = null, List<CloudTeamRecord>? Teams = null);
 
     public MainWindow()
     {
@@ -72,9 +81,337 @@ public sealed partial class MainWindow : Window
             ? (_accessToken is not null ? " · Signed in" : "")
             : $" · {_cachedAccountEmail}";
         TerminalStatusText.Text = $"TermBase · SSH, SFTP & RDP Ready{acctSuffix}";
+        RebuildVaultSelector();
         LoadVaultHosts();
         RenderSection();
         _ = CheckForUpdatesAsync(interactive: false);
+        if (!string.IsNullOrWhiteSpace(_accessToken))
+        {
+            _ = RefreshCloudWorkspaceAsync();
+        }
+    }
+
+    private string EffectiveWriteVaultScope => _activeVaultScope == "all" ? "personal" : _activeVaultScope;
+
+    private bool MatchesActiveVault(JsonElement item)
+    {
+        if (_activeVaultScope == "all") return true;
+        var vid = item.TryGetProperty("vault_id", out var vEl) && vEl.ValueKind == JsonValueKind.String
+            ? vEl.GetString()
+            : null;
+        var norm = string.IsNullOrWhiteSpace(vid) ? "personal" : vid;
+        return string.Equals(norm, _activeVaultScope, StringComparison.Ordinal);
+    }
+
+    private void SavePersistedCloudCache()
+    {
+        try
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TermBase");
+            Directory.CreateDirectory(dir);
+            var cache = new CloudUiCache(_serverOrigin, _cachedAccountEmail, _orgs.ToList(), _teams.ToList());
+            File.WriteAllText(Path.Combine(dir, "cloud_ui_cache.json"), JsonSerializer.Serialize(cache));
+        }
+        catch { }
+    }
+
+    private void RebuildVaultSelector()
+    {
+        if (VaultScopeSelector is null) return;
+        _suppressVaultSelectorEvent = true;
+        try
+        {
+            VaultScopeSelector.Items.Clear();
+            VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "All Vaults", Tag = "all" });
+            VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "Personal Vault", Tag = "personal" });
+            foreach (var org in _orgs)
+            {
+                VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"🏢 {org.Name} ({org.Role})", Tag = $"org:{org.Id}" });
+            }
+            foreach (var team in _teams)
+            {
+                VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"👥 {team.Name}", Tag = $"team:{team.Id}" });
+            }
+            VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "Manage Orgs & Teams…", Tag = "manage" });
+
+            var matchIdx = 1;
+            for (var i = 0; i < VaultScopeSelector.Items.Count; i++)
+            {
+                if (VaultScopeSelector.Items[i] is ComboBoxItem ci && string.Equals(ci.Tag as string, _activeVaultScope, StringComparison.Ordinal))
+                {
+                    matchIdx = i;
+                    break;
+                }
+            }
+            VaultScopeSelector.SelectedIndex = matchIdx;
+        }
+        finally
+        {
+            _suppressVaultSelectorEvent = false;
+        }
+    }
+
+    private async Task RefreshCloudWorkspaceAsync()
+    {
+        var token = _accessToken;
+        if (string.IsNullOrWhiteSpace(token)) return;
+        var origin = _serverOrigin;
+        SyncBadgeText.Text = "Syncing vaults…";
+        try
+        {
+            var result = await Task.Run(() =>
+            {
+                var meRaw = NativeBridge.ConsumeString(NativeBridge.CloudGetMeJson(origin, token));
+                if (string.IsNullOrWhiteSpace(meRaw)) return (ok: false, email: "", orgs: new List<CloudOrgRecord>(), teams: new List<CloudTeamRecord>(), scopes: new List<CloudScopeRecord>(), pulled: 0, pushed: 0);
+                string email = "";
+                using (var meDoc = JsonDocument.Parse(meRaw))
+                {
+                    if (meDoc.RootElement.TryGetProperty("ok", out var okEl) && !okEl.GetBoolean())
+                        return (ok: false, email: "", orgs: new List<CloudOrgRecord>(), teams: new List<CloudTeamRecord>(), scopes: new List<CloudScopeRecord>(), pulled: 0, pushed: 0);
+                    if (meDoc.RootElement.TryGetProperty("email", out var emEl) && emEl.ValueKind == JsonValueKind.String)
+                        email = emEl.GetString() ?? "";
+                }
+                if (string.IsNullOrWhiteSpace(email))
+                    return (ok: false, email: "", orgs: new List<CloudOrgRecord>(), teams: new List<CloudTeamRecord>(), scopes: new List<CloudScopeRecord>(), pulled: 0, pushed: 0);
+
+                // Parse GET /v2/orgs ("organizations" + "caller_role", with fallback to "orgs" + "role")
+                var fetchedOrgs = new List<CloudOrgRecord>();
+                var orgsRaw = NativeBridge.ConsumeString(NativeBridge.CloudListOrgsJson(origin, token));
+                if (!string.IsNullOrWhiteSpace(orgsRaw))
+                {
+                    using var orgsDoc = JsonDocument.Parse(orgsRaw);
+                    JsonElement arrEl = default;
+                    if ((orgsDoc.RootElement.TryGetProperty("organizations", out arrEl) || orgsDoc.RootElement.TryGetProperty("orgs", out arrEl)) && arrEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var row in arrEl.EnumerateArray())
+                        {
+                            var oid = row.TryGetProperty("id", out var iEl) ? iEl.GetString() : null;
+                            var oname = row.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                            if (string.IsNullOrWhiteSpace(oid) || string.IsNullOrWhiteSpace(oname)) continue;
+                            var oslug = row.TryGetProperty("slug", out var sEl) ? sEl.GetString() ?? "" : "";
+                            var orole = row.TryGetProperty("caller_role", out var crEl) && crEl.ValueKind == JsonValueKind.String
+                                ? crEl.GetString() ?? "member"
+                                : (row.TryGetProperty("role", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() ?? "member" : "member");
+                            fetchedOrgs.Add(new CloudOrgRecord(oid, oname, oslug, orole));
+                        }
+                    }
+                }
+
+                // Fetch nested teams for every organization
+                var fetchedTeams = new List<CloudTeamRecord>();
+                foreach (var org in fetchedOrgs)
+                {
+                    var detRaw = NativeBridge.ConsumeString(NativeBridge.CloudGetOrgJson(origin, token, org.Id));
+                    if (string.IsNullOrWhiteSpace(detRaw)) continue;
+                    using var detDoc = JsonDocument.Parse(detRaw);
+                    if (detDoc.RootElement.TryGetProperty("teams", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var tRow in tArr.EnumerateArray())
+                        {
+                            var tid = tRow.TryGetProperty("id", out var iEl) ? iEl.GetString() : null;
+                            var tname = tRow.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                            if (string.IsNullOrWhiteSpace(tid) || string.IsNullOrWhiteSpace(tname)) continue;
+                            var pid = tRow.TryGetProperty("parent_team_id", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
+                            var trole = tRow.TryGetProperty("caller_role", out var crEl) && crEl.ValueKind == JsonValueKind.String
+                                ? crEl.GetString() ?? "member"
+                                : (tRow.TryGetProperty("role", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() ?? "member" : "member");
+                            fetchedTeams.Add(new CloudTeamRecord(tid, org.Id, pid, tname, trole));
+                        }
+                    }
+                }
+
+                // Register this Windows installation via POST /v2/devices (persisted inside AES-256-GCM vault)
+                var devKeyAccount = $"device-identity:{origin}";
+                var devJsonStr = GetVaultSecret("cloud", devKeyAccount);
+                if (string.IsNullOrWhiteSpace(devJsonStr))
+                {
+                    devJsonStr = NativeBridge.ConsumeString(NativeBridge.CloudGenerateDeviceKeysJson());
+                    if (!string.IsNullOrWhiteSpace(devJsonStr))
+                        SetVaultSecret("cloud", devKeyAccount, devJsonStr);
+                }
+                string? dskSeedB64 = null;
+                if (!string.IsNullOrWhiteSpace(devJsonStr))
+                {
+                    try
+                    {
+                        using var devDoc = JsonDocument.Parse(devJsonStr);
+                        var dr = devDoc.RootElement;
+                        dskSeedB64 = dr.TryGetProperty("dsk_seed_b64", out var sEl) ? sEl.GetString() : null;
+                        var regObj = new JsonObject
+                        {
+                            ["machine_id_hash"] = dr.TryGetProperty("machine_id_hash", out var mEl) ? mEl.GetString() ?? "" : "",
+                            ["install_id"] = dr.TryGetProperty("install_id", out var iiEl) ? iiEl.GetString() ?? "" : "",
+                            ["platform"] = "windows",
+                            ["name"] = Environment.MachineName,
+                            ["app_version"] = AppVersion,
+                            ["os_version"] = Environment.OSVersion.VersionString,
+                            ["key_device_id"] = dr.TryGetProperty("key_device_id", out var kEl) ? kEl.GetString() ?? "" : "",
+                            ["dsk_public_key_b64"] = dr.TryGetProperty("dsk_public_key_b64", out var dpEl) ? dpEl.GetString() ?? "" : "",
+                            ["dek_public_key_b64"] = dr.TryGetProperty("dek_public_key_b64", out var epEl) ? epEl.GetString() ?? "" : ""
+                        };
+                        _ = NativeBridge.ConsumeString(NativeBridge.CloudRegisterDeviceJson(origin, token, regObj.ToJsonString()));
+                    }
+                    catch { }
+                }
+
+                // List sync scopes and pull/push org & team records
+                var fetchedScopes = new List<CloudScopeRecord>();
+                var scopesRaw = NativeBridge.ConsumeString(NativeBridge.CloudListSyncScopesJson(origin, token));
+                if (!string.IsNullOrWhiteSpace(scopesRaw))
+                {
+                    using var scDoc = JsonDocument.Parse(scopesRaw);
+                    if (scDoc.RootElement.TryGetProperty("scopes", out var sArr) && sArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var row in sArr.EnumerateArray())
+                        {
+                            var scName = row.TryGetProperty("scope", out var sEl) ? sEl.GetString() : null;
+                            if (string.IsNullOrWhiteSpace(scName)) continue;
+                            var scRole = row.TryGetProperty("role", out var rEl) ? rEl.GetString() ?? "member" : "member";
+                            var scEpoch = row.TryGetProperty("epoch", out var eEl) && eEl.TryGetInt64(out var ep) ? ep : 1;
+                            var scHorizon = row.TryGetProperty("horizon", out var hEl) && hEl.TryGetInt64(out var hz) ? hz : 0;
+                            var scStopped = row.TryGetProperty("stopped", out var stEl) && stEl.GetBoolean();
+                            fetchedScopes.Add(new CloudScopeRecord(scName, scRole, scEpoch, scHorizon, scStopped));
+                        }
+                    }
+                }
+
+                var pulledCount = 0;
+                var pushedCount = 0;
+                var vaultObj = LoadOrCreateVaultObject();
+                var groupsArr = vaultObj["groups"] as JsonArray ?? new JsonArray();
+                var hostsArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
+                vaultObj["groups"] = groupsArr;
+                vaultObj["hosts"] = hostsArr;
+                var vaultChanged = false;
+
+                foreach (var sc in fetchedScopes.Where(s => !s.Stopped))
+                {
+                    var serverVersions = new Dictionary<string, long>(StringComparer.Ordinal);
+                    var pullRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPullJson(origin, token, sc.Scope, null));
+                    if (!string.IsNullOrWhiteSpace(pullRaw))
+                    {
+                        try
+                        {
+                            using var pDoc = JsonDocument.Parse(pullRaw);
+                            if (pDoc.RootElement.TryGetProperty("records", out var recs) && recs.ValueKind == JsonValueKind.Array)
+                            {
+                                foreach (var rec in recs.EnumerateArray())
+                                {
+                                    var kind = rec.TryGetProperty("kind", out var kEl) ? kEl.GetString() ?? "" : "";
+                                    var rid = rec.TryGetProperty("record_id", out var rEl) ? rEl.GetString() ?? "" : "";
+                                    var ver = rec.TryGetProperty("version", out var vEl) && vEl.TryGetInt64(out var vv) ? vv : 0;
+                                    var del = rec.TryGetProperty("deleted", out var dEl) && dEl.GetBoolean();
+                                    serverVersions[$"{kind}|{rid}"] = ver;
+                                    if (del || !rec.TryGetProperty("fields", out var fEl) || fEl.ValueKind != JsonValueKind.Object) continue;
+                                    var node = JsonNode.Parse(fEl.GetRawText()) as JsonObject;
+                                    if (node is null) continue;
+                                    node["id"] = rid;
+                                    node["vault_id"] = sc.Scope;
+                                    var targetArr = kind == "group" ? groupsArr : (kind == "host" ? hostsArr : null);
+                                    if (targetArr is null) continue;
+                                    var existingIdx = -1;
+                                    for (var i = 0; i < targetArr.Count; i++)
+                                    {
+                                        if (string.Equals(targetArr[i]?["id"]?.GetValue<string>(), rid, StringComparison.Ordinal))
+                                        {
+                                            existingIdx = i;
+                                            break;
+                                        }
+                                    }
+                                    if (existingIdx >= 0) targetArr[existingIdx] = node;
+                                    else targetArr.Add(node);
+                                    pulledCount++;
+                                    vaultChanged = true;
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (!string.Equals(sc.Role, "readonly", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(dskSeedB64))
+                    {
+                        var changes = new JsonArray();
+                        foreach (var gNode in groupsArr)
+                        {
+                            if (gNode is not JsonObject gObj) continue;
+                            var gid = gObj["id"]?.GetValue<string>() ?? "";
+                            var gvid = gObj["vault_id"]?.GetValue<string>();
+                            if (!string.Equals(string.IsNullOrWhiteSpace(gvid) ? "personal" : gvid, sc.Scope, StringComparison.Ordinal)) continue;
+                            var patch = gObj.DeepClone().AsObject();
+                            patch.Remove("id");
+                            serverVersions.TryGetValue($"group|{gid}", out var bVer);
+                            changes.Add(new JsonObject { ["kind"] = "group", ["record_id"] = gid, ["base_version"] = bVer, ["op"] = "merge_patch", ["patch"] = patch });
+                        }
+                        foreach (var hNode in hostsArr)
+                        {
+                            if (hNode is not JsonObject hObj) continue;
+                            var hid = hObj["id"]?.GetValue<string>() ?? "";
+                            var proto = hObj["protocol"]?.GetValue<string>() ?? "";
+                            if (string.Equals(proto, "local_pty", StringComparison.OrdinalIgnoreCase)) continue;
+                            var hvid = hObj["vault_id"]?.GetValue<string>();
+                            if (!string.Equals(string.IsNullOrWhiteSpace(hvid) ? "personal" : hvid, sc.Scope, StringComparison.Ordinal)) continue;
+                            var patch = hObj.DeepClone().AsObject();
+                            patch.Remove("id");
+                            patch.Remove("pre_connect_hook");
+                            patch.Remove("post_disconnect_hook");
+                            serverVersions.TryGetValue($"host|{hid}", out var bVer);
+                            changes.Add(new JsonObject { ["kind"] = "host", ["record_id"] = hid, ["base_version"] = bVer, ["op"] = "merge_patch", ["patch"] = patch });
+                        }
+                        if (changes.Count > 0)
+                        {
+                            var pushBody = new JsonObject { ["epoch"] = sc.Epoch, ["changes"] = changes };
+                            var pushRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPushJson(origin, token, dskSeedB64, sc.Scope, pushBody.ToJsonString()));
+                            if (!string.IsNullOrWhiteSpace(pushRaw))
+                            {
+                                try
+                                {
+                                    using var pushDoc = JsonDocument.Parse(pushRaw);
+                                    if (pushDoc.RootElement.TryGetProperty("results", out var resArr) && resArr.ValueKind == JsonValueKind.Array)
+                                    {
+                                        foreach (var r in resArr.EnumerateArray())
+                                        {
+                                            if (r.TryGetProperty("status", out var st) && st.GetString() == "applied") pushedCount++;
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                }
+                if (vaultChanged)
+                {
+                    _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+                }
+                return (ok: true, email, orgs: fetchedOrgs, teams: fetchedTeams, scopes: fetchedScopes, pulled: pulledCount, pushed: pushedCount);
+            });
+
+            if (result.ok)
+            {
+                _cachedAccountEmail = result.email;
+                _orgs.Clear();
+                _orgs.AddRange(result.orgs);
+                _teams.Clear();
+                _teams.AddRange(result.teams);
+                _syncScopes.Clear();
+                _syncScopes.AddRange(result.scopes);
+                _syncStatusSummary = $"Synced · {_orgs.Count} org(s), {_teams.Count} team(s) · ↑{result.pushed} ↓{result.pulled}";
+                SidebarAccountTitle.Text = _cachedAccountEmail;
+                SyncBadgeText.Text = _syncStatusSummary;
+                SavePersistedCloudCache();
+                RebuildVaultSelector();
+                LoadVaultHosts();
+                RenderSection();
+            }
+            else
+            {
+                SyncBadgeText.Text = "Offline · cached vault";
+            }
+        }
+        catch
+        {
+            SyncBadgeText.Text = "Offline · cached vault";
+        }
     }
 
     private static bool SetVaultSecret(string ns, string account, string value)
@@ -123,6 +460,16 @@ public sealed partial class MainWindow : Window
                 {
                     if (!string.IsNullOrWhiteSpace(cache.Origin)) _serverOrigin = cache.Origin.Trim();
                     _cachedAccountEmail = cache.Email ?? "";
+                    if (cache.Orgs is not null)
+                    {
+                        _orgs.Clear();
+                        _orgs.AddRange(cache.Orgs);
+                    }
+                    if (cache.Teams is not null)
+                    {
+                        _teams.Clear();
+                        _teams.AddRange(cache.Teams);
+                    }
                 }
             }
             var selfHostedTok = GetVaultSecret("cloud", "oauth-access-token");
@@ -230,6 +577,7 @@ public sealed partial class MainWindow : Window
             var visibleGroups = new List<JsonElement>();
             foreach (var g in _groups)
             {
+                if (!MatchesActiveVault(g)) continue;
                 var name = g.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
                 var parent = g.TryGetProperty("parent_group_id", out var pEl) ? pEl.GetString() : null;
                 if (isSearching)
@@ -313,10 +661,11 @@ public sealed partial class MainWindow : Window
                 MainContentPanel.Children.Add(gGrid);
             }
 
-            // Filter hosts for current group or search
+            // Filter hosts for current vault scope, group, or search
             var visibleHosts = new List<JsonElement>();
             foreach (var h in _hosts)
             {
+                if (!MatchesActiveVault(h)) continue;
                 var label = h.TryGetProperty("label", out var l) ? l.GetString() ?? "host" : "host";
                 var addr = h.TryGetProperty("address", out var a) ? a.GetString() ?? "" : "";
                 var hgid = h.TryGetProperty("group_id", out var hg) ? hg.GetString() : null;
@@ -366,6 +715,139 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (_currentSection == "Org & Team Vaults")
+        {
+            var hdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var hdrText = new StackPanel { Spacing = 2 };
+            hdrText.Children.Add(new TextBlock { Text = "Organizations & Nested Team Vaults", Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            hdrText.Children.Add(MakeMutedText(string.IsNullOrEmpty(_accessToken)
+                ? "Sign in with Google, Email/Passkey, or Desktop Token to unlock Organization & Team E2EE vaults."
+                : $"Signed in as {(string.IsNullOrEmpty(_cachedAccountEmail) ? _serverOrigin : _cachedAccountEmail)} · {_syncStatusSummary}"));
+            Grid.SetColumn(hdrText, 0);
+            hdr.Children.Add(hdrText);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            if (string.IsNullOrEmpty(_accessToken))
+            {
+                var signBtn = new Button { Content = "Sign In", Background = Solid("#22C55E"), Foreground = Solid("#0D0D0D"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+                signBtn.Click += OnOpenAccountClick;
+                actions.Children.Add(signBtn);
+            }
+            else
+            {
+                var refreshBtn = new Button { Content = "Sync & Refresh", Background = Solid("#232323"), BorderBrush = Solid("#333333"), BorderThickness = new Thickness(1), Foreground = Solid("#E5E5E5") };
+                refreshBtn.Click += async (_, _) => await RefreshCloudWorkspaceAsync();
+                actions.Children.Add(refreshBtn);
+            }
+            Grid.SetColumn(actions, 1);
+            hdr.Children.Add(actions);
+            MainContentPanel.Children.Add(hdr);
+
+            if (!string.IsNullOrEmpty(_accessToken))
+            {
+                MainContentPanel.Children.Add(new TextBlock { Text = $"ORGANIZATIONS ({_orgs.Count})", Foreground = Solid("#8E8E8E"), FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Margin = new Thickness(0, 6, 0, 4) });
+                if (_orgs.Count == 0)
+                {
+                    MainContentPanel.Children.Add(MakeMutedText("No organizations yet. Create one in account.termbase.app and click Sync & Refresh."));
+                }
+                else
+                {
+                    foreach (var org in _orgs)
+                    {
+                        var scope = $"org:{org.Id}";
+                        var isActive = string.Equals(_activeVaultScope, scope, StringComparison.Ordinal);
+                        var row = new Grid();
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var info = new StackPanel { Spacing = 2 };
+                        info.Children.Add(new TextBlock { Text = $"{org.Name}  ({org.Role.ToUpperInvariant()})", Foreground = Solid("#E5E5E5"), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                        info.Children.Add(MakeMutedText($"Slug: {org.Slug} · Scope: {scope}"));
+                        Grid.SetColumn(info, 0);
+                        row.Children.Add(info);
+                        var switchBtn = new Button
+                        {
+                            Content = isActive ? "Active Vault" : "Switch Vault",
+                            Background = Solid(isActive ? "#134E2A" : "#22C55E"),
+                            Foreground = Solid(isActive ? "#22C55E" : "#0D0D0D"),
+                            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                            VerticalAlignment = VerticalAlignment.Center
+                        };
+                        switchBtn.Click += (_, _) =>
+                        {
+                            _activeVaultScope = scope;
+                            _activeGroupId = null;
+                            RebuildVaultSelector();
+                            _currentSection = "Hosts";
+                            RenderSection();
+                        };
+                        Grid.SetColumn(switchBtn, 1);
+                        row.Children.Add(switchBtn);
+                        MainContentPanel.Children.Add(new Border
+                        {
+                            Background = Solid("#232323"),
+                            BorderBrush = Solid(isActive ? "#22C55E" : "#333333"),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(9),
+                            Padding = new Thickness(14, 10, 14, 10),
+                            Child = row
+                        });
+                    }
+                }
+
+                MainContentPanel.Children.Add(new TextBlock { Text = $"NESTED TEAMS ({_teams.Count})", Foreground = Solid("#8E8E8E"), FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.Bold, Margin = new Thickness(0, 10, 0, 4) });
+                if (_teams.Count == 0)
+                {
+                    MainContentPanel.Children.Add(MakeMutedText("No nested teams yet."));
+                }
+                else
+                {
+                    foreach (var team in _teams)
+                    {
+                        var scope = $"team:{team.Id}";
+                        var isActive = string.Equals(_activeVaultScope, scope, StringComparison.Ordinal);
+                        var row = new Grid();
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var info = new StackPanel { Spacing = 2 };
+                        info.Children.Add(new TextBlock { Text = team.Name, Foreground = Solid("#E5E5E5"), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                        info.Children.Add(MakeMutedText($"Role: {team.Role} · Scope: {scope}"));
+                        Grid.SetColumn(info, 0);
+                        row.Children.Add(info);
+                        var switchBtn = new Button
+                        {
+                            Content = isActive ? "Active Vault" : "Switch Vault",
+                            Background = Solid(isActive ? "#134E2A" : "#22C55E"),
+                            Foreground = Solid(isActive ? "#22C55E" : "#0D0D0D"),
+                            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                            VerticalAlignment = VerticalAlignment.Center
+                        };
+                        switchBtn.Click += (_, _) =>
+                        {
+                            _activeVaultScope = scope;
+                            _activeGroupId = null;
+                            RebuildVaultSelector();
+                            _currentSection = "Hosts";
+                            RenderSection();
+                        };
+                        Grid.SetColumn(switchBtn, 1);
+                        row.Children.Add(switchBtn);
+                        MainContentPanel.Children.Add(new Border
+                        {
+                            Background = Solid("#232323"),
+                            BorderBrush = Solid(isActive ? "#22C55E" : "#333333"),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(9),
+                            Padding = new Thickness(14, 10, 14, 10),
+                            Child = row
+                        });
+                    }
+                }
+            }
+            return;
+        }
+
         var message = _currentSection switch
         {
             "SFTP" => "Dual-pane SFTP file browser for browsing, uploading, and managing files on your SSH servers.",
@@ -374,11 +856,6 @@ public sealed partial class MainWindow : Window
             "Snippets" => "Reusable command templates ready to run in a single terminal or broadcast across panes.",
             "Workspaces" => "Saved split-pane terminal layouts restored in one click.",
             "Known Hosts" => "Verified SSH server key fingerprints pinned automatically on first connection.",
-            "Org & Team Vaults" => !string.IsNullOrEmpty(_cachedAccountEmail)
-                ? $"Signed in as {_cachedAccountEmail} ({_serverOrigin}) · Encrypted Organization & Team vaults active."
-                : (_accessToken is not null
-                    ? $"Signed in ({_serverOrigin}) · Encrypted Organization & Team vaults active."
-                    : "Sign in with Google or Email/Passkey to share end-to-end encrypted vaults across your organizations and teams."),
             _ => ""
         };
         MainContentPanel.Children.Add(new TextBlock { Text = _currentSection, Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
@@ -734,11 +1211,18 @@ public sealed partial class MainWindow : Window
 
     private void OnVaultScopeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (VaultScopeSelector?.SelectedItem is ComboBoxItem item && item.Tag as string == "manage")
+        if (_suppressVaultSelectorEvent) return;
+        if (VaultScopeSelector?.SelectedItem is not ComboBoxItem item || item.Tag is not string tag) return;
+        if (tag == "manage")
         {
             _currentSection = "Org & Team Vaults";
             RenderSection();
+            return;
         }
+        _activeVaultScope = tag;
+        _activeGroupId = null;
+        _currentSection = "Hosts";
+        RenderSection();
     }
 
     private void OnVaultsTabClick(object sender, RoutedEventArgs e)
@@ -1098,7 +1582,7 @@ public sealed partial class MainWindow : Window
             var grpNode = new JsonObject
             {
                 ["id"] = $"grp-{Guid.NewGuid():N}",
-                ["vault_id"] = "personal",
+                ["vault_id"] = EffectiveWriteVaultScope,
                 ["name"] = gname,
                 ["jump_chain"] = new JsonArray(),
                 ["tags"] = new JsonArray()
@@ -1211,7 +1695,7 @@ public sealed partial class MainWindow : Window
             var hostNode = new JsonObject
             {
                 ["id"] = newHostId,
-                ["vault_id"] = "personal",
+                ["vault_id"] = EffectiveWriteVaultScope,
                 ["group_id"] = string.IsNullOrWhiteSpace(groupBox.Text) ? "General" : groupBox.Text.Trim(),
                 ["label"] = label,
                 ["protocol"] = protoWire,
@@ -1531,6 +2015,24 @@ public sealed partial class MainWindow : Window
             FontSize = 12
         };
 
+        var tokenBox = new PasswordBox { PlaceholderText = "Paste desktop token from account.termbase.app…" };
+        var tokenBtn = new Button
+        {
+            Content = "Connect Token & Sync Orgs",
+            Background = Solid("#22C55E"),
+            Foreground = Solid("#0D0D0D"),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        };
+        var tokenPanel = new StackPanel { Spacing = 8 };
+        tokenPanel.Children.Add(tokenBox);
+        tokenPanel.Children.Add(tokenBtn);
+        var tokenExpander = new Expander
+        {
+            Header = "Paste desktop token from web portal",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = tokenPanel
+        };
+
         var originBox = new TextBox
         {
             PlaceholderText = "https://termbase.company.internal",
@@ -1565,6 +2067,7 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(googleBtn);
         panel.Children.Add(emailBtn);
         panel.Children.Add(signUpLink);
+        panel.Children.Add(tokenExpander);
         panel.Children.Add(selfHostExpander);
         panel.Children.Add(MakeMutedText("End-to-end encrypted · Built by Pixel Haven"));
 
@@ -1574,6 +2077,15 @@ public sealed partial class MainWindow : Window
             Content = panel,
             CloseButtonText = "Done",
             XamlRoot = RootGrid.XamlRoot
+        };
+        tokenBtn.Click += async (_, _) =>
+        {
+            var pasted = tokenBox.Password?.Trim() ?? "";
+            if (string.IsNullOrEmpty(pasted)) return;
+            _accessToken = pasted;
+            SetVaultSecret("cloud", "oauth-access-token", pasted);
+            dialog.Hide();
+            await RefreshCloudWorkspaceAsync();
         };
         await dialog.ShowAsync();
     }

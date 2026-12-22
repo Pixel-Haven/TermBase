@@ -784,6 +784,22 @@ struct KnownHostsPanel: View {
 
 struct OrgsAndTeamsPanel: View {
     @Bindable var state: TermBaseAppState
+    @State private var showNewOrgForm: Bool = false
+    @State private var newOrgName: String = ""
+    @State private var newOrgSlug: String = ""
+    @State private var showNewTeamForm: Bool = false
+    @State private var newTeamName: String = ""
+    @State private var newTeamSlug: String = ""
+
+    private func slugify(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        let mapped = lower.map { ch -> Character in
+            (ch.isASCII && (ch.isLetter || ch.isNumber)) ? ch : "-"
+        }
+        return String(mapped)
+            .replacingOccurrences(of: "--+", with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
 
     var body: some View {
         let p = state.palette
@@ -792,7 +808,7 @@ struct OrgsAndTeamsPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Organizations & Nested Team Vaults")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("Share end-to-end encrypted vaults with role-based access across teams.")
+                    Text("Share end-to-end encrypted vaults with role-based access across teams · \(state.syncStatusText)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(p.muted.swiftUIColor)
                 }
@@ -809,17 +825,97 @@ struct OrgsAndTeamsPanel: View {
                         state.accountModalVisible = true
                     }
                 } else {
-                    TBChromeIconButton(
-                        systemImage: "arrow.clockwise",
-                        tooltip: "Refresh Organizations & Teams",
-                        palette: p,
-                        width: 28,
-                        height: 26,
-                        iconSize: 11.5
-                    ) {
-                        state.refreshCloudAccount()
+                    HStack(spacing: 6) {
+                        TBChromeIconButton(
+                            systemImage: "building.2.crop.circle",
+                            tooltip: "New Organization",
+                            palette: p,
+                            width: 28,
+                            height: 26,
+                            iconSize: 12
+                        ) {
+                            showNewOrgForm.toggle()
+                        }
+                        if state.selectedOrgId != nil {
+                            TBChromeIconButton(
+                                systemImage: "person.3",
+                                tooltip: "New Nested Team",
+                                palette: p,
+                                width: 28,
+                                height: 26,
+                                iconSize: 11.5
+                            ) {
+                                showNewTeamForm.toggle()
+                            }
+                        }
+                        TBChromeIconButton(
+                            systemImage: "arrow.triangle.2.circlepath",
+                            tooltip: "Sync Vaults & Refresh Organizations",
+                            palette: p,
+                            width: 28,
+                            height: 26,
+                            iconSize: 11.5
+                        ) {
+                            state.refreshCloudAccount()
+                        }
                     }
                 }
+            }
+
+            if let err = state.cloudError, !err.isEmpty {
+                Text(err)
+                    .font(.system(size: 12))
+                    .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+            }
+
+            if showNewOrgForm && state.isSignedIn {
+                HStack(spacing: 8) {
+                    tbInputField("Organization name (e.g. Pixel Haven)", text: $newOrgName, palette: p)
+                        .onChange(of: newOrgName) { _, next in
+                            if newOrgSlug.isEmpty || newOrgSlug == slugify(String(next.dropLast())) {
+                                newOrgSlug = slugify(next)
+                            }
+                        }
+                    tbInputField("slug", text: $newOrgSlug, width: 150, mono: true, palette: p)
+                    Button("Create") {
+                        let s = newOrgSlug.isEmpty ? slugify(newOrgName) : newOrgSlug
+                        state.createOrganization(name: newOrgName, slug: s)
+                        newOrgName = ""
+                        newOrgSlug = ""
+                        showNewOrgForm = false
+                    }
+                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                    .disabled(newOrgName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(10)
+                .background(p.panel.swiftUIColor)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
+            if showNewTeamForm && state.isSignedIn, let oid = state.selectedOrgId {
+                HStack(spacing: 8) {
+                    tbInputField("Team name (e.g. Platform SRE)", text: $newTeamName, palette: p)
+                        .onChange(of: newTeamName) { _, next in
+                            if newTeamSlug.isEmpty || newTeamSlug == slugify(String(next.dropLast())) {
+                                newTeamSlug = slugify(next)
+                            }
+                        }
+                    tbInputField("slug", text: $newTeamSlug, width: 150, mono: true, palette: p)
+                    Button("Create Team") {
+                        let s = newTeamSlug.isEmpty ? slugify(newTeamName) : newTeamSlug
+                        state.createTeam(orgId: oid, name: newTeamName, slug: s)
+                        newTeamName = ""
+                        newTeamSlug = ""
+                        showNewTeamForm = false
+                    }
+                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                    .disabled(newTeamName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(10)
+                .background(p.panel.swiftUIColor)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
             if !state.isSignedIn {
@@ -860,25 +956,54 @@ struct OrgsAndTeamsPanel: View {
 
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Organizations")
+                        Text("Organizations (\(state.orgs.count))")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(p.muted.swiftUIColor)
                         ForEach(state.orgs) { org in
-                            Button {
-                                state.selectOrg(org.id)
-                            } label: {
-                                HStack {
-                                    Text(org.name).font(.system(size: 13, weight: state.selectedOrgId == org.id ? .semibold : .regular))
-                                    Spacer()
-                                    Text(org.role.uppercased()).font(.system(size: 10, weight: .bold)).foregroundStyle(p.brandEmerald.swiftUIColor)
+                            let scope = "org:\(org.id)"
+                            let role = VaultRole(rawValue: org.role.capitalized) ?? .member
+                            let isActiveScope = state.activeVaultScope == scope
+                            HStack(spacing: 8) {
+                                Button {
+                                    state.selectOrg(org.id)
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "building.2")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(org.name)
+                                                .font(.system(size: 13, weight: state.selectedOrgId == org.id ? .semibold : .regular))
+                                            Text(org.slug)
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(p.muted.swiftUIColor)
+                                        }
+                                        Spacer()
+                                        Text(org.role.uppercased())
+                                            .font(.system(size: 9.5, weight: .bold))
+                                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                                    }
+                                    .contentShape(Rectangle())
                                 }
-                                .padding(10)
-                                .background(state.selectedOrgId == org.id ? p.activeTab.swiftUIColor : p.panel.swiftUIColor)
-                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .buttonStyle(.plain)
+                                .focusEffectDisabled()
+
+                                TBChromeIconButton(
+                                    systemImage: isActiveScope ? "checkmark.circle.fill" : "arrow.right.circle",
+                                    tooltip: isActiveScope ? "Active Vault" : "Switch to \(org.name) Vault",
+                                    palette: p,
+                                    width: 24,
+                                    height: 24,
+                                    iconSize: 11
+                                ) {
+                                    state.selectWorkspace(scope: scope, name: org.name, role: role)
+                                    state.activeSection = .hosts
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .focusEffectDisabled()
+                            .padding(10)
+                            .background(state.selectedOrgId == org.id ? p.activeTab.swiftUIColor : p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isActiveScope ? p.brandEmerald.swiftUIColor : p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                         if state.orgs.isEmpty {
                             Text("No organizations yet.")
@@ -886,13 +1011,16 @@ struct OrgsAndTeamsPanel: View {
                                 .foregroundStyle(p.muted.swiftUIColor)
                         }
                     }
-                    .frame(width: 250)
+                    .frame(width: 280)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Nested Teams")
+                        Text("Nested Teams (\(state.orgTeams.count))")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(p.muted.swiftUIColor)
                         ForEach(flattenedTeams(state.orgTeams), id: \.team.id) { item in
+                            let scope = "team:\(item.team.id)"
+                            let role = VaultRole(rawValue: item.team.role.capitalized) ?? state.activeVaultRole
+                            let isActiveScope = state.activeVaultScope == scope
                             HStack(spacing: 6) {
                                 Image(systemName: "person.3")
                                     .font(.system(size: 11))
@@ -901,11 +1029,22 @@ struct OrgsAndTeamsPanel: View {
                                 Text(item.team.name)
                                     .font(.system(size: 12.5))
                                 Spacer()
+                                TBChromeIconButton(
+                                    systemImage: isActiveScope ? "checkmark.circle.fill" : "arrow.right.circle",
+                                    tooltip: isActiveScope ? "Active Vault" : "Switch to \(item.team.name) Vault",
+                                    palette: p,
+                                    width: 24,
+                                    height: 24,
+                                    iconSize: 11
+                                ) {
+                                    state.selectWorkspace(scope: scope, name: item.team.name, role: role)
+                                    state.activeSection = .hosts
+                                }
                             }
                             .padding(.vertical, 8)
                             .padding(.horizontal, 10)
                             .background(p.panel.swiftUIColor)
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(isActiveScope ? p.brandEmerald.swiftUIColor : p.border.swiftUIColor, lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                         if state.orgTeams.isEmpty {
@@ -921,6 +1060,11 @@ struct OrgsAndTeamsPanel: View {
         }
         .padding(16)
         .background(p.canvas.swiftUIColor)
+        .onAppear {
+            if state.isSignedIn && state.orgs.isEmpty && !state.cloudLoading {
+                state.refreshCloudAccount()
+            }
+        }
     }
 
     private func flattenedTeams(_ teams: [CloudTeamSummary]) -> [(team: CloudTeamSummary, depth: Int)] {

@@ -729,7 +729,7 @@ public enum NativeCloud {
         let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_get_me_json(cO, cT)) } }
         guard let dict = parseJSONDict(raw), let email = dict["email"] as? String else { return nil }
         return CloudAccountInfo(
-            id: (dict["id"] as? String) ?? "",
+            id: (dict["account_id"] as? String) ?? (dict["id"] as? String) ?? "",
             email: email,
             displayName: (dict["display_name"] as? String) ?? email
         )
@@ -737,14 +737,17 @@ public enum NativeCloud {
 
     public static func listOrgs(origin: String, token: String) -> [CloudOrgSummary] {
         let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_list_orgs_json(cO, cT)) } }
-        guard let dict = parseJSONDict(raw), let arr = dict["orgs"] as? [[String: Any]] else { return [] }
+        guard let dict = parseJSONDict(raw),
+              let arr = (dict["organizations"] as? [[String: Any]]) ?? (dict["orgs"] as? [[String: Any]])
+        else { return [] }
         return arr.compactMap { row in
             guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
+            let role = (row["caller_role"] as? String) ?? (row["role"] as? String) ?? "member"
             return CloudOrgSummary(
                 id: id,
                 name: name,
                 slug: (row["slug"] as? String) ?? "",
-                role: (row["role"] as? String) ?? "member"
+                role: role
             )
         }
     }
@@ -760,7 +763,14 @@ public enum NativeCloud {
         guard let dict = parseJSONDict(raw), let arr = dict["teams"] as? [[String: Any]] else { return [] }
         return arr.compactMap { row in
             guard let id = row["id"] as? String, let name = row["name"] as? String else { return nil }
-            return CloudTeamSummary(id: id, name: name, parentTeamId: row["parent_team_id"] as? String)
+            let role = (row["caller_role"] as? String) ?? (row["role"] as? String) ?? "member"
+            return CloudTeamSummary(
+                id: id,
+                name: name,
+                parentTeamId: row["parent_team_id"] as? String,
+                organizationId: orgId,
+                role: role
+            )
         }
     }
 
@@ -769,12 +779,23 @@ public enum NativeCloud {
         guard let dict = parseJSONDict(raw), let arr = dict["invitations"] as? [[String: Any]] else { return [] }
         return arr.compactMap { row in
             guard let id = row["id"] as? String else { return nil }
+            let kind = (row["kind"] as? String) ?? "org"
+            let teamName = (row["team_name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let orgName = (row["organization_name"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let targetName = teamName
+                ?? orgName
+                ?? (row["target_name"] as? String)
+                ?? (row["org_name"] as? String)
+                ?? "Organization"
+            let email = (row["inviter_email"] as? String)
+                ?? (row["email"] as? String)
+                ?? ""
             return CloudIncomingInvitation(
                 id: id,
-                kind: (row["kind"] as? String) ?? "org",
-                targetName: (row["target_name"] as? String) ?? (row["org_name"] as? String) ?? "Organization",
+                kind: kind,
+                targetName: targetName,
                 role: (row["role"] as? String) ?? "member",
-                email: (row["email"] as? String) ?? ""
+                email: email
             )
         }
     }
@@ -811,11 +832,142 @@ public enum NativeCloud {
         guard let dict = parseJSONDict(raw), let arr = dict["scopes"] as? [[String: Any]] else { return [] }
         return arr.compactMap { row in
             guard let scope = row["scope"] as? String else { return nil }
+            let epoch = (row["epoch"] as? NSNumber)?.int64Value ?? 1
+            let horizon = (row["horizon"] as? NSNumber)?.int64Value ?? 0
+            let stopped = (row["stopped"] as? Bool) ?? false
             return CloudSyncScopeInfo(
                 scope: scope,
                 name: (row["name"] as? String) ?? scope,
-                role: (row["role"] as? String) ?? "member"
+                role: (row["role"] as? String) ?? "member",
+                epoch: epoch,
+                horizon: horizon,
+                stopped: stopped
             )
         }
+    }
+
+    public static func generateDeviceKeys() -> [String: String]? {
+        guard let raw = consumeCString(tb_cloud_generate_device_keys_json()),
+              let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) != false
+        else { return nil }
+        var out: [String: String] = [:]
+        for (k, v) in dict {
+            if let s = v as? String { out[k] = s }
+        }
+        return out["dsk_seed_b64"] != nil ? out : nil
+    }
+
+    @discardableResult
+    public static func registerDevice(origin: String, token: String, payloadJSON: String) -> Bool {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                payloadJSON.withCString { cP in
+                    consumeCString(tb_cloud_register_device_json(cO, cT, cP))
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw) else { return false }
+        return (dict["ok"] as? Bool) != false && (dict["id"] as? String) != nil
+    }
+
+    public static func createOrg(origin: String, token: String, name: String, slug: String) -> Result<CloudOrgSummary, Error> {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                name.withCString { cN in
+                    slug.withCString { cS in
+                        consumeCString(tb_cloud_create_org_json(cO, cT, cN, cS))
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) != false,
+              let id = dict["id"] as? String,
+              let createdName = dict["name"] as? String
+        else {
+            let msg = (parseJSONDict(raw)?["error"] as? String) ?? "Failed to create organization"
+            return .failure(NSError(domain: "TermBase.Cloud", code: 2, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        return .success(CloudOrgSummary(
+            id: id,
+            name: createdName,
+            slug: (dict["slug"] as? String) ?? slug,
+            role: (dict["caller_role"] as? String) ?? (dict["role"] as? String) ?? "owner"
+        ))
+    }
+
+    public static func createTeam(
+        origin: String,
+        token: String,
+        orgId: String,
+        name: String,
+        slug: String,
+        parentTeamId: String? = nil
+    ) -> Result<CloudTeamSummary, Error> {
+        let raw: String? = origin.withCString { cO in
+            token.withCString { cT in
+                orgId.withCString { cOrg in
+                    name.withCString { cN in
+                        slug.withCString { cS in
+                            if let pid = parentTeamId, !pid.isEmpty {
+                                return pid.withCString { cP in
+                                    consumeCString(tb_cloud_create_team_json(cO, cT, cOrg, cN, cS, cP))
+                                }
+                            }
+                            return consumeCString(tb_cloud_create_team_json(cO, cT, cOrg, cN, cS, nil))
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) != false,
+              let id = dict["id"] as? String,
+              let createdName = dict["name"] as? String
+        else {
+            let msg = (parseJSONDict(raw)?["error"] as? String) ?? "Failed to create team"
+            return .failure(NSError(domain: "TermBase.Cloud", code: 3, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        return .success(CloudTeamSummary(
+            id: id,
+            name: createdName,
+            parentTeamId: dict["parent_team_id"] as? String ?? parentTeamId,
+            organizationId: orgId,
+            role: (dict["caller_role"] as? String) ?? (dict["role"] as? String) ?? "owner"
+        ))
+    }
+
+    public static func syncPull(origin: String, token: String, scope: String, cursor: String? = nil) -> [String: Any]? {
+        let raw: String? = origin.withCString { cO in
+            token.withCString { cT in
+                scope.withCString { cS in
+                    if let cursor, !cursor.isEmpty {
+                        return cursor.withCString { cC in
+                            consumeCString(tb_cloud_sync_pull_json(cO, cT, cS, cC))
+                        }
+                    }
+                    return consumeCString(tb_cloud_sync_pull_json(cO, cT, cS, nil))
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) != false else { return nil }
+        return dict
+    }
+
+    public static func syncPush(origin: String, token: String, dskSeedB64: String, scope: String, payloadJSON: String) -> [String: Any]? {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                dskSeedB64.withCString { cD in
+                    scope.withCString { cS in
+                        payloadJSON.withCString { cP in
+                            consumeCString(tb_cloud_sync_push_json(cO, cT, cD, cS, cP))
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) != false else { return nil }
+        return dict
     }
 }

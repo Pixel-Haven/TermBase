@@ -533,6 +533,9 @@ fn launch_gtk_app() -> ExitCode {
         stack.add_named(&rdp_box, Some("RDP"));
 
         // Remaining sections with real persisted state
+        let orgs_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        let orgs_refresh_btn = gtk4::Button::with_label("Sync & Refresh Orgs");
+        orgs_refresh_btn.add_css_class("tb-btn-primary");
         for section in [
             SidebarSection::Sftp,
             SidebarSection::PortForwarding,
@@ -551,11 +554,11 @@ fn launch_gtk_app() -> ExitCode {
             let desc = gtk4::Label::new(Some(match section {
                 SidebarSection::Sftp => "Dual-pane SFTP v3/v4 browser powered directly by tb-sftp (local <-> remote & direct remote <-> remote streaming).",
                 SidebarSection::PortForwarding => "Async Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) tunnels powered by tb-tunnel with live RX/TX telemetry.",
-                SidebarSection::Keychain => "Dedicated Keychain metadata synced via Suite tb1 E2EE envelopes; secrets remain DeviceOnly in libsecret / Secret Service.",
+                SidebarSection::Keychain => "Dedicated Keychain metadata synced via Suite tb1 E2EE envelopes; secrets stay encrypted inside TermBase's AES-256-GCM vault.",
                 SidebarSection::Snippets => "Reusable parameterized command templates shared across split-pane MultiExec broadcasts.",
                 SidebarSection::Workspaces => "Saved multi-pane split layouts restored in a single click (up to 16 panes per tab).",
                 SidebarSection::KnownHosts => "Strict TOFU SHA-256 host key fingerprints stored at ~/.config/termbase/known_hosts.json.",
-                SidebarSection::OrgsAndTeams => "Sign in via OAuth2 PKCE S256 (Google or Email/Password) to manage Organizations, nested Teams, and incoming Invitations.",
+                SidebarSection::OrgsAndTeams => "Manage Organizations, Nested Team Vaults, and E2EE sync scopes.",
                 SidebarSection::Hosts => "",
             }));
             desc.set_xalign(0.0);
@@ -563,6 +566,16 @@ fn launch_gtk_app() -> ExitCode {
             desc.add_css_class("tb-muted");
             page.append(&title);
             page.append(&desc);
+            if section == SidebarSection::OrgsAndTeams {
+                let top_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                top_actions.append(&orgs_refresh_btn);
+                page.append(&top_actions);
+                let org_scroll = gtk4::ScrolledWindow::builder()
+                    .vexpand(true)
+                    .child(&orgs_dynamic_box)
+                    .build();
+                page.append(&org_scroll);
+            }
             stack.add_named(&page, Some(section.label()));
         }
 
@@ -666,6 +679,9 @@ fn launch_gtk_app() -> ExitCode {
                 // Render Groups cards (with DropTarget: drop = Move, Ctrl+drop = Duplicate)
                 let mut visible_group_count = 0usize;
                 for grp in &st.doc.groups {
+                    if !st.matches_active_vault(&grp.vault_id) {
+                        continue;
+                    }
                     let matches = if q.is_empty() {
                         grp.parent_group_id == active_gid
                     } else {
@@ -848,6 +864,9 @@ fn launch_gtk_app() -> ExitCode {
                     .collect();
                 let mut visible_host_count = 0usize;
                 for host in &st.doc.hosts {
+                    if !st.matches_active_vault(&host.vault_id) {
+                        continue;
+                    }
                     if !q.is_empty() {
                         if !host.label.to_lowercase().contains(&q)
                             && !host.address.to_lowercase().contains(&q)
@@ -1161,14 +1180,70 @@ fn launch_gtk_app() -> ExitCode {
         sb_spacer.set_vexpand(true);
         sidebar.append(&sb_spacer);
 
-        // Always-displayed bottom Team/Org Vault Switcher
-        let vault_switcher = gtk4::DropDown::from_strings(&["Personal Vault", "Organizations & Teams…"]);
+        // Always-displayed bottom Team/Org Vault Switcher (dynamically populated from /v2/orgs & nested teams)
+        let vault_scope_tags: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let suppress_vault_cb: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
+        let vault_switcher =
+            gtk4::DropDown::from_strings(&["All Vaults", "Personal Vault", "Organizations & Teams…"]);
         vault_switcher.set_margin_top(6);
+        let rebuild_vault_switcher: Rc<dyn Fn()> = {
+            let st_v = Rc::clone(&state);
+            let dd = vault_switcher.clone();
+            let tags_ref = Rc::clone(&vault_scope_tags);
+            let sup_ref = Rc::clone(&suppress_vault_cb);
+            Rc::new(move || {
+                *sup_ref.borrow_mut() = true;
+                let st = st_v.borrow();
+                let mut labels: Vec<String> = vec!["All Vaults".to_owned(), "Personal Vault".to_owned()];
+                let mut scopes: Vec<String> = vec!["all".to_owned(), "personal".to_owned()];
+                for org in &st.orgs {
+                    labels.push(format!("{} ({})", org.name, org.role));
+                    scopes.push(format!("org:{}", org.id));
+                }
+                for team in &st.teams {
+                    labels.push(format!("Team: {}", team.name));
+                    scopes.push(format!("team:{}", team.id));
+                }
+                labels.push("Manage Orgs & Teams…".to_owned());
+                scopes.push("manage".to_owned());
+
+                let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                let list_model = gtk4::StringList::new(&label_refs);
+                dd.set_model(Some(&list_model));
+                let sel_idx = scopes
+                    .iter()
+                    .position(|s| s == &st.active_vault_scope)
+                    .unwrap_or(1);
+                dd.set_selected(u32::try_from(sel_idx).unwrap_or(1));
+                *tags_ref.borrow_mut() = scopes;
+                *sup_ref.borrow_mut() = false;
+            })
+        };
+        rebuild_vault_switcher();
         {
+            let st_v = Rc::clone(&state);
             let st_stack = stack.clone();
+            let render_v = Rc::clone(&render_hosts_fn);
+            let tags_ref = Rc::clone(&vault_scope_tags);
+            let sup_ref = Rc::clone(&suppress_vault_cb);
             vault_switcher.connect_selected_notify(move |dd| {
-                if dd.selected() == 1 {
-                    st_stack.set_visible_child_name(SidebarSection::OrgsAndTeams.label());
+                if *sup_ref.borrow() {
+                    return;
+                }
+                let idx = usize::try_from(dd.selected()).unwrap_or(0);
+                let chosen = tags_ref.borrow().get(idx).cloned();
+                if let Some(scope_tag) = chosen {
+                    if scope_tag == "manage" {
+                        st_stack.set_visible_child_name(SidebarSection::OrgsAndTeams.label());
+                    } else {
+                        {
+                            let mut st = st_v.borrow_mut();
+                            st.active_vault_scope = scope_tag;
+                            st.active_group_id = None;
+                        }
+                        st_stack.set_visible_child_name("Hosts");
+                        render_v("");
+                    }
                 }
             });
         }
@@ -1335,9 +1410,10 @@ fn launch_gtk_app() -> ExitCode {
                     let mut st = state_h.borrow_mut();
                     let next_idx = st.doc.hosts.len() + 1;
                     let target_group = st.active_group_id.clone();
+                    let target_vault = st.effective_write_vault();
                     let _ = st.add_host(Host {
                         id: format!("host-{next_idx}"),
-                        vault_id: "personal".to_owned(),
+                        vault_id: target_vault,
                         group_id: target_group,
                         label: format!("ssh-host-{next_idx}"),
                         protocol: Protocol::Ssh,
@@ -1375,9 +1451,10 @@ fn launch_gtk_app() -> ExitCode {
                     let mut st = state_r.borrow_mut();
                     let next_idx = st.doc.hosts.len() + 1;
                     let target_group = st.active_group_id.clone();
+                    let target_vault = st.effective_write_vault();
                     let _ = st.add_host(Host {
                         id: format!("rdp-host-{next_idx}"),
-                        vault_id: "personal".to_owned(),
+                        vault_id: target_vault,
                         group_id: target_group,
                         label: format!("win-rdp-{next_idx}"),
                         protocol: Protocol::Rdp,
@@ -1618,11 +1695,228 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Wire 2026 Account & Cloud Sync modal (Google + Email/Passkey OAuth + collapsed Self-Hosted server)
+        // Render dynamic Orgs & Nested Teams page + background cloud workspace sync
+        let render_orgs_page: Rc<dyn Fn()> = {
+            let st_o = Rc::clone(&state);
+            let box_o = orgs_dynamic_box.clone();
+            let stack_o = stack.clone();
+            let render_h = Rc::clone(&render_hosts_fn);
+            let rebuild_sw = Rc::clone(&rebuild_vault_switcher);
+            Rc::new(move || {
+                while let Some(child) = box_o.first_child() {
+                    box_o.remove(&child);
+                }
+                let st = st_o.borrow();
+                if st.access_token.is_none() {
+                    let msg = gtk4::Label::new(Some(
+                        "Sign in via Google, Email/Passkey, or Desktop Token in the sidebar to load your Organizations and Nested Team Vaults.",
+                    ));
+                    msg.set_xalign(0.0);
+                    msg.set_wrap(true);
+                    msg.add_css_class("tb-muted");
+                    box_o.append(&msg);
+                    return;
+                }
+                let orgs_hdr = gtk4::Label::new(Some(&format!("ORGANIZATIONS ({})", st.orgs.len())));
+                orgs_hdr.set_xalign(0.0);
+                orgs_hdr.add_css_class("tb-muted");
+                box_o.append(&orgs_hdr);
+                if st.orgs.is_empty() {
+                    let none_lbl = gtk4::Label::new(Some("No organizations yet."));
+                    none_lbl.set_xalign(0.0);
+                    none_lbl.add_css_class("tb-muted");
+                    box_o.append(&none_lbl);
+                } else {
+                    for org in &st.orgs {
+                        let scope_val = format!("org:{}", org.id);
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        row.add_css_class("tb-card");
+                        let info_lbl = gtk4::Label::new(Some(&format!(
+                            "{} ({}) · {}",
+                            org.name,
+                            org.role.to_uppercase(),
+                            org.slug
+                        )));
+                        info_lbl.set_xalign(0.0);
+                        info_lbl.set_hexpand(true);
+                        let switch_btn = gtk4::Button::with_label(
+                            if st.active_vault_scope == scope_val {
+                                "Active Vault"
+                            } else {
+                                "Switch Vault"
+                            },
+                        );
+                        switch_btn.add_css_class("tb-btn-primary");
+                        {
+                            let state_ref = Rc::clone(&st_o);
+                            let target_scope = scope_val.clone();
+                            let page_stack = stack_o.clone();
+                            let hosts_renderer = Rc::clone(&render_h);
+                            let switcher_builder = Rc::clone(&rebuild_sw);
+                            switch_btn.connect_clicked(move |_| {
+                                {
+                                    let mut w = state_ref.borrow_mut();
+                                    w.active_vault_scope.clone_from(&target_scope);
+                                    w.active_group_id = None;
+                                }
+                                switcher_builder();
+                                page_stack.set_visible_child_name("Hosts");
+                                hosts_renderer("");
+                            });
+                        }
+                        row.append(&info_lbl);
+                        row.append(&switch_btn);
+                        box_o.append(&row);
+                    }
+                }
+                let teams_hdr = gtk4::Label::new(Some(&format!("NESTED TEAMS ({})", st.teams.len())));
+                teams_hdr.set_xalign(0.0);
+                teams_hdr.add_css_class("tb-muted");
+                box_o.append(&teams_hdr);
+                if st.teams.is_empty() {
+                    let none_t = gtk4::Label::new(Some("No teams yet."));
+                    none_t.set_xalign(0.0);
+                    none_t.add_css_class("tb-muted");
+                    box_o.append(&none_t);
+                } else {
+                    for team in &st.teams {
+                        let scope_val = format!("team:{}", team.id);
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        row.add_css_class("tb-card");
+                        let t_lbl =
+                            gtk4::Label::new(Some(&format!("{} ({})", team.name, team.role)));
+                        t_lbl.set_xalign(0.0);
+                        t_lbl.set_hexpand(true);
+                        let switch_btn = gtk4::Button::with_label(
+                            if st.active_vault_scope == scope_val {
+                                "Active Vault"
+                            } else {
+                                "Switch Vault"
+                            },
+                        );
+                        switch_btn.add_css_class("tb-btn-primary");
+                        {
+                            let state_ref = Rc::clone(&st_o);
+                            let target_scope = scope_val.clone();
+                            let page_stack = stack_o.clone();
+                            let hosts_renderer = Rc::clone(&render_h);
+                            let switcher_builder = Rc::clone(&rebuild_sw);
+                            switch_btn.connect_clicked(move |_| {
+                                {
+                                    let mut w = state_ref.borrow_mut();
+                                    w.active_vault_scope.clone_from(&target_scope);
+                                    w.active_group_id = None;
+                                }
+                                switcher_builder();
+                                page_stack.set_visible_child_name("Hosts");
+                                hosts_renderer("");
+                            });
+                        }
+                        row.append(&t_lbl);
+                        row.append(&switch_btn);
+                        box_o.append(&row);
+                    }
+                }
+            })
+        };
+        render_orgs_page();
+
+        let trigger_cloud_sync: Rc<dyn Fn()> = {
+            let st_s = Rc::clone(&state);
+            let u_lbl = user_lbl.clone();
+            let u_sub = user_sub_lbl.clone();
+            let sw_fn = Rc::clone(&rebuild_vault_switcher);
+            let org_fn = Rc::clone(&render_orgs_page);
+            let host_fn = Rc::clone(&render_hosts_fn);
+            Rc::new(move || {
+                let (origin, token_opt, vpath, local_groups, local_hosts) = {
+                    let st = st_s.borrow();
+                    (
+                        st.server_origin.clone(),
+                        st.access_token.clone(),
+                        st.vault_path.clone(),
+                        st.doc.groups.clone(),
+                        st.doc.hosts.clone(),
+                    )
+                };
+                let Some(tok) = token_opt else {
+                    return;
+                };
+                u_sub.set_text("Syncing organizations & vaults…");
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let out = tokio::runtime::Runtime::new().map_or_else(
+                        |e| Err(format!("runtime error: {e}")),
+                        |rt| {
+                            rt.block_on(LinuxWorkbenchState::fetch_cloud_workspace(
+                                &origin,
+                                &tok,
+                                &vpath,
+                                local_groups,
+                                local_hosts,
+                            ))
+                            .map_err(|e| e.to_string())
+                        },
+                    );
+                    let _ = tx.send(out);
+                });
+                let state_apply = Rc::clone(&st_s);
+                let email_label = u_lbl.clone();
+                let sync_subtitle = u_sub.clone();
+                let switcher_refresh = Rc::clone(&sw_fn);
+                let orgs_refresh = Rc::clone(&org_fn);
+                let hosts_refresh = Rc::clone(&host_fn);
+                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                    match rx.try_recv() {
+                        Ok(Ok(snap)) => {
+                            let org_cnt = snap.orgs.len();
+                            let team_cnt = snap.teams.len();
+                            let email_disp = snap.email.clone();
+                            let up = snap.pushed_count;
+                            let down = snap.pulled_count;
+                            state_apply.borrow_mut().apply_cloud_snapshot(snap);
+                            email_label.set_text(&email_disp);
+                            sync_subtitle.set_text(&format!(
+                                "Synced · {org_cnt} org(s), {team_cnt} team(s) · ↑{up} ↓{down}"
+                            ));
+                            switcher_refresh();
+                            orgs_refresh();
+                            hosts_refresh("");
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Ok(Err(err)) => {
+                            sync_subtitle.set_text(&format!("Offline · {err}"));
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            gtk4::glib::ControlFlow::Continue
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    }
+                });
+            })
+        };
+        {
+            let run_sync = Rc::clone(&trigger_cloud_sync);
+            orgs_refresh_btn.connect_clicked(move |_| {
+                run_sync();
+            });
+        }
+        {
+            let run_sync = Rc::clone(&trigger_cloud_sync);
+            gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+                run_sync();
+            });
+        }
+
+        // Wire 2026 Account & Cloud Sync modal (Google + Email/Passkey OAuth + Desktop Token + collapsed Self-Hosted server)
         {
             let state_acct = Rc::clone(&state);
             let win_acct = window.clone();
             let status_lbl = ota_status.clone();
+            let sync_trigger = Rc::clone(&trigger_cloud_sync);
             sign_in_btn.connect_clicked(move |_| {
                 let dialog = adw::AlertDialog::new(Some("Sign in to TermBase"), None);
                 dialog.add_response("close", "Close");
@@ -1679,6 +1973,31 @@ fn launch_gtk_app() -> ExitCode {
                     "New to TermBase? Create a free account",
                 );
                 box_v.append(&register_link);
+
+                let tok_expander = gtk4::Expander::new(Some("Paste desktop token from web portal"));
+                let tok_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                let tok_entry = gtk4::PasswordEntry::new();
+                tok_entry.set_hexpand(true);
+                tok_entry.set_placeholder_text(Some("Paste bearer token…"));
+                let tok_apply = gtk4::Button::with_label("Connect");
+                tok_apply.add_css_class("tb-btn-primary");
+                {
+                    let st = Rc::clone(&state_acct);
+                    let entry = tok_entry.clone();
+                    let run_sync = Rc::clone(&sync_trigger);
+                    let dlg_ref = dialog.clone();
+                    tok_apply.connect_clicked(move |_| {
+                        let pasted = entry.text().to_string();
+                        if st.borrow_mut().sign_in_with_token(&pasted).is_ok() {
+                            dlg_ref.close();
+                            run_sync();
+                        }
+                    });
+                }
+                tok_row.append(&tok_entry);
+                tok_row.append(&tok_apply);
+                tok_expander.set_child(Some(&tok_row));
+                box_v.append(&tok_expander);
 
                 let expander = gtk4::Expander::new(Some("Self-hosted server"));
                 let sh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);

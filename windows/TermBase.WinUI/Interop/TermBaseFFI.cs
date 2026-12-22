@@ -178,6 +178,24 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_cloud_list_sync_scopes_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint CloudListSyncScopesJson(string apiOrigin, string bearer);
 
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_generate_device_keys_json")]
+    public static partial nint CloudGenerateDeviceKeysJson();
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_register_device_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudRegisterDeviceJson(string apiOrigin, string bearer, string payloadJson);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_create_org_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudCreateOrgJson(string apiOrigin, string bearer, string name, string slug);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_create_team_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudCreateTeamJson(string apiOrigin, string bearer, string orgId, string name, string slug, string? parentTeamId);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_sync_pull_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudSyncPullJson(string apiOrigin, string bearer, string scope, string? cursor);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_sync_push_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudSyncPushJson(string apiOrigin, string bearer, string dskSeedB64, string scope, string payloadJson);
+
     [LibraryImport(LibName, EntryPoint = "tb_string_free")]
     public static partial void StringFree(nint ptr);
 

@@ -917,7 +917,7 @@ struct HostEditorSheet: View {
     private func loadInitialStateIfNeeded() {
         guard !didLoad else { return }
         didLoad = true
-        vaultScope = state.activeVaultScope
+        vaultScope = state.effectiveWriteVaultScope
         if existing == nil, let activeGid = state.activeGroupId,
            let grp = state.groups.first(where: { $0.id == activeGid })
         {
@@ -1534,6 +1534,8 @@ struct AccountModalSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var originDraft = ""
     @State private var showSelfHostEditor = false
+    @State private var showTokenSignIn = false
+    @State private var desktopTokenDraft = ""
     @State private var hoverGoogle = false
     @State private var hoverEmail = false
 
@@ -1702,6 +1704,54 @@ struct AccountModalSheet: View {
                 .padding(.top, 2)
             }
 
+            // Quiet Collapsible Desktop Token Fallback ("Copy desktop token" from account.termbase.app)
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) { showTokenSignIn.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        Text("Paste desktop token from web portal")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        Spacer()
+                        Image(systemName: showTokenSignIn ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+
+                if showTokenSignIn {
+                    HStack(spacing: 6) {
+                        SecureField("Paste bearer token…", text: $desktopTokenDraft)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .padding(.horizontal, 9)
+                            .frame(height: 30)
+                            .background(p.canvas.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        Button("Connect") {
+                            let tok = desktopTokenDraft
+                            desktopTokenDraft = ""
+                            state.signInWithDesktopToken(tok)
+                        }
+                        .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                        .disabled(desktopTokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(p.canvas.swiftUIColor.opacity(0.6))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+
             // Quiet Collapsible Self-Hosted Server Switcher (never dominates sign-in)
             selfHostDisclosure(p: p)
 
@@ -1767,7 +1817,7 @@ struct AccountModalSheet: View {
             // 3-Column Metrics Strip
             HStack(spacing: 8) {
                 accountStatTile(title: "Organizations", value: "\(state.orgs.count)", icon: "building.2", p: p)
-                accountStatTile(title: "Teams", value: "\(state.orgTeams.count)", icon: "person.3", p: p)
+                accountStatTile(title: "Teams", value: "\(state.allTeams.count)", icon: "person.3", p: p)
                 accountStatTile(title: "Server", value: state.isSelfHosted ? "Self-Hosted" : "Cloud", icon: "cloud", p: p)
             }
 
@@ -2401,7 +2451,7 @@ struct ImportConnectionsSheet: View {
             format: selectedFormatId,
             content: rawContent,
             filename: filenameHint,
-            vaultId: state.activeVaultScope
+            vaultId: state.effectiveWriteVaultScope
         ) {
         case let .success(res):
             preview = res
@@ -2910,7 +2960,7 @@ struct GroupEditorSheet: View {
             .filter { !$0.isEmpty }
         let group = SavedGroup(
             id: existing?.id ?? "grp-\(UUID().uuidString.prefix(8).lowercased())",
-            vaultId: state.activeVaultScope,
+            vaultId: state.effectiveWriteVaultScope,
             parentGroupId: parentGroupId,
             name: trimmed,
             defaultUsername: defaultUsername.trimmingCharacters(in: .whitespacesAndNewlines),

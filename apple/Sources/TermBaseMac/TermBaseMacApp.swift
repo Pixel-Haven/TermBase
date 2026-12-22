@@ -1874,13 +1874,16 @@ struct MacWorkspaceRootView: View {
     private func sidebarVaultSwitcher(p: TermBasePalette) -> some View {
         Button {
             showVaultPopover.toggle()
+            if showVaultPopover && state.isSignedIn && !state.cloudLoading {
+                state.refreshCloudAccount()
+            }
         } label: {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(p.brandEmerald.swiftUIColor.opacity(0.16))
                         .frame(width: 24, height: 24)
-                    Image(systemName: state.activeVaultScope.hasPrefix("org:") ? "building.2" : (state.activeVaultScope.hasPrefix("team:") ? "person.3" : "lock.shield"))
+                    Image(systemName: state.activeVaultScope == "all" ? "square.stack.3d.up" : (state.activeVaultScope.hasPrefix("org:") ? "building.2" : (state.activeVaultScope.hasPrefix("team:") ? "person.3" : "lock.shield")))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(p.brandEmerald.swiftUIColor)
                 }
@@ -1889,7 +1892,7 @@ struct MacWorkspaceRootView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(p.text.swiftUIColor)
                         .lineLimit(1)
-                    Text("\(state.activeVaultRole.rawValue) · Vault Scope")
+                    Text(state.orgs.isEmpty ? "\(state.activeVaultRole.rawValue) · Vault Scope" : "\(state.orgs.count) org · \(state.allTeams.count) team")
                         .font(.system(size: 9.5))
                         .foregroundStyle(p.muted.swiftUIColor)
                         .lineLimit(1)
@@ -1917,6 +1920,16 @@ struct MacWorkspaceRootView: View {
                     .foregroundStyle(p.subtle.swiftUIColor)
                     .padding(.horizontal, 8)
                     .padding(.top, 4)
+
+                popoverActionRow(
+                    title: "All Vaults",
+                    icon: "square.stack.3d.up",
+                    selected: state.activeVaultScope == "all",
+                    palette: p
+                ) {
+                    state.selectWorkspace(scope: "all", name: "All Vaults", role: .owner)
+                    showVaultPopover = false
+                }
 
                 popoverActionRow(
                     title: "Personal Vault",
@@ -1949,21 +1962,23 @@ struct MacWorkspaceRootView: View {
                     }
                 }
 
-                if !state.orgTeams.isEmpty {
+                let switcherTeams = state.allTeams.isEmpty ? state.orgTeams : state.allTeams
+                if !switcherTeams.isEmpty {
                     Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
                     Text("NESTED TEAMS")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(p.subtle.swiftUIColor)
                         .padding(.horizontal, 8)
-                    ForEach(state.orgTeams) { team in
+                    ForEach(switcherTeams) { team in
                         let scope = "team:\(team.id)"
+                        let role = VaultRole(rawValue: team.role.capitalized) ?? state.activeVaultRole
                         popoverActionRow(
                             title: team.name,
                             icon: "person.3",
                             selected: state.activeVaultScope == scope,
                             palette: p
                         ) {
-                            state.selectWorkspace(scope: scope, name: team.name, role: state.activeVaultRole)
+                            state.selectWorkspace(scope: scope, name: team.name, role: role)
                             showVaultPopover = false
                         }
                     }

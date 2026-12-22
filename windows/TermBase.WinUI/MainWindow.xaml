@@ -116,7 +116,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <TextBlock x:Name="OtaStatusText" Text="v0.1.0 (b7)" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
+              <TextBlock x:Name="OtaStatusText" Text="v0.1.0 (b11)" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
               <Button Grid.Column="1" Click="OnCheckUpdatesClick" ToolTipService.ToolTip="Check for Software Updates" Background="Transparent" Foreground="#8E8E8E" Width="24" Height="22" Padding="0">
                 <FontIcon Glyph="&#xE895;" FontSize="11" />
               </Button>

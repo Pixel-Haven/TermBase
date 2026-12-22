@@ -214,6 +214,49 @@ pub fn generate_ed25519_seed_and_pub() -> Result<(Zeroizing<[u8; 32]>, [u8; 32])
     Ok((seed, pub_key))
 }
 
+/// Generates a fresh device key bundle for `POST /v2/devices` and DPoP signing:
+/// returns `(dsk_seed_b64url, dsk_pub_b64url, dek_pub_b64url)`.
+pub fn generate_device_keys_b64() -> Result<(Zeroizing<String>, String, String)> {
+    let (signing_seed, signing_pub) = generate_ed25519_seed_and_pub()?;
+    let rng = SystemRandom::new();
+    let enc_key = EphemeralPrivateKey::generate(&X25519, &rng)
+        .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "X25519 DEK keygen failed"))?;
+    let enc_pub = enc_key
+        .compute_public_key()
+        .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "X25519 DEK pub compute failed"))?;
+    Ok((
+        Zeroizing::new(URL_SAFE_NO_PAD.encode(signing_seed.as_ref())),
+        URL_SAFE_NO_PAD.encode(signing_pub),
+        URL_SAFE_NO_PAD.encode(enc_pub.as_ref()),
+    ))
+}
+
+/// Decodes a base64url (or standard base64) 32-byte Ed25519 seed for DPoP signing.
+pub fn decode_ed25519_seed_b64(seed_b64: &str) -> Result<Zeroizing<[u8; 32]>> {
+    let raw = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(seed_b64.trim())
+            .or_else(|_| STANDARD.decode(seed_b64.trim()))
+            .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "invalid DSK seed base64"))?,
+    );
+    let arr: [u8; 32] = raw
+        .as_slice()
+        .try_into()
+        .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "Ed25519 seed must be 32 bytes"))?;
+    Ok(Zeroizing::new(arr))
+}
+
+/// Computes lowercase hex SHA-256 of `input` (64 hex chars, used for `machine_id_hash`).
+pub fn sha256_hex_str(input: &str) -> String {
+    let sum = digest::digest(&SHA256, input.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in sum.as_ref() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
 /// Signs an RFC 9449 Ed25519 DPoP proof binding `htm`, `htu`, `iat`, `jti`, and `ath`.
 pub fn sign_dpop_proof(
     dsk_seed: &[u8; 32],

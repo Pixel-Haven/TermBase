@@ -1431,6 +1431,202 @@ pub unsafe extern "C" fn tb_cloud_list_sync_scopes_json(
     })
 }
 
+/// Generates a fresh Ed25519 DSK + X25519 DEK device registration bundle for `POST /v2/devices`.
+///
+/// # Safety
+/// Returned C string must be freed with `tb_string_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_generate_device_keys_json() -> *mut c_char {
+    match CloudApiClient::generate_device_identity() {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Registers or refreshes this desktop device via `POST /v2/devices`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_register_device_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(body_str)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(payload_json_utf8),
+    ) else {
+        return err_json("origin, bearer token, and device payload JSON required");
+    };
+    let body: serde_json::Value = match serde_json::from_str(&body_str) {
+        Ok(v) => v,
+        Err(e) => return err_json(format!("invalid device JSON: {e}")),
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.register_device(&tok, &body).await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Creates a new organization via `POST /v2/orgs`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_create_org_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    name_utf8: *const c_char,
+    slug_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(name), Some(slug)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(name_utf8),
+        c_str_to_rust(slug_utf8),
+    ) else {
+        return err_json("origin, bearer token, name, and slug required");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let body = json!({ "name": name, "slug": slug });
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.create_org(&tok, &body).await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Creates a new (optionally nested) team inside an organization via `POST /v2/orgs/{org_id}/teams`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings (`parent_team_id_utf8` may be null/empty).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_create_team_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    org_id_utf8: *const c_char,
+    name_utf8: *const c_char,
+    slug_utf8: *const c_char,
+    parent_team_id_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(org_id), Some(name), Some(slug)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(org_id_utf8),
+        c_str_to_rust(name_utf8),
+        c_str_to_rust(slug_utf8),
+    ) else {
+        return err_json("origin, bearer token, org_id, name, and slug required");
+    };
+    let parent_team_id = c_str_to_rust(parent_team_id_utf8).filter(|s| !s.trim().is_empty());
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let mut body = serde_json::Map::new();
+    body.insert("name".to_owned(), json!(name));
+    body.insert("slug".to_owned(), json!(slug));
+    if let Some(pid) = parent_team_id {
+        body.insert("parent_team_id".to_owned(), json!(pid));
+    }
+    let body_val = serde_json::Value::Object(body);
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.create_team(&tok, &org_id, &body_val).await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Pulls vault sync changes from `GET /v2/sync/scopes/{scope}/changes`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings (`cursor_utf8` may be null/empty).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_sync_pull_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    scope_utf8: *const c_char,
+    cursor_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(scope)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(scope_utf8),
+    ) else {
+        return err_json("origin, bearer token, and scope required");
+    };
+    let cursor = c_str_to_rust(cursor_utf8).filter(|s| !s.trim().is_empty());
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client
+            .pull_sync_changes(&tok, &scope, cursor.as_deref())
+            .await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Pushes a DPoP-signed sync batch to `POST /v2/sync/scopes/{scope}/changes`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_sync_push_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    dsk_seed_b64_utf8: *const c_char,
+    scope_utf8: *const c_char,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(seed_b64), Some(scope), Some(payload_str)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(dsk_seed_b64_utf8),
+        c_str_to_rust(scope_utf8),
+        c_str_to_rust(payload_json_utf8),
+    ) else {
+        return err_json("origin, bearer, dsk_seed_b64, scope, and payload JSON required");
+    };
+    let payload: serde_json::Value = match serde_json::from_str(&payload_str) {
+        Ok(v) => v,
+        Err(e) => return err_json(format!("invalid sync push JSON: {e}")),
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client
+            .push_sync_changes_with_seed_b64(&tok, &seed_b64, &scope, &payload)
+            .await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
 fn cloud_get_helper<F>(
     api_origin_utf8: *const c_char,
     bearer_utf8: *const c_char,

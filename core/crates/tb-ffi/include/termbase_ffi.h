@@ -79,6 +79,12 @@ char *tb_cloud_list_invitations_json(const char *api_origin_utf8, const char *be
 char *tb_cloud_accept_invitation_json(const char *api_origin_utf8, const char *bearer_utf8, const char *kind_utf8, const char *invitation_id_utf8);
 char *tb_cloud_decline_invitation_json(const char *api_origin_utf8, const char *bearer_utf8, const char *kind_utf8, const char *invitation_id_utf8);
 char *tb_cloud_list_sync_scopes_json(const char *api_origin_utf8, const char *bearer_utf8);
+char *tb_cloud_generate_device_keys_json(void);
+char *tb_cloud_register_device_json(const char *api_origin_utf8, const char *bearer_utf8, const char *payload_json_utf8);
+char *tb_cloud_create_org_json(const char *api_origin_utf8, const char *bearer_utf8, const char *name_utf8, const char *slug_utf8);
+char *tb_cloud_create_team_json(const char *api_origin_utf8, const char *bearer_utf8, const char *org_id_utf8, const char *name_utf8, const char *slug_utf8, const char *parent_team_id_utf8);
+char *tb_cloud_sync_pull_json(const char *api_origin_utf8, const char *bearer_utf8, const char *scope_utf8, const char *cursor_utf8);
+char *tb_cloud_sync_push_json(const char *api_origin_utf8, const char *bearer_utf8, const char *dsk_seed_b64_utf8, const char *scope_utf8, const char *payload_json_utf8);
 TbSshSessionHandle *tb_ssh_session_open(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, uint16_t cols, uint16_t rows);
 ptrdiff_t tb_ssh_session_read(TbSshSessionHandle *handle, uint8_t *out_buf, size_t cap);
 int32_t tb_ssh_session_write(TbSshSessionHandle *handle, const uint8_t *data, size_t len);

@@ -368,13 +368,273 @@ private struct TBWorkspaceTabPill: View {
     }
 }
 
-private struct TBHostDirectoryCard: View {
+private struct TBGroupCard: View {
+    let group: SavedGroup
+    let hostCount: Int
+    let subgroupCount: Int
+    let palette: TermBasePalette
+    let onOpen: () -> Void
+    let onNewSubgroup: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+
+    private var accentColor: Color {
+        group.environment?.accentHex.swiftUIColor ?? palette.brandEmerald.swiftUIColor
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(accentColor.opacity(isHovered ? 0.22 : 0.14))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(accentColor)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(group.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(palette.text.swiftUIColor)
+                        .lineLimit(1)
+                    if let env = group.environment, env != .default {
+                        Circle()
+                            .fill(env.accentHex.swiftUIColor)
+                            .frame(width: 6, height: 6)
+                    }
+                }
+                Text(subtitleText)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.muted.swiftUIColor)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            if isHovered {
+                Button(action: onEdit) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11))
+                        .foregroundStyle(palette.muted.swiftUIColor)
+                        .frame(width: 24, height: 24)
+                        .background(palette.toolbar.swiftUIColor)
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(palette.border.swiftUIColor, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("Edit Group")
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.subtle.swiftUIColor)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(isHovered ? palette.hover.swiftUIColor : palette.panel.swiftUIColor)
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(isHovered ? palette.subtle.swiftUIColor : palette.border.swiftUIColor, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture(perform: onOpen)
+        .contextMenu {
+            Button("Open Group") { onOpen() }
+            Button("New Subgroup…") { onNewSubgroup() }
+            Button("Edit Group…") { onEdit() }
+            Divider()
+            Button("Delete Group", role: .destructive) { onDelete() }
+        }
+    }
+
+    private var subtitleText: String {
+        let hostWord = hostCount == 1 ? "1 host" : "\(hostCount) hosts"
+        if subgroupCount > 0 {
+            let subWord = subgroupCount == 1 ? "1 group" : "\(subgroupCount) groups"
+            return "\(hostWord) · \(subWord)"
+        }
+        return hostWord
+    }
+}
+
+private struct TBHostGridCard: View {
     let host: SavedHost
+    let groupLabel: String?
+    let allGroups: [SavedGroup]
     let isConnected: Bool
     let palette: TermBasePalette
     let onConnect: () -> Void
     let onSftp: () -> Void
     let onEdit: () -> Void
+    let onMoveToGroup: (String?) -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+
+    private var portSuffix: String {
+        host.port > 0 ? ":\(String(host.port))" : ""
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            // Top Row: Protocol Badge + Name + Environment Pill
+            HStack(alignment: .center, spacing: 10) {
+                ZStack(alignment: .bottomTrailing) {
+                    TBProtocolBadge(proto: host.protocolKind, size: 34)
+                    if isConnected {
+                        Circle()
+                            .fill(palette.brandEmerald.swiftUIColor)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(palette.panel.swiftUIColor, lineWidth: 1.5))
+                            .offset(x: 2, y: 2)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(host.label)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(palette.text.swiftUIColor)
+                        .lineLimit(1)
+                    Text("\(host.username.isEmpty ? NSUserName() : host.username)@\(host.address)\(portSuffix)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(palette.muted.swiftUIColor)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(host.environment.accentHex.swiftUIColor)
+                        .frame(width: 5.5, height: 5.5)
+                    Text(host.environment.badgeTitle)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(host.environment == .default ? palette.muted.swiftUIColor : host.environment.accentHex.swiftUIColor)
+                }
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2.5)
+                .background(
+                    host.environment == .default
+                        ? palette.toolbar.swiftUIColor
+                        : host.environment.accentHex.swiftUIColor.opacity(0.14)
+                )
+                .overlay(
+                    Capsule().stroke(
+                        host.environment == .default
+                            ? palette.border.swiftUIColor
+                            : host.environment.accentHex.swiftUIColor.opacity(0.32),
+                        lineWidth: 1
+                    )
+                )
+                .clipShape(Capsule())
+            }
+
+            Rectangle().fill(palette.border.swiftUIColor.opacity(0.65)).frame(height: 1)
+
+            // Bottom Row: Protocol / Group Metadata + Action Buttons
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Text(host.protocolKind.rawValue)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(palette.subtle.swiftUIColor)
+                    Text("·")
+                        .foregroundStyle(palette.subtle.swiftUIColor)
+                    Text(groupLabel ?? host.jumpSummary)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(palette.muted.swiftUIColor)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Button(action: onEdit) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11))
+                        .frame(width: 24, height: 22)
+                }
+                .buttonStyle(TBOutlineButtonStyle(palette: palette))
+                .help("Edit Host Settings")
+
+                if host.protocolKind == .ssh {
+                    Button(action: onSftp) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 11))
+                            .frame(width: 24, height: 22)
+                    }
+                    .buttonStyle(TBOutlineButtonStyle(palette: palette))
+                    .help("Open Dual-Pane SFTP Browser")
+                }
+
+                Button(action: onConnect) {
+                    HStack(spacing: 4) {
+                        Image(systemName: host.protocolKind == .rdp ? "display" : "terminal")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(isConnected ? "Open" : "Connect")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                }
+                .buttonStyle(
+                    TBPrimaryEmeraldButtonStyle(
+                        accent: host.environment == .production
+                            ? host.environment.accentHex.swiftUIColor
+                            : palette.brandEmerald.swiftUIColor,
+                        foreground: host.environment == .production ? .white : Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0)
+                    )
+                )
+            }
+        }
+        .padding(14)
+        .background(isHovered ? palette.hover.swiftUIColor : palette.panel.swiftUIColor)
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(
+                    isConnected
+                        ? palette.brandEmerald.swiftUIColor.opacity(0.42)
+                        : (isHovered ? palette.subtle.swiftUIColor : palette.border.swiftUIColor),
+                    lineWidth: 1
+                )
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture(count: 2, perform: onConnect)
+        .contextMenu {
+            Button("Connect") { onConnect() }
+            if host.protocolKind == .ssh {
+                Button("Open SFTP Browser") { onSftp() }
+            }
+            Button("Edit Host…") { onEdit() }
+            Menu("Move to Group") {
+                Button("None (Top Level)") { onMoveToGroup(nil) }
+                if !allGroups.isEmpty {
+                    Divider()
+                    ForEach(allGroups.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { grp in
+                        Button(grp.name) { onMoveToGroup(grp.id) }
+                    }
+                }
+            }
+            Divider()
+            Button("Delete Host", role: .destructive) { onDelete() }
+        }
+    }
+}
+
+private struct TBHostDirectoryCard: View {
+    let host: SavedHost
+    let groupLabel: String
+    let allGroups: [SavedGroup]
+    let isConnected: Bool
+    let palette: TermBasePalette
+    let onConnect: () -> Void
+    let onSftp: () -> Void
+    let onEdit: () -> Void
+    let onMoveToGroup: (String?) -> Void
     let onDelete: () -> Void
 
     @State private var isHovered = false
@@ -398,8 +658,8 @@ private struct TBHostDirectoryCard: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.text.swiftUIColor)
                         .lineLimit(1)
-                    if !host.groupName.isEmpty {
-                        Text(host.groupName)
+                    if !groupLabel.isEmpty {
+                        Text(groupLabel)
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(palette.muted.swiftUIColor)
                             .padding(.horizontal, 6)
@@ -409,7 +669,7 @@ private struct TBHostDirectoryCard: View {
                             .clipShape(Capsule())
                     }
                 }
-                Text("\(host.username.isEmpty ? NSUserName() : host.username)@\(host.address)\(host.port > 0 ? ":\(host.port)" : "") · \(host.jumpSummary)")
+                Text("\(host.username.isEmpty ? NSUserName() : host.username)@\(host.address)\(host.port > 0 ? ":\(String(host.port))" : "") · \(host.jumpSummary)")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(palette.muted.swiftUIColor)
                     .lineLimit(1)
@@ -494,6 +754,15 @@ private struct TBHostDirectoryCard: View {
                 Button("Open SFTP Browser") { onSftp() }
             }
             Button("Edit Host…") { onEdit() }
+            Menu("Move to Group") {
+                Button("None (Top Level)") { onMoveToGroup(nil) }
+                if !allGroups.isEmpty {
+                    Divider()
+                    ForEach(allGroups.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { grp in
+                        Button(grp.name) { onMoveToGroup(grp.id) }
+                    }
+                }
+            }
             Divider()
             Button("Delete Host", role: .destructive) { onDelete() }
         }
@@ -671,7 +940,7 @@ private final class TerminalBackendStore {
         return created
     }
 
-    func rdpSession(for key: String, host: SavedHost, password: String?) -> NativeRDPSession? {
+    func rdpSession(for key: String, host: SavedHost, password: String?, overrideNla: Bool? = nil) -> NativeRDPSession? {
         if let existing = rdpSessions[key] { return existing }
         let cfg = host.rdpConfig ?? RdpHostConfig()
         guard let created = NativeRDPSession(
@@ -683,7 +952,7 @@ private final class TerminalBackendStore {
             width: cfg.width,
             height: cfg.height,
             enableTls: cfg.enableTls,
-            enableNla: cfg.enableNla
+            enableNla: overrideNla ?? cfg.enableNla
         ) else { return nil }
         rdpSessions[key] = created
         return created
@@ -707,8 +976,14 @@ struct MacWorkspaceRootView: View {
     @State private var backendStore = TerminalBackendStore()
     @State private var fingerprints: [String: String] = [:]
     @State private var closedErrors: [String: String] = [:]
+    @State private var rdpConnected: [String: Bool] = [:]
+    @State private var rdpErrors: [String: String] = [:]
+    @State private var rdpNlaOverrides: [String: Bool] = [:]
+    @State private var rdpReconnectToken: [String: Int] = [:]
     @State private var paneDimensions: [String: String] = [:]
     @State private var commandInput: String = ""
+    @State private var showVaultPopover: Bool = false
+    @State private var showUserPopover: Bool = false
 
     private var isDark: Bool { state.themeMode == .dark }
 
@@ -748,6 +1023,9 @@ struct MacWorkspaceRootView: View {
         .preferredColorScheme(isDark ? .dark : .light)
         .sheet(isPresented: $state.newHostSheetVisible) {
             HostEditorSheet(state: state, existing: state.editingHost)
+        }
+        .sheet(isPresented: $state.newGroupSheetVisible) {
+            GroupEditorSheet(state: state, existing: state.editingGroup)
         }
         .sheet(isPresented: $state.importSheetVisible) {
             ImportConnectionsSheet(state: state)
@@ -1165,71 +1443,16 @@ struct MacWorkspaceRootView: View {
     }
 
     private func sidebarVaultSwitcher(p: TermBasePalette) -> some View {
-        Menu {
-            Button {
-                state.selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
-            } label: {
-                Label(
-                    state.activeVaultScope == "personal" ? "✓ Personal Vault" : "Personal Vault",
-                    systemImage: "person.crop.circle"
-                )
-            }
-
-            if !state.orgs.isEmpty {
-                Divider()
-                Section("Organizations") {
-                    ForEach(state.orgs) { org in
-                        let scope = "org:\(org.id)"
-                        let role = VaultRole(rawValue: org.role.capitalized) ?? .member
-                        Button {
-                            state.selectWorkspace(scope: scope, name: org.name, role: role)
-                        } label: {
-                            Label(
-                                state.activeVaultScope == scope ? "✓ \(org.name) (\(org.role))" : "\(org.name) (\(org.role))",
-                                systemImage: "building.2"
-                            )
-                        }
-                    }
-                }
-            }
-
-            if !state.orgTeams.isEmpty {
-                Divider()
-                Section("Nested Teams") {
-                    ForEach(state.orgTeams) { team in
-                        let scope = "team:\(team.id)"
-                        Button {
-                            state.selectWorkspace(scope: scope, name: team.name, role: state.activeVaultRole)
-                        } label: {
-                            Label(
-                                state.activeVaultScope == scope ? "✓ \(team.name)" : team.name,
-                                systemImage: "person.3"
-                            )
-                        }
-                    }
-                }
-            }
-
-            Divider()
-            Button {
-                state.activeSection = .orgsAndTeams
-                state.activeTabID = "vaults"
-            } label: {
-                Label("Manage Orgs & Teams…", systemImage: "slider.horizontal.3")
-            }
-            Button {
-                state.accountModalVisible = true
-            } label: {
-                Label(state.isSignedIn ? "Account & Sync…" : "Sign In for Team Vaults…", systemImage: "person.badge.key")
-            }
+        Button {
+            showVaultPopover.toggle()
         } label: {
             HStack(spacing: 8) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(p.brandEmerald.swiftUIColor.opacity(0.14))
-                        .frame(width: 22, height: 22)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(p.brandEmerald.swiftUIColor.opacity(0.16))
+                        .frame(width: 24, height: 24)
                     Image(systemName: state.activeVaultScope.hasPrefix("org:") ? "building.2" : (state.activeVaultScope.hasPrefix("team:") ? "person.3" : "lock.shield"))
-                        .font(.system(size: 10.5, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(p.brandEmerald.swiftUIColor)
                 }
                 VStack(alignment: .leading, spacing: 1) {
@@ -1249,27 +1472,95 @@ struct MacWorkspaceRootView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.canvas.swiftUIColor)
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .help("Switch Personal, Organization, or Nested Team Vault")
+        .popover(isPresented: $showVaultPopover, arrowEdge: .trailing) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("SWITCH VAULT")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(p.subtle.swiftUIColor)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+
+                popoverActionRow(
+                    title: "Personal Vault",
+                    icon: "person.crop.circle",
+                    selected: state.activeVaultScope == "personal",
+                    palette: p
+                ) {
+                    state.selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
+                    showVaultPopover = false
+                }
+
+                if !state.orgs.isEmpty {
+                    Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
+                    Text("ORGANIZATIONS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.subtle.swiftUIColor)
+                        .padding(.horizontal, 8)
+                    ForEach(state.orgs) { org in
+                        let scope = "org:\(org.id)"
+                        let role = VaultRole(rawValue: org.role.capitalized) ?? .member
+                        popoverActionRow(
+                            title: "\(org.name) (\(org.role))",
+                            icon: "building.2",
+                            selected: state.activeVaultScope == scope,
+                            palette: p
+                        ) {
+                            state.selectWorkspace(scope: scope, name: org.name, role: role)
+                            showVaultPopover = false
+                        }
+                    }
+                }
+
+                if !state.orgTeams.isEmpty {
+                    Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
+                    Text("NESTED TEAMS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(p.subtle.swiftUIColor)
+                        .padding(.horizontal, 8)
+                    ForEach(state.orgTeams) { team in
+                        let scope = "team:\(team.id)"
+                        popoverActionRow(
+                            title: team.name,
+                            icon: "person.3",
+                            selected: state.activeVaultScope == scope,
+                            palette: p
+                        ) {
+                            state.selectWorkspace(scope: scope, name: team.name, role: state.activeVaultRole)
+                            showVaultPopover = false
+                        }
+                    }
+                }
+
+                Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
+                popoverActionRow(title: "Manage Orgs & Teams…", icon: "slider.horizontal.3", selected: false, palette: p) {
+                    state.activeSection = .orgsAndTeams
+                    state.activeTabID = "vaults"
+                    showVaultPopover = false
+                }
+                popoverActionRow(title: state.isSignedIn ? "Account & Sync…" : "Sign In for Team Vaults…", icon: "person.badge.key", selected: false, palette: p) {
+                    state.accountModalVisible = true
+                    showVaultPopover = false
+                }
+            }
+            .padding(8)
+            .frame(width: 240)
+            .background(p.panel.swiftUIColor)
+        }
     }
 
     @ViewBuilder
     private func sidebarUserPanel(p: TermBasePalette) -> some View {
         if let acct = state.account {
-            Menu {
-                Button("Account & Server Settings…") { state.accountModalVisible = true }
-                Button("Refresh Orgs & Teams") { state.refreshCloudAccount() }
-                Button("Open Web Account Portal ↗") {
-                    let portalURL = state.isSelfHosted ? state.serverOrigin : "https://account.termbase.app"
-                    if let u = URL(string: portalURL) { NSWorkspace.shared.open(u) }
-                }
-                Divider()
-                Button("Sign Out", role: .destructive) { state.signOut() }
+            Button {
+                showUserPopover.toggle()
             } label: {
                 HStack(spacing: 8) {
                     ZStack {
@@ -1302,12 +1593,51 @@ struct MacWorkspaceRootView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(p.canvas.swiftUIColor)
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .popover(isPresented: $showUserPopover, arrowEdge: .trailing) {
+                VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(acct.displayName.isEmpty ? acct.email : acct.displayName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(p.text.swiftUIColor)
+                        Text(acct.email)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+
+                    Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 2)
+
+                    popoverActionRow(title: "Account & Server Settings…", icon: "gearshape", selected: false, palette: p) {
+                        state.accountModalVisible = true
+                        showUserPopover = false
+                    }
+                    popoverActionRow(title: "Refresh Orgs & Teams", icon: "arrow.clockwise", selected: false, palette: p) {
+                        state.refreshCloudAccount()
+                        showUserPopover = false
+                    }
+                    popoverActionRow(title: "Open Web Account Portal ↗", icon: "safari", selected: false, palette: p) {
+                        let portalURL = state.isSelfHosted ? state.serverOrigin : "https://account.termbase.app"
+                        if let u = URL(string: portalURL) { NSWorkspace.shared.open(u) }
+                        showUserPopover = false
+                    }
+                    Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 2)
+                    popoverActionRow(title: "Sign Out", icon: "rectangle.portrait.and.arrow.right", selected: false, destructive: true, palette: p) {
+                        state.signOut()
+                        showUserPopover = false
+                    }
+                }
+                .padding(8)
+                .frame(width: 230)
+                .background(p.panel.swiftUIColor)
+            }
         } else if state.isSignedIn {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.mini)
@@ -1540,11 +1870,50 @@ struct MacWorkspaceRootView: View {
         }
     }
 
-    // MARK: - Polished Hosts Directory
+    private func popoverActionRow(
+        title: String,
+        icon: String,
+        selected: Bool,
+        destructive: Bool = false,
+        palette p: TermBasePalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(destructive ? EnvironmentTier.production.accentHex.swiftUIColor : (selected ? p.brandEmerald.swiftUIColor : p.muted.swiftUIColor))
+                    .frame(width: 16)
+                Text(title)
+                    .font(.system(size: 12, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(destructive ? EnvironmentTier.production.accentHex.swiftUIColor : p.text.swiftUIColor)
+                    .lineLimit(1)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(selected ? p.activeTab.swiftUIColor : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Termius-Style Hosts Directory (Groups + Cards Grid)
 
     private var hostsDirectoryPanel: some View {
         let p = state.palette
+        let visibleGroups = state.subgroups(in: state.activeGroupId)
+        let visibleHosts = state.hostsInCurrentGroup()
+        let isSearching = !state.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
         return VStack(spacing: 0) {
+            // Top Action Bar
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
@@ -1570,6 +1939,48 @@ struct MacWorkspaceRootView: View {
                 .background(p.canvas.swiftUIColor)
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                // Cards / List View Mode Toggle (Cards Default)
+                HStack(spacing: 2) {
+                    Button {
+                        state.hostsViewMode = .cards
+                    } label: {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(state.hostsViewMode == .cards ? p.brandEmerald.swiftUIColor : p.muted.swiftUIColor)
+                            .frame(width: 26, height: 24)
+                            .background(state.hostsViewMode == .cards ? p.activeTab.swiftUIColor : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Card Grid View")
+
+                    Button {
+                        state.hostsViewMode = .list
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(state.hostsViewMode == .list ? p.brandEmerald.swiftUIColor : p.muted.swiftUIColor)
+                            .frame(width: 26, height: 24)
+                            .background(state.hostsViewMode == .list ? p.activeTab.swiftUIColor : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Compact List View")
+                }
+                .padding(2)
+                .background(p.canvas.swiftUIColor)
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                Button {
+                    state.editingGroup = nil
+                    state.newGroupSheetVisible = true
+                } label: {
+                    Label("New Group", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(TBOutlineButtonStyle(palette: p))
+                .help("Create a host group or subgroup")
 
                 Button {
                     state.openLocalShellTab()
@@ -1600,21 +2011,97 @@ struct MacWorkspaceRootView: View {
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
 
-            if state.filteredHosts.isEmpty {
+            // Breadcrumb Navigation Bar when drilled into a Group
+            if let activeGid = state.activeGroupId, !isSearching {
+                let crumbs = state.groupBreadcrumbs(for: activeGid)
+                HStack(spacing: 6) {
+                    Button {
+                        state.activeGroupId = crumbs.dropLast().last?.id
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.text.swiftUIColor)
+                            .frame(width: 24, height: 22)
+                            .background(p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Back")
+
+                    Button {
+                        state.activeGroupId = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 10.5))
+                            Text("All Hosts")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(crumbs) { grp in
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(p.subtle.swiftUIColor)
+                        Button {
+                            state.activeGroupId = grp.id
+                        } label: {
+                            Text(grp.name)
+                                .font(.system(size: 12, weight: grp.id == activeGid ? .semibold : .medium))
+                                .foregroundStyle(grp.id == activeGid ? p.text.swiftUIColor : p.muted.swiftUIColor)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    if let currentGroup = crumbs.last {
+                        Button {
+                            state.editingGroup = currentGroup
+                            state.newGroupSheetVisible = true
+                        } label: {
+                            Label("Edit Group", systemImage: "slider.horizontal.3")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(TBOutlineButtonStyle(palette: p))
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(p.rail.swiftUIColor)
+                .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
+            }
+
+            if visibleGroups.isEmpty && visibleHosts.isEmpty {
                 VStack(spacing: 12) {
                     Spacer()
-                    Image(systemName: "server.rack")
+                    Image(systemName: state.activeGroupId == nil ? "server.rack" : "folder")
                         .font(.system(size: 30))
                         .foregroundStyle(p.subtle.swiftUIColor)
-                    Text(state.searchQuery.isEmpty ? "No saved hosts in this vault yet" : "No hosts matching \"\(state.searchQuery)\"")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(p.text.swiftUIColor)
-                    Text("Add an SSH, RDP, Mosh, Serial, or Local Shell connection — or import from OpenSSH, PuTTY, MobaXterm, Tabby, and more.")
+                    Text(
+                        isSearching
+                            ? "No groups or hosts matching \"\(state.searchQuery)\""
+                            : (state.activeGroupId == nil ? "No saved hosts in this vault yet" : "This group is empty")
+                    )
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(p.text.swiftUIColor)
+                    Text("Create a group to organize servers, add an SSH/RDP/Mosh/Serial host, or import existing connections.")
                         .font(.system(size: 12))
                         .foregroundStyle(p.muted.swiftUIColor)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 420)
                     HStack(spacing: 8) {
+                        Button {
+                            state.editingGroup = nil
+                            state.newGroupSheetVisible = true
+                        } label: {
+                            Label("New Group", systemImage: "folder.badge.plus")
+                        }
+                        .buttonStyle(TBOutlineButtonStyle(palette: p))
+
                         Button {
                             state.importSheetVisible = true
                         } label: {
@@ -1636,23 +2123,127 @@ struct MacWorkspaceRootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(state.filteredHosts) { host in
-                            TBHostDirectoryCard(
-                                host: host,
-                                isConnected: isHostConnected(host.id),
-                                palette: p,
-                                onConnect: { state.openHostTab(host) },
-                                onSftp: { state.openSftpTab(host: host) },
-                                onEdit: {
-                                    state.editingHost = host
-                                    state.newHostSheetVisible = true
-                                },
-                                onDelete: { state.deleteHost(id: host.id) }
-                            )
+                    VStack(alignment: .leading, spacing: 20) {
+                        // GROUPS Section (Termius-Style Cards Grid)
+                        if !visibleGroups.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Text("GROUPS")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .tracking(0.6)
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                    Text("\(visibleGroups.count)")
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(p.subtle.swiftUIColor)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(p.panel.swiftUIColor)
+                                        .clipShape(Capsule())
+                                    Spacer()
+                                }
+
+                                LazyVGrid(
+                                    columns: [GridItem(.adaptive(minimum: 220, maximum: 300), spacing: 12)],
+                                    spacing: 12
+                                ) {
+                                    ForEach(visibleGroups) { grp in
+                                        TBGroupCard(
+                                            group: grp,
+                                            hostCount: state.recursiveHostCount(in: grp.id),
+                                            subgroupCount: state.childSubgroupCount(in: grp.id),
+                                            palette: p,
+                                            onOpen: {
+                                                state.searchQuery = ""
+                                                state.activeGroupId = grp.id
+                                            },
+                                            onNewSubgroup: {
+                                                state.activeGroupId = grp.id
+                                                state.editingGroup = nil
+                                                state.newGroupSheetVisible = true
+                                            },
+                                            onEdit: {
+                                                state.editingGroup = grp
+                                                state.newGroupSheetVisible = true
+                                            },
+                                            onDelete: {
+                                                state.deleteGroup(id: grp.id)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // HOSTS Section (Termius-Style Cards Grid by default, or List)
+                        if !visibleHosts.isEmpty {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 6) {
+                                    Text("HOSTS")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .tracking(0.6)
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                    Text("\(visibleHosts.count)")
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(p.subtle.swiftUIColor)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(p.panel.swiftUIColor)
+                                        .clipShape(Capsule())
+                                    Spacer()
+                                }
+
+                                if state.hostsViewMode == .cards {
+                                    LazyVGrid(
+                                        columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)],
+                                        spacing: 12
+                                    ) {
+                                        ForEach(visibleHosts) { host in
+                                            TBHostGridCard(
+                                                host: host,
+                                                groupLabel: isSearching ? state.groupDisplayName(for: host) : nil,
+                                                allGroups: state.groups,
+                                                isConnected: isHostConnected(host.id),
+                                                palette: p,
+                                                onConnect: { state.openHostTab(host) },
+                                                onSftp: { state.openSftpTab(host: host) },
+                                                onEdit: {
+                                                    state.editingHost = host
+                                                    state.newHostSheetVisible = true
+                                                },
+                                                onMoveToGroup: { targetGid in
+                                                    state.moveHost(host.id, toGroupId: targetGid)
+                                                },
+                                                onDelete: { state.deleteHost(id: host.id) }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    LazyVStack(spacing: 8) {
+                                        ForEach(visibleHosts) { host in
+                                            TBHostDirectoryCard(
+                                                host: host,
+                                                groupLabel: state.groupDisplayName(for: host),
+                                                allGroups: state.groups,
+                                                isConnected: isHostConnected(host.id),
+                                                palette: p,
+                                                onConnect: { state.openHostTab(host) },
+                                                onSftp: { state.openSftpTab(host: host) },
+                                                onEdit: {
+                                                    state.editingHost = host
+                                                    state.newHostSheetVisible = true
+                                                },
+                                                onMoveToGroup: { targetGid in
+                                                    state.moveHost(host.id, toGroupId: targetGid)
+                                                },
+                                                onDelete: { state.deleteHost(id: host.id) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                    .padding(14)
+                    .padding(16)
                 }
             }
         }
@@ -1921,35 +2512,174 @@ struct MacWorkspaceRootView: View {
     @ViewBuilder
     private func rdpWorkspaceView(primaryKey: String, host: SavedHost) -> some View {
         let p = state.palette
+        let portString = String(host.port == 0 ? 3389 : host.port)
+        let effectiveNla = rdpNlaOverrides[primaryKey] ?? (host.rdpConfig?.enableNla ?? true)
+        let effectiveTls = host.rdpConfig?.enableTls ?? true
+        let sessionKey = "\(primaryKey)-r\(rdpReconnectToken[primaryKey] ?? 0)"
+        let isConnected = rdpConnected[sessionKey] ?? false
+        let errorText = rdpErrors[sessionKey]
+
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("\(host.environment.badgeTitle) · RDP · \(host.username)@\(host.address):\(host.port == 0 ? 3389 : host.port)")
+                Text("\(host.environment.badgeTitle) · RDP · \(host.username)@\(host.address):\(portString)")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
                 if let fp = fingerprints[primaryKey] {
-                    Text(fp).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.8))
+                    Text(fp)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineLimit(1)
                 }
                 Spacer()
-                Text("\((host.rdpConfig?.enableTls ?? true) ? "TLS" : "RAW") · \((host.rdpConfig?.enableNla ?? true) ? "NLA" : "No-NLA")")
+                Text("\(effectiveTls ? "TLS" : "RAW") · \(effectiveNla ? "NLA" : "No-NLA")")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.9))
+
+                Button {
+                    state.editingHost = host
+                    state.newHostSheetVisible = true
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .buttonStyle(.plain)
+                .help("Edit Host Credentials & RDP Settings")
+
+                Button {
+                    reconnectRdp(primaryKey: primaryKey, sessionKey: sessionKey, overrideNla: nil)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+                .buttonStyle(.plain)
+                .help("Reconnect RDP Session")
             }
             .padding(.horizontal, 12)
             .frame(height: 28)
             .background(host.environment.bannerHex.swiftUIColor)
 
-            if let session = backendStore.rdpSession(for: primaryKey, host: host, password: state.hostPassword(for: host.id)) {
-                NativeRdpCanvas(session: session) { _, fp, _ in
-                    if let fp { fingerprints[primaryKey] = fp }
+            ZStack {
+                if let session = backendStore.rdpSession(
+                    for: sessionKey,
+                    host: host,
+                    password: state.hostPassword(for: host.id),
+                    overrideNla: rdpNlaOverrides[primaryKey]
+                ) {
+                    NativeRdpCanvas(session: session) { conn, fp, err in
+                        if rdpConnected[sessionKey] != conn { rdpConnected[sessionKey] = conn }
+                        if let fp, fingerprints[primaryKey] != fp { fingerprints[primaryKey] = fp }
+                        if rdpErrors[sessionKey] != err { rdpErrors[sessionKey] = err }
+                    }
+                    .id(sessionKey)
                 }
-            } else {
-                Text("Could not initialize pure-Rust RDP runtime.")
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(p.muted.swiftUIColor)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(p.canvas.swiftUIColor)
+
+                if !isConnected {
+                    if let errorText, !errorText.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 10) {
+                                ZStack {
+                                    Circle()
+                                        .fill(EnvironmentTier.production.accentHex.swiftUIColor.opacity(0.16))
+                                        .frame(width: 34, height: 34)
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("RDP Connection Failed")
+                                        .font(.system(size: 14.5, weight: .bold))
+                                        .foregroundStyle(p.text.swiftUIColor)
+                                    Text("\(host.username)@\(host.address):\(portString)")
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                }
+                                Spacer()
+                            }
+
+                            ScrollView {
+                                Text(errorText)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(p.text.swiftUIColor)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(maxHeight: 170)
+                            .padding(12)
+                            .background(p.canvas.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            HStack(spacing: 8) {
+                                Button {
+                                    state.editingHost = host
+                                    state.newHostSheetVisible = true
+                                } label: {
+                                    Label("Edit Credentials", systemImage: "key")
+                                }
+                                .buttonStyle(TBOutlineButtonStyle(palette: p))
+
+                                if effectiveNla {
+                                    Button {
+                                        reconnectRdp(primaryKey: primaryKey, sessionKey: sessionKey, overrideNla: false)
+                                    } label: {
+                                        Label("Retry without NLA", systemImage: "shield.slash")
+                                    }
+                                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                                    .help("Connect using TLS without CredSSP/NLA to sign in at the Windows login screen")
+                                }
+
+                                Spacer()
+
+                                Button {
+                                    reconnectRdp(primaryKey: primaryKey, sessionKey: sessionKey, overrideNla: nil)
+                                } label: {
+                                    Label("Reconnect", systemImage: "arrow.clockwise")
+                                }
+                                .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                            }
+                        }
+                        .padding(20)
+                        .frame(maxWidth: 560)
+                        .background(p.panel.swiftUIColor)
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: Color.black.opacity(0.35), radius: 20, y: 8)
+                        .padding(24)
+                    } else {
+                        VStack(spacing: 12) {
+                            ProgressView().controlSize(.regular)
+                            Text("Connecting to \(host.address):\(portString)…")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(p.text.swiftUIColor)
+                            Text("Negotiating X.224 · \(effectiveTls ? "TLS" : "Standard RDP")\(effectiveNla ? " · CredSSP / NLA" : "")")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(p.muted.swiftUIColor)
+                        }
+                        .padding(24)
+                        .background(p.panel.swiftUIColor)
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(white: 0x16 / 255.0))
         }
+    }
+
+    private func reconnectRdp(primaryKey: String, sessionKey: String, overrideNla: Bool?) {
+        backendStore.remove(key: sessionKey)
+        rdpConnected.removeValue(forKey: sessionKey)
+        rdpErrors.removeValue(forKey: sessionKey)
+        if let overrideNla {
+            rdpNlaOverrides[primaryKey] = overrideNla
+        } else {
+            rdpNlaOverrides.removeValue(forKey: primaryKey)
+        }
+        rdpReconnectToken[primaryKey] = (rdpReconnectToken[primaryKey] ?? 0) + 1
     }
 
     // MARK: - Helpers

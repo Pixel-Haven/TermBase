@@ -42,8 +42,16 @@ public final class TermBaseAppState {
     public var commandPaletteVisible: Bool = false
     public var accountModalVisible: Bool = false
     public var newHostSheetVisible: Bool = false
+    public var newGroupSheetVisible: Bool = false
     public var importSheetVisible: Bool = false
     public var editingHost: SavedHost?
+    public var editingGroup: SavedGroup?
+    public var activeGroupId: String? = nil
+    public var hostsViewMode: HostsViewMode = .cards {
+        didSet {
+            UserDefaults.standard.set(hostsViewMode.rawValue, forKey: "termbase.hostsViewMode")
+        }
+    }
     public var pendingSafeModeChallenge: SafeModeChallengeInfo?
     public var pendingSafeModeAction: (@MainActor () -> Void)?
     public var otaState: OtaUpdateState = .idle
@@ -62,6 +70,7 @@ public final class TermBaseAppState {
     public var statusToast: String?
 
     public var openTabs: [OpenTab] = []
+    public var groups: [SavedGroup] = []
     public var hosts: [SavedHost] = []
     public var tunnels: [PortForwardRule] = []
     public var keychainItems: [KeychainEntry] = []
@@ -115,6 +124,11 @@ public final class TermBaseAppState {
         }
         if UserDefaults.standard.object(forKey: "termbase.autoCheckUpdates") != nil {
             self.autoCheckUpdates = UserDefaults.standard.bool(forKey: "termbase.autoCheckUpdates")
+        }
+        if let savedView = UserDefaults.standard.string(forKey: "termbase.hostsViewMode"),
+           let parsedView = HostsViewMode(rawValue: savedView)
+        {
+            self.hostsViewMode = parsedView
         }
         if let savedOrigin = UserDefaults.standard.string(forKey: "termbase.serverOrigin"),
            savedOrigin.hasPrefix("https://")
@@ -179,10 +193,138 @@ public final class TermBaseAppState {
         return hosts.filter {
             $0.label.lowercased().contains(q)
                 || $0.address.lowercased().contains(q)
-                || $0.groupName.lowercased().contains(q)
+                || groupDisplayName(for: $0).lowercased().contains(q)
                 || $0.protocolKind.rawValue.lowercased().contains(q)
                 || $0.tags.contains(where: { $0.lowercased().contains(q) })
         }
+    }
+
+    public func groupDisplayName(for host: SavedHost) -> String {
+        if let gid = host.groupId, let grp = groups.first(where: { $0.id == gid }) {
+            return grp.name
+        }
+        return host.groupName
+    }
+
+    public func resolvedGroupId(for host: SavedHost) -> String? {
+        if let gid = host.groupId, !gid.isEmpty {
+            if groups.contains(where: { $0.id == gid }) { return gid }
+            if let byName = groups.first(where: { $0.name.caseInsensitiveCompare(gid) == .orderedSame }) {
+                return byName.id
+            }
+        }
+        let gn = host.groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !gn.isEmpty, gn != "General", gn != "Local",
+           let byName = groups.first(where: { $0.name.caseInsensitiveCompare(gn) == .orderedSame })
+        {
+            return byName.id
+        }
+        return nil
+    }
+
+    public func subgroups(in parentId: String?) -> [SavedGroup] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            return groups
+                .filter { $0.name.lowercased().contains(q) || $0.tags.contains(where: { $0.lowercased().contains(q) }) }
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+        return groups
+            .filter { $0.parentGroupId == parentId }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    public func hostsInCurrentGroup() -> [SavedHost] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            return filteredHosts
+        }
+        return hosts.filter { resolvedGroupId(for: $0) == activeGroupId }
+    }
+
+    public func recursiveHostCount(in groupId: String) -> Int {
+        var visited: Set<String> = [groupId]
+        var queue: [String] = [groupId]
+        while let current = queue.first {
+            queue.removeFirst()
+            for child in groups where child.parentGroupId == current && visited.insert(child.id).inserted {
+                queue.append(child.id)
+            }
+        }
+        return hosts.filter { host in
+            guard let gid = resolvedGroupId(for: host) else { return false }
+            return visited.contains(gid)
+        }.count
+    }
+
+    public func childSubgroupCount(in groupId: String) -> Int {
+        groups.filter { $0.parentGroupId == groupId }.count
+    }
+
+    public func groupBreadcrumbs(for groupId: String?) -> [SavedGroup] {
+        var trail: [SavedGroup] = []
+        var visited: Set<String> = []
+        var cur = groupId
+        while let cid = cur, visited.insert(cid).inserted,
+              let grp = groups.first(where: { $0.id == cid })
+        {
+            trail.insert(grp, at: 0)
+            cur = grp.parentGroupId
+        }
+        return trail
+    }
+
+    public func upsertGroup(_ group: SavedGroup) {
+        if let idx = groups.firstIndex(where: { $0.id == group.id }) {
+            groups[idx] = group
+        } else {
+            groups.append(group)
+        }
+        saveVault()
+    }
+
+    public func deleteGroup(id: String) {
+        let parentOfDeleted = groups.first(where: { $0.id == id })?.parentGroupId
+        groups.removeAll { $0.id == id }
+        for idx in groups.indices where groups[idx].parentGroupId == id {
+            groups[idx].parentGroupId = parentOfDeleted
+        }
+        for idx in hosts.indices where resolvedGroupId(for: hosts[idx]) == id {
+            hosts[idx].groupId = parentOfDeleted
+            hosts[idx].groupName = parentOfDeleted.flatMap { pid in groups.first(where: { $0.id == pid })?.name } ?? "General"
+        }
+        if activeGroupId == id {
+            activeGroupId = parentOfDeleted
+        }
+        saveVault()
+    }
+
+    public func moveHost(_ hostId: String, toGroupId targetGroupId: String?) {
+        guard let idx = hosts.firstIndex(where: { $0.id == hostId }) else { return }
+        hosts[idx].groupId = targetGroupId
+        if let targetGroupId, let grp = groups.first(where: { $0.id == targetGroupId }) {
+            hosts[idx].groupName = grp.name
+        } else {
+            hosts[idx].groupName = hosts[idx].protocolKind == .localPty ? "Local" : "General"
+        }
+        saveVault()
+    }
+
+    private func ensureNamedGroupExists(named rawName: String, env: EnvironmentTier? = nil) -> SavedGroup? {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "General", trimmed != "Local" else { return nil }
+        if let existing = groups.first(where: { $0.id == trimmed || $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return existing
+        }
+        let created = SavedGroup(
+            id: "grp-\(UUID().uuidString.prefix(8).lowercased())",
+            vaultId: activeVaultScope,
+            parentGroupId: nil,
+            name: trimmed,
+            environment: env
+        )
+        groups.append(created)
+        return created
     }
 
     public var hasActiveRemoteSessions: Bool {
@@ -198,6 +340,7 @@ public final class TermBaseAppState {
 
     public func loadVault() {
         let doc = NativeStorage.loadJSON(path: vaultPath) ?? [:]
+        groups = ((doc["groups"] as? [[String: Any]]) ?? []).compactMap(SavedGroup.fromRustDict)
         let loadedHosts = ((doc["hosts"] as? [[String: Any]]) ?? []).compactMap(SavedHost.fromRustDict)
         if loadedHosts.isEmpty {
             let local = SavedHost(
@@ -215,8 +358,21 @@ public final class TermBaseAppState {
             hosts = [local]
             selectedHostID = local.id
         } else {
-            hosts = loadedHosts
-            selectedHostID = loadedHosts.first?.id ?? ""
+            hosts = loadedHosts.map { host in
+                var h = host
+                if let gid = h.groupId, !gid.isEmpty {
+                    if let grp = groups.first(where: { $0.id == gid }) {
+                        h.groupName = grp.name
+                    } else if let created = ensureNamedGroupExists(named: gid, env: h.environment) {
+                        h.groupId = created.id
+                        h.groupName = created.name
+                    } else {
+                        h.groupId = nil
+                    }
+                }
+                return h
+            }
+            selectedHostID = hosts.first?.id ?? ""
         }
         tunnels = ((doc["tunnels"] as? [[String: Any]]) ?? []).compactMap { PortForwardRule.fromRustDict($0, hosts: hosts) }
         keychainItems = ((doc["keychain_items"] as? [[String: Any]]) ?? []).compactMap(KeychainEntry.fromRustDict)
@@ -237,7 +393,7 @@ public final class TermBaseAppState {
                     "policy": ["key_sync": true, "hook_sync": false, "session_log_sync": false],
                 ]
             ],
-            "groups": [] as [[String: Any]],
+            "groups": groups.map { $0.toRustDict() },
             "hosts": hosts.map { $0.toRustDict() },
             "keychain_items": keychainItems.map { $0.toRustDict() },
             "tunnels": tunnels.map { $0.toRustDict() },
@@ -254,18 +410,32 @@ public final class TermBaseAppState {
     }
 
     public func upsertHost(_ host: SavedHost, password: String? = nil, keyPem: String? = nil) {
-        if let idx = hosts.firstIndex(where: { $0.id == host.id }) {
-            hosts[idx] = host
+        var resolved = host
+        if let gid = resolved.groupId, !gid.isEmpty {
+            if let existingGrp = groups.first(where: { $0.id == gid }) {
+                resolved.groupName = existingGrp.name
+            } else if let created = ensureNamedGroupExists(named: gid, env: resolved.environment) {
+                resolved.groupId = created.id
+                resolved.groupName = created.name
+            } else {
+                resolved.groupId = nil
+            }
+        } else if let created = ensureNamedGroupExists(named: resolved.groupName, env: resolved.environment) {
+            resolved.groupId = created.id
+            resolved.groupName = created.name
+        }
+        if let idx = hosts.firstIndex(where: { $0.id == resolved.id }) {
+            hosts[idx] = resolved
         } else {
-            hosts.append(host)
+            hosts.append(resolved)
         }
         if let password, !password.isEmpty {
-            KeychainHygiene.saveSecret(password, account: "host:\(host.id):password")
+            KeychainHygiene.saveSecret(password, account: "host:\(resolved.id):password")
         }
         if let keyPem, !keyPem.isEmpty {
-            KeychainHygiene.saveSecret(keyPem, account: "host:\(host.id):key")
+            KeychainHygiene.saveSecret(keyPem, account: "host:\(resolved.id):key")
         }
-        selectedHostID = host.id
+        selectedHostID = resolved.id
         saveVault()
     }
 

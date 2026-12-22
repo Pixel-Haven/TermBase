@@ -303,12 +303,44 @@ struct HostEditorSheet: View {
             }
             settingsDivider
             settingsRow("Group") {
-                TextField("General", text: $groupName)
-                    .textFieldStyle(.plain)
-                    .multilineTextAlignment(.trailing)
-                    .font(.system(size: 13))
-                    .foregroundStyle(p.text.swiftUIColor)
-                    .frame(maxWidth: .infinity)
+                HStack(spacing: 8) {
+                    TextField("General (or new group)", text: $groupName)
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(.trailing)
+                        .font(.system(size: 13))
+                        .foregroundStyle(p.text.swiftUIColor)
+                        .frame(maxWidth: .infinity)
+                    if !state.groups.isEmpty {
+                        Menu {
+                            Button("None (Root)") { groupName = "General" }
+                            Divider()
+                            ForEach(state.groups.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) { grp in
+                                Button {
+                                    groupName = grp.name
+                                } label: {
+                                    HStack {
+                                        Text(grp.name)
+                                        if grp.name.caseInsensitiveCompare(groupName) == .orderedSame {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "folder")
+                                .font(.system(size: 11))
+                                .foregroundStyle(p.muted.swiftUIColor)
+                                .frame(width: 24, height: 22)
+                                .background(p.hover.swiftUIColor)
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("Choose existing group")
+                    }
+                }
             }
             settingsDivider
             settingsRow("Vault Scope") {
@@ -368,7 +400,7 @@ struct HostEditorSheet: View {
                 if protocolKind == .rdp {
                     settingsDivider
                     settingsRow("Windows Domain") {
-                        TextField("Optional (e.g. CORP)", text: $rdpDomain)
+                        TextField("Optional (auto for Microsoft Accounts)", text: $rdpDomain)
                             .textFieldStyle(.plain)
                             .multilineTextAlignment(.trailing)
                             .font(.system(size: 13))
@@ -878,13 +910,23 @@ struct HostEditorSheet: View {
         guard !didLoad else { return }
         didLoad = true
         vaultScope = state.activeVaultScope
+        if existing == nil, let activeGid = state.activeGroupId,
+           let grp = state.groups.first(where: { $0.id == activeGid })
+        {
+            groupName = grp.name
+            if !grp.defaultUsername.isEmpty { username = grp.defaultUsername }
+            if let env = grp.environment {
+                environment = env
+                safeMode = grp.safeMode ?? (env == .production ? .guarded : (env == .staging ? .alert : .off))
+            }
+        }
         if let h = existing {
             label = h.label
             protocolKind = h.protocolKind
             address = h.address
             portText = h.port == 0 ? "" : String(h.port)
             username = h.username
-            groupName = h.groupName
+            groupName = state.groupDisplayName(for: h)
             vaultScope = h.vaultId
             environment = h.environment
             safeMode = h.safeMode
@@ -1011,10 +1053,16 @@ struct HostEditorSheet: View {
             return
         }
 
+        let trimmedGroup = groupName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedGroup = state.groups.first(where: { $0.name.caseInsensitiveCompare(trimmedGroup) == .orderedSame })
+        let resolvedGroupId: String? = (trimmedGroup.isEmpty || trimmedGroup == "General" || trimmedGroup == "Local")
+            ? nil
+            : (matchedGroup?.id ?? trimmedGroup)
+
         let host = SavedHost(
             id: existing?.id ?? UUID().uuidString.lowercased(),
             vaultId: vaultScope,
-            groupId: groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : groupName,
+            groupId: resolvedGroupId,
             label: resolvedLabel,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             address: trimmedAddr,
@@ -1022,7 +1070,7 @@ struct HostEditorSheet: View {
             protocolKind: protocolKind,
             environment: environment,
             safeMode: safeMode,
-            groupName: groupName.isEmpty ? "General" : groupName,
+            groupName: trimmedGroup.isEmpty ? "General" : trimmedGroup,
             jumpSummary: protocolKind == .localPty ? "Unix openpty" : (jumpSummary.isEmpty ? "Direct" : jumpSummary),
             keychainItemId: authMethod == .keychainRef && !selectedKeychainId.isEmpty ? selectedKeychainId : nil,
             tags: tagsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty },
@@ -2682,6 +2730,180 @@ struct TermBaseUpdateSheet: View {
 
     private func formatBytes(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
+    }
+}
+
+// MARK: - 2026 Termius-Style Group Editor Sheet
+
+struct GroupEditorSheet: View {
+    @Bindable var state: TermBaseAppState
+    let existing: SavedGroup?
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var parentGroupId: String? = nil
+    @State private var defaultUsername = ""
+    @State private var environment: EnvironmentTier? = nil
+    @State private var tagsText = ""
+    @State private var didLoad = false
+
+    private var p: TermBasePalette { state.palette }
+
+    private var eligibleParents: [SavedGroup] {
+        state.groups
+            .filter { $0.id != existing?.id }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill((environment?.accentHex.swiftUIColor ?? p.brandEmerald.swiftUIColor).opacity(0.16))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(environment?.accentHex.swiftUIColor ?? p.brandEmerald.swiftUIColor)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(existing == nil ? "New Host Group" : "Edit Group")
+                        .font(.system(size: 15.5, weight: .bold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("Organize hosts and subgroups with optional inherited defaults.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+                TBModalCloseButton(palette: p) { dismiss() }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
+
+            Rectangle().fill(p.border.swiftUIColor).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Group Name")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    TBTextInputField(placeholder: "e.g. Production, Homelab, Windows Servers", text: $name, icon: "folder", palette: p) {
+                        saveGroup()
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Parent Group")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        let parentLabel = parentGroupId.flatMap { pid in state.groups.first(where: { $0.id == pid })?.name } ?? "None (Top Level)"
+                        TBSelectMenu(title: parentLabel, icon: "arrow.turn.down.right", palette: p) {
+                            Button("None (Top Level)") { parentGroupId = nil }
+                            if !eligibleParents.isEmpty {
+                                Divider()
+                                ForEach(eligibleParents) { grp in
+                                    Button(grp.name) { parentGroupId = grp.id }
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Environment Accent")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        let envLabel = environment?.badgeTitle.capitalized ?? "Neutral (Default)"
+                        TBSelectMenu(title: envLabel, icon: "circle.fill", palette: p) {
+                            Button("Neutral (Default)") { environment = nil }
+                            Divider()
+                            ForEach(EnvironmentTier.allCases, id: \.self) { tier in
+                                Button(tier.badgeTitle.capitalized) { environment = tier }
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Default Username (optional)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        TBTextInputField(placeholder: "e.g. ubuntu, Administrator", text: $defaultUsername, icon: "person", mono: true, palette: p)
+                    }
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Tags (comma-separated)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        TBTextInputField(placeholder: "aws, prod, rdp", text: $tagsText, icon: "tag", palette: p)
+                    }
+                }
+            }
+            .padding(20)
+
+            Rectangle().fill(p.border.swiftUIColor).frame(height: 1)
+
+            HStack(spacing: 10) {
+                if let existing {
+                    Button("Delete Group") {
+                        state.deleteGroup(id: existing.id)
+                        dismiss()
+                    }
+                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                    .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                Button(existing == nil ? "Create Group" : "Save Group") {
+                    saveGroup()
+                }
+                .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+            .background(p.rail.swiftUIColor)
+        }
+        .frame(width: 480)
+        .background(p.panel.swiftUIColor)
+        .preferredColorScheme(state.themeMode == .dark ? .dark : .light)
+        .onAppear {
+            guard !didLoad else { return }
+            didLoad = true
+            if let g = existing {
+                name = g.name
+                parentGroupId = g.parentGroupId
+                defaultUsername = g.defaultUsername
+                environment = g.environment
+                tagsText = g.tags.joined(separator: ", ")
+            } else {
+                parentGroupId = state.activeGroupId
+            }
+        }
+    }
+
+    private func saveGroup() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let tags = tagsText
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let group = SavedGroup(
+            id: existing?.id ?? "grp-\(UUID().uuidString.prefix(8).lowercased())",
+            vaultId: state.activeVaultScope,
+            parentGroupId: parentGroupId,
+            name: trimmed,
+            defaultUsername: defaultUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+            environment: environment,
+            safeMode: environment == .production ? .guarded : (environment == .staging ? .alert : nil),
+            tags: tags
+        )
+        state.upsertGroup(group)
+        dismiss()
     }
 }
 #endif

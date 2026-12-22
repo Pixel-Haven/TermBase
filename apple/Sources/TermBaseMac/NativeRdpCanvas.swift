@@ -201,14 +201,6 @@ final class NativeRdpNSView: NSView {
             ctx.interpolationQuality = .high
             ctx.draw(img, in: dest)
             ctx.restoreGState()
-        } else {
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .medium),
-                .foregroundColor: NSColor(white: 0.72, alpha: 1.0),
-            ]
-            let s = statusMessage as NSString
-            let sz = s.size(withAttributes: attrs)
-            s.draw(at: NSPoint(x: max(16, (bounds.width - sz.width) / 2), y: max(16, (bounds.height - sz.height) / 2)), withAttributes: attrs)
         }
     }
 

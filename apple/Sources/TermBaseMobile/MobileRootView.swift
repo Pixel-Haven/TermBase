@@ -27,37 +27,90 @@ public struct MobileRootView: View {
         let p = state.palette
         NavigationSplitView {
             VStack(spacing: 0) {
-                List(selection: $selectedHostId) {
-                    Section("Hosts (\(state.filteredHosts.count))") {
-                        ForEach(state.filteredHosts) { host in
-                            HStack(spacing: 11) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(p.brandEmerald.swiftUIColor.opacity(0.14))
-                                        .frame(width: 30, height: 30)
-                                    Image(systemName: host.protocolKind.systemImage)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        // Breadcrumb bar when inside a group
+                        if let activeGid = state.activeGroupId {
+                            let crumbs = state.groupBreadcrumbs(for: activeGid)
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    Button {
+                                        state.activeGroupId = nil
+                                    } label: {
+                                        Label("All Hosts", systemImage: "square.grid.2x2")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                                    }
+                                    .buttonStyle(.plain)
+                                    ForEach(crumbs) { g in
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 9))
+                                            .foregroundStyle(p.subtle.swiftUIColor)
+                                        Button(g.name) {
+                                            state.activeGroupId = g.id
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 12, weight: g.id == activeGid ? .bold : .medium))
+                                        .foregroundStyle(g.id == activeGid ? p.text.swiftUIColor : p.muted.swiftUIColor)
+                                    }
                                 }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(host.label)
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundStyle(p.text.swiftUIColor)
-                                    Text("\(host.protocolKind.badgeCode) · \(host.address)\(host.port > 0 ? ":\(host.port)" : "")")
-                                        .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(p.muted.swiftUIColor)
-                                }
-                                Spacer()
-                                Circle()
-                                    .fill(host.environment.accentHex.swiftUIColor)
-                                    .frame(width: 7, height: 7)
                             }
-                            .tag(host.id)
-                            .listRowBackground(p.panel.swiftUIColor)
+                        }
+
+                        // Termius-style Groups Card Grid
+                        let visibleGroups = state.subgroups(in: state.activeGroupId)
+                        if !visibleGroups.isEmpty {
+                            Text("GROUPS (\(visibleGroups.count))")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(p.muted.swiftUIColor)
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+                                ForEach(visibleGroups) { group in
+                                    Button {
+                                        state.activeGroupId = group.id
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            ZStack {
+                                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                    .fill((group.environment?.accentHex.swiftUIColor ?? p.brandEmerald.swiftUIColor).opacity(0.16))
+                                                    .frame(width: 32, height: 32)
+                                                Image(systemName: "folder.fill")
+                                                    .font(.system(size: 14))
+                                                    .foregroundStyle(group.environment?.accentHex.swiftUIColor ?? p.brandEmerald.swiftUIColor)
+                                            }
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(group.name)
+                                                    .font(.system(size: 13.5, weight: .semibold))
+                                                    .foregroundStyle(p.text.swiftUIColor)
+                                                    .lineLimit(1)
+                                                Text("\(state.recursiveHostCount(in: group.id)) hosts")
+                                                    .font(.system(size: 11))
+                                                    .foregroundStyle(p.muted.swiftUIColor)
+                                            }
+                                            Spacer(minLength: 2)
+                                        }
+                                        .padding(10)
+                                        .background(p.canvas.swiftUIColor)
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(p.border.swiftUIColor, lineWidth: 1))
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        // Termius-style Hosts Card Grid
+                        let visibleHosts = state.hostsInCurrentGroup()
+                        Text("HOSTS (\(visibleHosts.count))")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 10)], spacing: 10) {
+                            ForEach(visibleHosts) { host in
+                                mobileHostCard(host: host, p: p)
+                            }
                         }
                     }
+                    .padding(12)
                 }
-                .scrollContentBackground(.hidden)
                 .background(p.panel.swiftUIColor)
 
                 // Always-displayed bottom Vault Switcher + User / Sign In Card
@@ -147,6 +200,57 @@ public struct MobileRootView: View {
         .sheet(isPresented: $showAccountSheet) {
             mobileAccountSheet(p: p)
         }
+    }
+
+    @ViewBuilder
+    private func mobileHostCard(host: SavedHost, p: TermBasePalette) -> some View {
+        let isSel = selectedHostId == host.id
+        let hex = host.protocolKind.badgeColorHex
+        let protoColor = Color(
+            red: Double((hex >> 16) & 0xFF) / 255.0,
+            green: Double((hex >> 8) & 0xFF) / 255.0,
+            blue: Double(hex & 0xFF) / 255.0
+        )
+        let portText = host.port > 0 ? ":\(String(host.port))" : ""
+        Button {
+            selectedHostId = host.id
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(protoColor.opacity(0.18))
+                            .frame(width: 28, height: 28)
+                        Image(systemName: host.protocolKind.systemImage)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(protoColor)
+                    }
+                    Spacer()
+                    Circle()
+                        .fill(host.environment.accentHex.swiftUIColor)
+                        .frame(width: 7, height: 7)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(host.label)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                        .lineLimit(1)
+                    Text("\(host.protocolKind.badgeCode) · \(host.address)\(portText)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                        .lineLimit(1)
+                }
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isSel ? p.activeTab.swiftUIColor : p.canvas.swiftUIColor)
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(isSel ? p.brandEmerald.swiftUIColor : p.border.swiftUIColor, lineWidth: isSel ? 1.5 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

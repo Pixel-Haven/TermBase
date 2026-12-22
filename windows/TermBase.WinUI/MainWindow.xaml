@@ -131,6 +131,8 @@
             </Grid.ColumnDefinitions>
             <TextBox x:Name="SearchBox" PlaceholderText="Filter hosts, groups, tags…" TextChanged="OnSearchChanged" Background="#1E1E1E" Foreground="#E5E5E5" BorderBrush="#333333" />
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="8,0,0,0">
+              <Button x:Name="ViewModeToggleBtn" Content="Cards" Click="OnToggleViewModeClick" Background="#2D2D2D" Foreground="#22C55E" />
+              <Button Content="+ New Group" Click="OnNewGroupClick" Background="#2D2D2D" Foreground="#E5E5E5" />
               <Button Content="Import…" Click="OnImportHostsClick" Background="#2D2D2D" Foreground="#E5E5E5" />
               <Button Content="+ New Host" Click="OnNewHostClick" Background="#22C55E" Foreground="#111111" FontWeight="SemiBold" />
             </StackPanel>

@@ -187,6 +187,88 @@ public enum SidebarSection: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public enum HostsViewMode: String, CaseIterable, Codable, Sendable {
+    case cards
+    case list
+}
+
+/// First-class hierarchical host Group matching `tb_core::Group` 1:1.
+public struct SavedGroup: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var vaultId: String
+    public var parentGroupId: String?
+    public var name: String
+    public var defaultUsername: String
+    public var environment: EnvironmentTier?
+    public var safeMode: SafeModeLevel?
+    public var tags: [String]
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        vaultId: String = "personal",
+        parentGroupId: String? = nil,
+        name: String,
+        defaultUsername: String = "",
+        environment: EnvironmentTier? = nil,
+        safeMode: SafeModeLevel? = nil,
+        tags: [String] = []
+    ) {
+        self.id = id
+        self.vaultId = vaultId
+        self.parentGroupId = parentGroupId
+        self.name = name
+        self.defaultUsername = defaultUsername
+        self.environment = environment
+        self.safeMode = safeMode
+        self.tags = tags
+    }
+
+    public func toRustDict() -> [String: Any] {
+        var d: [String: Any] = [
+            "id": id,
+            "vault_id": vaultId,
+            "name": name,
+            "jump_chain": [] as [[String: Any]],
+            "tags": tags,
+        ]
+        if let parentGroupId, !parentGroupId.isEmpty { d["parent_group_id"] = parentGroupId }
+        if !defaultUsername.isEmpty { d["default_username"] = defaultUsername }
+        if let environment { d["environment"] = environment.rawValue }
+        if let safeMode {
+            d["safe_mode"] = switch safeMode {
+            case .off: "off"
+            case .alert: "alert"
+            case .guarded: "guarded"
+            }
+        }
+        return d
+    }
+
+    public static func fromRustDict(_ d: [String: Any]) -> SavedGroup? {
+        guard let id = d["id"] as? String,
+              let name = d["name"] as? String,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        let env = (d["environment"] as? String).flatMap(EnvironmentTier.init(rawValue:))
+        let sm: SafeModeLevel? = switch d["safe_mode"] as? String {
+        case "off": .off
+        case "alert": .alert
+        case "guarded": .guarded
+        default: nil
+        }
+        return SavedGroup(
+            id: id,
+            vaultId: d["vault_id"] as? String ?? "personal",
+            parentGroupId: d["parent_group_id"] as? String,
+            name: name,
+            defaultUsername: d["default_username"] as? String ?? "",
+            environment: env,
+            safeMode: sm,
+            tags: (d["tags"] as? [String]) ?? []
+        )
+    }
+}
+
 public struct SavedHost: Identifiable, Hashable, Sendable {
     public let id: String
     public var vaultId: String

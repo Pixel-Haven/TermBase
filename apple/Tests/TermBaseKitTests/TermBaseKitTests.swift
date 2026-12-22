@@ -229,3 +229,27 @@ import Testing
     runner.runTeardown(forTabId: "tab-hook-1", wait: true)
     #expect((try? String(contentsOf: postFile, encoding: .utf8)) == "closed:h-hook-1")
 }
+
+@MainActor
+@Test func savedGroupsPersistHierarchyBreadcrumbsAndMoveHost() {
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("tb-groups-\(UUID().uuidString).json").path
+    defer { try? FileManager.default.removeItem(atPath: tmp) }
+
+    let state = TermBaseAppState(vaultPath: tmp)
+    let prod = SavedGroup(id: "grp-prod", name: "Production", environment: .production)
+    let eu = SavedGroup(id: "grp-eu", parentGroupId: "grp-prod", name: "EU-West", environment: .production)
+    state.upsertGroup(prod)
+    state.upsertGroup(eu)
+
+    let host = SavedHost(id: "h-eu-1", groupId: "grp-eu", label: "eu-app-01", username: "ops", address: "10.1.0.5", port: 22, groupName: "EU-West")
+    state.upsertHost(host)
+
+    #expect(state.recursiveHostCount(in: "grp-prod") == 1)
+    #expect(state.childSubgroupCount(in: "grp-prod") == 1)
+    #expect(state.groupBreadcrumbs(for: "grp-eu").map(\.name) == ["Production", "EU-West"])
+
+    state.moveHost("h-eu-1", toGroupId: "grp-prod")
+    let reloaded = TermBaseAppState(vaultPath: tmp)
+    #expect(reloaded.groups.count == 2)
+    #expect(reloaded.hosts.first(where: { $0.id == "h-eu-1" })?.groupId == "grp-prod")
+}

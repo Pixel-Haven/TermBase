@@ -30,10 +30,12 @@ use ironrdp::cliprdr::pdu::{
     OwnedFormatDataResponse,
 };
 use ironrdp::cliprdr::{Client as CliprdrClientRole, Cliprdr};
+use ironrdp::connector::credssp::{CredsspAuth, CredsspSequence};
 use ironrdp::connector::{
-    ClientConnector, ClientConnectorState, Config as ConnectorConfig, ConnectionOutcome,
-    ConnectionResult, Credentials, DesktopSize,
+    ClientConnector, ClientConnectorState, Config as ConnectorConfig, ConnectionResult,
+    Credentials, DesktopSize, Sequence as _,
 };
+use ironrdp::core::WriteBuf;
 use ironrdp::displaycontrol::client::DisplayControlClient;
 use ironrdp::dvc::DrdynvcClient;
 use ironrdp::graphics::image_processing::PixelFormat;
@@ -47,8 +49,8 @@ use ironrdp::pdu::rdp::client_info::{CompressionType, PerformanceFlags, Timezone
 use ironrdp::session::image::DecodedImage;
 use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_async::{
-    FramedWrite as _, NetworkClient as AsyncNetworkClient, connect_begin, connect_finalize,
-    mark_as_upgraded,
+    FramedWrite as _, NetworkClient as AsyncNetworkClient, connect_begin, mark_as_upgraded,
+    perform_credssp_with_context, single_sequence_step,
 };
 use ironrdp_tls::{
     CertificateValidation, TlsStream, upgrade_with_certificate_validation_callback_for_endpoint,
@@ -841,17 +843,190 @@ fn rdp_err(msg: impl Into<String>) -> TermBaseError {
     TermBaseError::new(ErrorCode::TransportError, msg.into())
 }
 
-#[allow(clippy::too_many_lines)]
-async fn run_rdp_loop(
-    params: RdpConnectParams,
-    known_hosts_path: std::path::PathBuf,
-    mut cmd_rx: mpsc::UnboundedReceiver<RdpInputEvent>,
-    framebuffer: Arc<Mutex<RdpFramebuffer>>,
-    clipboard_out: Arc<Mutex<Option<String>>>,
-    connected: Arc<AtomicBool>,
-    cert_fingerprint: Arc<Mutex<Option<String>>>,
-) -> Result<()> {
-    let (width, height) = clamp_desktop_size(params.config.width, params.config.height);
+/// Formats the complete `std::error::Error::source()` chain so IronRDP / SSPI
+/// inner failures (e.g. `LogonDenied`, `WrongPassword`, `BadBinding`, NTSTATUS)
+/// are always surfaced instead of being hidden behind `[CredSSP] CredSSP`.
+pub fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        let text = src.to_string();
+        if !text.is_empty() && parts.last().is_none_or(|p| p != &text) {
+            parts.push(text);
+        }
+        cur = src.source();
+    }
+    parts.join(" → ")
+}
+
+/// Consumer Microsoft Account email suffixes that require `MicrosoftAccount\`
+/// domain qualification under Windows 10/11 RDP CredSSP/NLA.
+fn is_consumer_microsoft_account(username: &str) -> bool {
+    let Some((_, suffix)) = username.rsplit_once('@') else {
+        return false;
+    };
+    let s = suffix.to_ascii_lowercase();
+    s == "hotmail.com"
+        || s.starts_with("hotmail.")
+        || s == "outlook.com"
+        || s.starts_with("outlook.")
+        || s == "live.com"
+        || s.starts_with("live.")
+        || s == "msn.com"
+        || s == "passport.com"
+        || s == "windowslive.com"
+}
+
+/// A single CredSSP authentication strategy attempt (`username`, `domain`, SPNEGO vs raw NTLM).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RdpAuthAttempt {
+    username: String,
+    domain: Option<String>,
+    use_spnego: bool,
+}
+
+/// Builds an ordered list of CredSSP credential/domain/package attempts so local accounts,
+/// Active Directory UPNs, explicitly qualified `DOMAIN\user`, and Windows 10/11 Microsoft
+/// Accounts (`MicrosoftAccount\user@hotmail.com`) connect seamlessly out of the box.
+fn build_rdp_auth_attempts(
+    raw_username: &str,
+    raw_domain: Option<&str>,
+    enable_nla: bool,
+) -> Vec<RdpAuthAttempt> {
+    let user = raw_username.trim().to_owned();
+    let dom = raw_domain
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    if !enable_nla {
+        return vec![RdpAuthAttempt {
+            username: user,
+            domain: dom,
+            use_spnego: false,
+        }];
+    }
+
+    // If username already includes a domain prefix (e.g. `MicrosoftAccount\u@h.com` or `CORP\alice`),
+    // never pass a separate NetBIOS domain (sspi rejects duplicate domain with MixedFormat).
+    if user.contains('\\') {
+        return vec![
+            RdpAuthAttempt {
+                username: user.clone(),
+                domain: None,
+                use_spnego: true,
+            },
+            RdpAuthAttempt {
+                username: user,
+                domain: None,
+                use_spnego: false,
+            },
+        ];
+    }
+
+    if let Some(explicit_dom) = dom {
+        return vec![
+            RdpAuthAttempt {
+                username: user.clone(),
+                domain: Some(explicit_dom.clone()),
+                use_spnego: true,
+            },
+            RdpAuthAttempt {
+                username: user,
+                domain: Some(explicit_dom),
+                use_spnego: false,
+            },
+        ];
+    }
+
+    if user.contains('@') {
+        if is_consumer_microsoft_account(&user) {
+            return vec![
+                RdpAuthAttempt {
+                    username: user.clone(),
+                    domain: Some("MicrosoftAccount".to_owned()),
+                    use_spnego: true,
+                },
+                RdpAuthAttempt {
+                    username: user.clone(),
+                    domain: Some("MicrosoftAccount".to_owned()),
+                    use_spnego: false,
+                },
+                RdpAuthAttempt {
+                    username: user,
+                    domain: None,
+                    use_spnego: true,
+                },
+            ];
+        }
+        return vec![
+            RdpAuthAttempt {
+                username: user.clone(),
+                domain: None,
+                use_spnego: true,
+            },
+            RdpAuthAttempt {
+                username: user.clone(),
+                domain: Some("MicrosoftAccount".to_owned()),
+                use_spnego: true,
+            },
+            RdpAuthAttempt {
+                username: user,
+                domain: None,
+                use_spnego: false,
+            },
+        ];
+    }
+
+    vec![
+        RdpAuthAttempt {
+            username: user.clone(),
+            domain: None,
+            use_spnego: true,
+        },
+        RdpAuthAttempt {
+            username: user,
+            domain: None,
+            use_spnego: false,
+        },
+    ]
+}
+
+fn enrich_rdp_auth_hint(params: &RdpConnectParams, base_err: &str) -> String {
+    let lower = base_err.to_ascii_lowercase();
+    if params.config.enable_nla && params.password.is_empty() {
+        return format!(
+            "{base_err}\n\nHint: No password is saved for this host. Edit the host to add your Windows account password, or retry without NLA to sign in on the Windows login screen."
+        );
+    }
+    if params.username.contains('@')
+        && (lower.contains("logon")
+            || lower.contains("denied")
+            || lower.contains("password")
+            || lower.contains("credssp")
+            || lower.contains("invalidtoken")
+            || lower.contains("incomplete"))
+    {
+        return format!(
+            "{base_err}\n\nMicrosoft Account Hint: Use your full Microsoft Account password (not a Windows Hello PIN). On the Windows PC, ensure 'Only allow Windows Hello sign-in for Microsoft accounts' is OFF in Settings → Accounts → Sign-in options, and sign in once locally with your password so Windows caches NLA credentials."
+        );
+    }
+    base_err.to_owned()
+}
+
+/// Runs a single RDP connect + TLS + CredSSP + session activation handshake for one auth attempt.
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+async fn establish_rdp_connection(
+    params: &RdpConnectParams,
+    attempt: &RdpAuthAttempt,
+    known_hosts_path: &Path,
+    width: u16,
+    height: u16,
+    clipboard_out: &Arc<Mutex<Option<String>>>,
+    local_clip_text: &Arc<Mutex<Option<String>>>,
+    clip_tx: mpsc::UnboundedSender<ClipboardMessage>,
+    cert_fingerprint: &Arc<Mutex<Option<String>>>,
+) -> std::result::Result<(TokioFramed<RdpTransport>, ConnectionResult), (bool, TermBaseError)> {
     let port = if params.port == 0 {
         DEFAULT_RDP_PORT
     } else {
@@ -860,25 +1035,42 @@ async fn run_rdp_loop(
     let target = format!("{}:{port}", params.host);
     let tcp = tokio::time::timeout(params.timeout, TcpStream::connect(target.clone()))
         .await
-        .map_err(|_| rdp_err(format!("RDP connect timed out for {target}")))?
-        .map_err(|e| rdp_err(format!("RDP TCP connect failed for {target}: {e}")))?;
-    let client_addr: SocketAddr = tcp
-        .local_addr()
-        .map_err(|e| rdp_err(format!("failed to read local socket address: {e}")))?;
+        .map_err(|_| {
+            (
+                false,
+                rdp_err(format!("RDP connect timed out for {target}")),
+            )
+        })?
+        .map_err(|e| {
+            (
+                false,
+                rdp_err(format!("RDP TCP connect failed for {target}: {e}")),
+            )
+        })?;
+    let client_addr: SocketAddr = tcp.local_addr().map_err(|e| {
+        (
+            false,
+            rdp_err(format!("failed to read local socket address: {e}")),
+        )
+    })?;
+
+    let mut attempt_params = params.clone();
+    attempt_params.username.clone_from(&attempt.username);
+    attempt_params.domain.clone_from(&attempt.domain);
 
     let mut framed = TokioFramed::new(tcp);
-    let mut connector =
-        ClientConnector::new(build_connector_config(&params, width, height), client_addr);
+    let mut connector = ClientConnector::new(
+        build_connector_config(&attempt_params, width, height),
+        client_addr,
+    );
     if params.config.allow_standard_security {
         connector = connector.with_rc4_encryption();
     }
 
-    let local_clip_text: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let (clip_tx, mut clip_rx) = mpsc::unbounded_channel::<ClipboardMessage>();
     if params.config.clipboard_enabled {
         let backend = TextCliprdrBackend {
-            remote_out: Arc::clone(&clipboard_out),
-            local_text: Arc::clone(&local_clip_text),
+            remote_out: Arc::clone(clipboard_out),
+            local_text: Arc::clone(local_clip_text),
             temp_dir: std::env::temp_dir().to_string_lossy().into_owned(),
             clipboard_tx: clip_tx,
         };
@@ -892,7 +1084,15 @@ async fn run_rdp_loop(
 
     let should_upgrade = connect_begin(&mut framed, &mut connector)
         .await
-        .map_err(|e| rdp_err(format!("RDP X.224 negotiation failed: {e}")))?;
+        .map_err(|e| {
+            (
+                false,
+                rdp_err(format!(
+                    "RDP X.224 negotiation failed: {}",
+                    format_error_chain(&e)
+                )),
+            )
+        })?;
     let initial_stream = framed.into_inner_no_leftover();
 
     let is_standard_sec = matches!(
@@ -903,21 +1103,24 @@ async fn run_rdp_loop(
 
     let (transport, server_public_key) = if is_standard_sec {
         if !params.config.allow_standard_security {
-            return Err(rdp_err(
-                "server requested legacy Standard RDP Security; enable explicitly in host settings",
+            return Err((
+                false,
+                rdp_err(
+                    "server requested legacy Standard RDP Security; enable explicitly in host settings",
+                ),
             ));
         }
         (RdpTransport::Plain(initial_stream), Vec::new())
     } else {
         let kh_store = Arc::new(Mutex::new(
-            RdpKnownHostsStore::load(&known_hosts_path).unwrap_or_default(),
+            RdpKnownHostsStore::load(known_hosts_path).unwrap_or_default(),
         ));
         let host_for_cb = params.host.clone();
         let accept_new = params.accept_new_cert;
         let mismatch_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let mismatch_cb = Arc::clone(&mismatch_err);
         let kh_cb = Arc::clone(&kh_store);
-        let fp_cb = Arc::clone(&cert_fingerprint);
+        let fp_cb = Arc::clone(cert_fingerprint);
 
         let callback = Arc::new(move |cert_der: &[u8], _endpoint: &str, _err: &str| {
             let Ok(mut store) = kh_cb.lock() else {
@@ -955,12 +1158,12 @@ async fn run_rdp_loop(
                 .lock()
                 .ok()
                 .and_then(|g| g.clone())
-                .unwrap_or_else(|| format!("RDP TLS handshake failed: {e}"));
-            rdp_err(detail)
+                .unwrap_or_else(|| format!("RDP TLS handshake failed: {}", format_error_chain(&e)));
+            (false, rdp_err(detail))
         })?;
 
         if let Ok(store) = kh_store.lock() {
-            let _ = store.save(&known_hosts_path);
+            let _ = store.save(known_hosts_path);
         }
         if cert_fingerprint.lock().is_ok_and(|g| g.is_none())
             && let Ok(der) = x509_cert::der::Encode::to_der(&cert)
@@ -969,38 +1172,192 @@ async fn run_rdp_loop(
             *fp = Some(RdpKnownHostsStore::fingerprint_der(&der));
         }
 
-        let spki_bytes = cert
-            .tbs_certificate()
-            .subject_public_key_info()
-            .subject_public_key
-            .as_bytes()
-            .ok_or_else(|| rdp_err("RDP server TLS certificate has unaligned public key"))?
+        let spki_bytes = ironrdp_tls::extract_tls_server_public_key(&cert)
+            .ok_or_else(|| {
+                (
+                    false,
+                    rdp_err("RDP server TLS certificate has unaligned public key"),
+                )
+            })?
             .to_owned();
         (RdpTransport::Tls(Box::new(tls_stream)), spki_bytes)
     };
 
-    // Keep CertificateValidation reference used cleanly for strict doc checks.
     let _ = CertificateValidation::Strict;
 
-    let upgraded = mark_as_upgraded(should_upgrade, &mut connector);
+    let _upgraded = mark_as_upgraded(should_upgrade, &mut connector);
     let mut framed = TokioFramed::new(transport);
-    let mut net_client = OfflineNetworkClient;
-    let outcome: ConnectionOutcome = connect_finalize(
-        upgraded,
-        connector,
-        &mut framed,
-        &mut net_client,
-        params.host.clone().into(),
-        server_public_key,
-        None,
-    )
-    .await
-    .map_err(|e| rdp_err(format!("RDP CredSSP/session activation failed: {e}")))?;
+    let mut buf = WriteBuf::new();
 
-    let conn_result: ConnectionResult = outcome
-        .into_connected()
-        .map_err(|e| rdp_err(format!("RDP server redirected or rejected connection: {e}")))?;
+    if connector.should_perform_credssp() {
+        let auth_mode = if attempt.use_spnego {
+            CredsspAuth::Negotiate(None)
+        } else {
+            CredsspAuth::Ntlm
+        };
+        let (sequence, ts_request) = CredsspSequence::init_for_connector(
+            &connector,
+            params.host.clone().into(),
+            server_public_key,
+            auth_mode,
+        )
+        .map_err(|e| {
+            (
+                true,
+                rdp_err(format!(
+                    "RDP CredSSP init failed: {}",
+                    format_error_chain(&e)
+                )),
+            )
+        })?;
+        let mut net_client = OfflineNetworkClient;
+        let finished_seq = perform_credssp_with_context(
+            &mut framed,
+            &mut net_client,
+            &mut buf,
+            sequence,
+            ts_request,
+        )
+        .await
+        .map_err(|e| {
+            (
+                true,
+                rdp_err(format!(
+                    "RDP CredSSP authentication failed: {}",
+                    format_error_chain(&e)
+                )),
+            )
+        })?;
+        connector.complete_credssp(finished_seq).map_err(|e| {
+            (
+                true,
+                rdp_err(format!(
+                    "RDP CredSSP completion failed: {}",
+                    format_error_chain(&e)
+                )),
+            )
+        })?;
+    }
 
+    let outcome = loop {
+        if connector.should_perform_multitransport() {
+            let mut mt_buf = WriteBuf::new();
+            let written = connector
+                .complete_multitransport(
+                    ironrdp::connector::MultitransportResult::Failure(
+                        ironrdp::pdu::rdp::multitransport::MultitransportResponsePdu::E_ABORT,
+                    ),
+                    &mut mt_buf,
+                )
+                .map_err(|e| {
+                    (
+                        false,
+                        rdp_err(format!(
+                            "RDP multitransport response failed: {}",
+                            format_error_chain(&e)
+                        )),
+                    )
+                })?;
+            if written.size().is_some() {
+                framed.write_all(mt_buf.filled()).await.map_err(|e| {
+                    (
+                        false,
+                        rdp_err(format!("RDP write multitransport failed: {e}")),
+                    )
+                })?;
+            }
+            continue;
+        }
+
+        single_sequence_step(&mut framed, &mut connector, &mut buf)
+            .await
+            .map_err(|e| {
+                (
+                    false,
+                    rdp_err(format!(
+                        "RDP session activation failed: {}",
+                        format_error_chain(&e)
+                    )),
+                )
+            })?;
+
+        if let Some(outcome) = connector.state.take_outcome() {
+            break outcome;
+        }
+    };
+
+    let conn_result = outcome.into_connected().map_err(|e| {
+        (
+            false,
+            rdp_err(format!(
+                "RDP server redirected or rejected connection: {}",
+                format_error_chain(&e)
+            )),
+        )
+    })?;
+
+    Ok((framed, conn_result))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_rdp_loop(
+    params: RdpConnectParams,
+    known_hosts_path: std::path::PathBuf,
+    mut cmd_rx: mpsc::UnboundedReceiver<RdpInputEvent>,
+    framebuffer: Arc<Mutex<RdpFramebuffer>>,
+    clipboard_out: Arc<Mutex<Option<String>>>,
+    connected: Arc<AtomicBool>,
+    cert_fingerprint: Arc<Mutex<Option<String>>>,
+) -> Result<()> {
+    let (width, height) = clamp_desktop_size(params.config.width, params.config.height);
+    let local_clip_text: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let attempts = build_rdp_auth_attempts(
+        &params.username,
+        params.domain.as_deref(),
+        params.config.enable_nla,
+    );
+
+    let mut last_err: Option<TermBaseError> = None;
+    let mut established: Option<(
+        TokioFramed<RdpTransport>,
+        ConnectionResult,
+        mpsc::UnboundedReceiver<ClipboardMessage>,
+    )> = None;
+
+    for attempt in &attempts {
+        let (clip_tx, clip_rx) = mpsc::unbounded_channel::<ClipboardMessage>();
+        match establish_rdp_connection(
+            &params,
+            attempt,
+            &known_hosts_path,
+            width,
+            height,
+            &clipboard_out,
+            &local_clip_text,
+            clip_tx,
+            &cert_fingerprint,
+        )
+        .await
+        {
+            Ok((framed, conn_result)) => {
+                established = Some((framed, conn_result, clip_rx));
+                break;
+            }
+            Err((retryable_auth, err)) => {
+                last_err = Some(err);
+                if !retryable_auth {
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some((framed, conn_result, mut clip_rx)) = established else {
+        let raw_msg = last_err.map_or_else(|| "RDP connection failed".to_owned(), |e| e.message);
+        return Err(rdp_err(enrich_rdp_auth_hint(&params, &raw_msg)));
+    };
+
+    let activation_factory = conn_result.activation_factory.clone();
     let mut image = DecodedImage::new(
         PixelFormat::RgbA32,
         conn_result.desktop_size.width,
@@ -1027,6 +1384,7 @@ async fn run_rdp_loop(
     let (mut reader, mut writer) = split_tokio_framed(framed);
 
     loop {
+        let mut needs_reactivation = false;
         tokio::select! {
             pdu_res = reader.read_pdu() => {
                 let (action, payload) = match pdu_res {
@@ -1035,7 +1393,7 @@ async fn run_rdp_loop(
                 };
                 let outputs = stage
                     .process(&mut image, action, &payload, None)
-                    .map_err(|e| rdp_err(format!("RDP active stage error: {e}")))?;
+                    .map_err(|e| rdp_err(format!("RDP active stage error: {}", format_error_chain(&e))))?;
                 let mut should_exit = false;
                 for out in outputs {
                     match out {
@@ -1046,6 +1404,9 @@ async fn run_rdp_loop(
                             if let Ok(mut fb) = framebuffer.lock() {
                                 fb.update_from_decoded(&image);
                             }
+                        }
+                        ActiveStageOutput::DeactivateAll => {
+                            needs_reactivation = true;
                         }
                         ActiveStageOutput::Terminate(_) => {
                             should_exit = true;
@@ -1118,6 +1479,45 @@ async fn run_rdp_loop(
                     }
                 }
             }
+        }
+
+        if needs_reactivation {
+            let mut framed_react = unsplit_tokio_framed(reader, writer);
+            let mut activation = activation_factory.create();
+            let mut react_buf = WriteBuf::new();
+            while activation.next_pdu_hint().is_some() {
+                single_sequence_step(&mut framed_react, &mut activation, &mut react_buf)
+                    .await
+                    .map_err(|e| {
+                        rdp_err(format!(
+                            "RDP reactivation failed: {}",
+                            format_error_chain(&e)
+                        ))
+                    })?;
+            }
+            if let ironrdp::connector::connection_activation::ConnectionActivationState::Finalized {
+                desktop_size,
+                share_id,
+                enable_server_pointer,
+                pointer_software_rendering,
+                ..
+            } = activation.connection_activation_state()
+            {
+                image = DecodedImage::new(
+                    PixelFormat::RgbA32,
+                    desktop_size.width,
+                    desktop_size.height,
+                );
+                if let Ok(mut fb) = framebuffer.lock() {
+                    fb.update_from_decoded(&image);
+                }
+                stage.set_share_id(share_id);
+                stage.set_enable_server_pointer(enable_server_pointer);
+                let _ = pointer_software_rendering;
+            }
+            let (new_reader, new_writer) = split_tokio_framed(framed_react);
+            reader = new_reader;
+            writer = new_writer;
         }
     }
 
@@ -1200,5 +1600,22 @@ mod tests {
         assert_eq!(fb.height, u32::from(MIN_DESKTOP_HEIGHT));
         assert_eq!(fb.stride, fb.width * 4);
         assert_eq!(&fb.pixels[0..4], &[0x1E, 0x1E, 0x1E, 0xFF]);
+    }
+
+    #[test]
+    fn microsoft_account_credentials_prioritize_microsoft_account_domain_and_spnego() {
+        let attempts = build_rdp_auth_attempts("user@hotmail.com", None, true);
+        assert!(attempts.len() >= 3);
+        assert_eq!(attempts[0].domain.as_deref(), Some("MicrosoftAccount"));
+        assert!(attempts[0].use_spnego);
+        assert_eq!(attempts[1].domain.as_deref(), Some("MicrosoftAccount"));
+        assert!(!attempts[1].use_spnego);
+        assert_eq!(attempts[2].domain, None);
+
+        // Already-qualified username must not double-apply domain.
+        let qualified =
+            build_rdp_auth_attempts("MicrosoftAccount\\user@hotmail.com", Some("IGNORED"), true);
+        assert_eq!(qualified[0].domain, None);
+        assert_eq!(qualified[0].username, "MicrosoftAccount\\user@hotmail.com");
     }
 }

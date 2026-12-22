@@ -106,27 +106,65 @@ fn launch_gtk_app() -> ExitCode {
         stack.set_hexpand(true);
         stack.set_vexpand(true);
 
-        // Hosts page
+        // Hosts page (Termius-style Groups + Host Cards Grid)
         let hosts_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         let hosts_toolbar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         hosts_toolbar.add_css_class("tb-toolbar");
         let filter_entry = gtk4::SearchEntry::new();
         filter_entry.set_hexpand(true);
         filter_entry.set_placeholder_text(Some("Filter hosts, groups, tags…"));
+        let new_group_btn = gtk4::Button::with_label("+ New Group");
         let import_btn = gtk4::Button::with_label("Import…");
         let new_host_btn = gtk4::Button::with_label("+ New Host");
         let new_rdp_btn = gtk4::Button::with_label("+ RDP Host");
         hosts_toolbar.append(&filter_entry);
+        hosts_toolbar.append(&new_group_btn);
         hosts_toolbar.append(&import_btn);
         hosts_toolbar.append(&new_host_btn);
         hosts_toolbar.append(&new_rdp_btn);
         hosts_box.append(&hosts_toolbar);
 
-        let host_list = gtk4::ListBox::new();
-        host_list.set_selection_mode(gtk4::SelectionMode::None);
+        let breadcrumb_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        breadcrumb_bar.add_css_class("tb-toolbar");
+        breadcrumb_bar.set_visible(false);
+        hosts_box.append(&breadcrumb_bar);
+
+        let hosts_canvas = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+        hosts_canvas.set_margin_top(14);
+        hosts_canvas.set_margin_bottom(14);
+        hosts_canvas.set_margin_start(14);
+        hosts_canvas.set_margin_end(14);
+
+        let groups_hdr = gtk4::Label::new(Some("GROUPS"));
+        groups_hdr.set_xalign(0.0);
+        groups_hdr.add_css_class("tb-section-hdr");
+        let groups_flow = gtk4::FlowBox::new();
+        groups_flow.set_selection_mode(gtk4::SelectionMode::None);
+        groups_flow.set_column_spacing(12);
+        groups_flow.set_row_spacing(12);
+        groups_flow.set_homogeneous(true);
+        groups_flow.set_max_children_per_line(4);
+        groups_flow.set_min_children_per_line(1);
+
+        let hosts_hdr = gtk4::Label::new(Some("HOSTS"));
+        hosts_hdr.set_xalign(0.0);
+        hosts_hdr.add_css_class("tb-section-hdr");
+        let host_flow = gtk4::FlowBox::new();
+        host_flow.set_selection_mode(gtk4::SelectionMode::None);
+        host_flow.set_column_spacing(12);
+        host_flow.set_row_spacing(12);
+        host_flow.set_homogeneous(true);
+        host_flow.set_max_children_per_line(4);
+        host_flow.set_min_children_per_line(1);
+
+        hosts_canvas.append(&groups_hdr);
+        hosts_canvas.append(&groups_flow);
+        hosts_canvas.append(&hosts_hdr);
+        hosts_canvas.append(&host_flow);
+
         let host_scroll = gtk4::ScrolledWindow::builder()
             .vexpand(true)
-            .child(&host_list)
+            .child(&hosts_canvas)
             .build();
         hosts_box.append(&host_scroll);
         stack.add_named(&hosts_box, Some("Hosts"));
@@ -328,53 +366,193 @@ fn launch_gtk_app() -> ExitCode {
         // Wire shared tokio runtime for live Linux RDP sessions
         let rdp_rt = Rc::new(tokio::runtime::Runtime::new().ok());
 
-        // Populate hosts list helper
-        let render_hosts = {
+        // Populate Termius-style Groups + Host Cards Grid helper
+        let render_hosts: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>> = Rc::new(RefCell::new(None));
+        let render_hosts_fn: Rc<dyn Fn(&str)> = {
             let state = Rc::clone(&state);
-            let host_list = host_list.clone();
+            let groups_hdr = groups_hdr.clone();
+            let groups_flow = groups_flow.clone();
+            let hosts_hdr = hosts_hdr.clone();
+            let host_flow = host_flow.clone();
+            let breadcrumb_bar = breadcrumb_bar.clone();
             let stack = stack.clone();
             let active_rdp = Rc::clone(&active_rdp);
             let rdp_banner = rdp_banner.clone();
             let rdp_rt = Rc::clone(&rdp_rt);
-            move |filter: &str| {
-                while let Some(child) = host_list.first_child() {
-                    host_list.remove(&child);
+            let self_ref = Rc::clone(&render_hosts);
+            Rc::new(move |filter: &str| {
+                while let Some(child) = breadcrumb_bar.first_child() {
+                    breadcrumb_bar.remove(&child);
+                }
+                while let Some(child) = groups_flow.first_child() {
+                    groups_flow.remove(&child);
+                }
+                while let Some(child) = host_flow.first_child() {
+                    host_flow.remove(&child);
                 }
                 let q = filter.trim().to_lowercase();
                 let st = state.borrow();
-                for host in &st.doc.hosts {
-                    if !q.is_empty()
-                        && !host.label.to_lowercase().contains(&q)
-                        && !host.address.to_lowercase().contains(&q)
+                let active_gid = st.active_group_id.clone();
+
+                // Breadcrumb bar when drilled into a group
+                if let Some(ref gid) = active_gid
+                    && q.is_empty()
+                {
+                    breadcrumb_bar.set_visible(true);
+                    let all_btn = gtk4::Button::with_label("← All Hosts");
+                    all_btn.add_css_class("tb-nav-btn");
                     {
+                        let st_b = Rc::clone(&state);
+                        let r_ref = Rc::clone(&self_ref);
+                        all_btn.connect_clicked(move |_| {
+                            st_b.borrow_mut().active_group_id = None;
+                            if let Some(f) = r_ref.borrow().as_ref() {
+                                f("");
+                            }
+                        });
+                    }
+                    breadcrumb_bar.append(&all_btn);
+                    let group_title = st
+                        .doc
+                        .groups
+                        .iter()
+                        .find(|g| &g.id == gid)
+                        .map_or("Group", |g| g.name.as_str());
+                    let sep = gtk4::Label::new(Some(&format!("›  {group_title}")));
+                    breadcrumb_bar.append(&sep);
+                } else {
+                    breadcrumb_bar.set_visible(false);
+                }
+
+                // Render Groups cards
+                let mut visible_group_count = 0usize;
+                for grp in &st.doc.groups {
+                    let matches = if q.is_empty() {
+                        grp.parent_group_id == active_gid
+                    } else {
+                        grp.name.to_lowercase().contains(&q)
+                    };
+                    if !matches {
                         continue;
                     }
-                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-                    row.add_css_class("tb-card");
-                    row.set_margin_top(6);
-                    row.set_margin_start(10);
-                    row.set_margin_end(10);
-
-                    let meta = gtk4::Label::new(Some(&format!(
-                        "{:?} · {} · {}@{}",
-                        host.protocol,
-                        host.label,
-                        host.username.as_deref().unwrap_or("user"),
-                        host.address
+                    visible_group_count += 1;
+                    let count = st
+                        .doc
+                        .hosts
+                        .iter()
+                        .filter(|h| {
+                            h.group_id.as_deref() == Some(grp.id.as_str())
+                                || h.group_id.as_deref() == Some(grp.name.as_str())
+                        })
+                        .count();
+                    let gcard = gtk4::Button::new();
+                    gcard.add_css_class("tb-group-card");
+                    gcard.set_width_request(220);
+                    let inner = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                    let title = gtk4::Label::new(Some(&format!("📁  {}", grp.name)));
+                    title.set_xalign(0.0);
+                    let sub = gtk4::Label::new(Some(&format!(
+                        "{count} {}",
+                        if count == 1 { "host" } else { "hosts" }
                     )));
-                    meta.set_hexpand(true);
-                    meta.set_xalign(0.0);
+                    sub.set_xalign(0.0);
+                    sub.add_css_class("tb-muted");
+                    inner.append(&title);
+                    inner.append(&sub);
+                    gcard.set_child(Some(&inner));
+                    {
+                        let st_g = Rc::clone(&state);
+                        let target_gid = grp.id.clone();
+                        let r_ref = Rc::clone(&self_ref);
+                        gcard.connect_clicked(move |_| {
+                            st_g.borrow_mut().active_group_id = Some(target_gid.clone());
+                            if let Some(f) = r_ref.borrow().as_ref() {
+                                f("");
+                            }
+                        });
+                    }
+                    groups_flow.insert(&gcard, -1);
+                }
+                groups_hdr.set_visible(visible_group_count > 0);
+                groups_flow.set_visible(visible_group_count > 0);
+                groups_hdr.set_text(&format!("GROUPS ({visible_group_count})"));
 
-                    let badge = gtk4::Label::new(Some(&format!("{:?}", host.environment).to_uppercase()));
+                // Render Host cards
+                let mut visible_host_count = 0usize;
+                for host in &st.doc.hosts {
+                    if !q.is_empty() {
+                        if !host.label.to_lowercase().contains(&q)
+                            && !host.address.to_lowercase().contains(&q)
+                        {
+                            continue;
+                        }
+                    } else if let Some(ref gid) = active_gid {
+                        let gname = st
+                            .doc
+                            .groups
+                            .iter()
+                            .find(|g| &g.id == gid)
+                            .map(|g| g.name.as_str());
+                        let in_grp = host.group_id.as_deref() == Some(gid.as_str())
+                            || (gname.is_some() && host.group_id.as_deref() == gname);
+                        if !in_grp {
+                            continue;
+                        }
+                    } else {
+                        let assigned_to_known = host.group_id.as_deref().is_some_and(|hid| {
+                            st.doc
+                                .groups
+                                .iter()
+                                .any(|g| g.id == hid || g.name.eq_ignore_ascii_case(hid))
+                        });
+                        if assigned_to_known {
+                            continue;
+                        }
+                    }
+                    visible_host_count += 1;
+
+                    let card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                    card.add_css_class("tb-card");
+                    card.set_width_request(250);
+
+                    let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let title = gtk4::Label::new(Some(&host.label));
+                    title.set_hexpand(true);
+                    title.set_xalign(0.0);
+                    let badge = gtk4::Label::new(Some(
+                        &format!("{:?}", host.environment).to_uppercase(),
+                    ));
                     badge.add_css_class(match host.environment {
                         EnvironmentTier::Production => "tb-badge-prod",
                         EnvironmentTier::Staging => "tb-badge-stg",
                         _ => "tb-badge-local",
                     });
+                    top_row.append(&title);
+                    top_row.append(&badge);
+
+                    let port_part = host.port.map_or_else(String::new, |p| format!(":{p}"));
+                    let addr_lbl = gtk4::Label::new(Some(&format!(
+                        "{}@{}{port_part}",
+                        host.username.as_deref().unwrap_or("user"),
+                        host.address
+                    )));
+                    addr_lbl.set_xalign(0.0);
+                    addr_lbl.add_css_class("tb-muted");
+
+                    let bottom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let proto_lbl = gtk4::Label::new(Some(&format!("{:?}", host.protocol)));
+                    proto_lbl.set_hexpand(true);
+                    proto_lbl.set_xalign(0.0);
+                    proto_lbl.add_css_class("tb-muted");
 
                     let connect_btn = gtk4::Button::with_label("Connect");
+                    connect_btn.add_css_class("tb-btn-primary");
                     let st_stack = stack.clone();
-                    let target_page = if host.protocol == Protocol::Rdp { "RDP" } else { "Terminal" };
+                    let target_page = if host.protocol == Protocol::Rdp {
+                        "RDP"
+                    } else {
+                        "Terminal"
+                    };
                     let rdp_lbl = rdp_banner.clone();
                     let rdp_slot = Rc::clone(&active_rdp);
                     let rdp_rt_c = Rc::clone(&rdp_rt);
@@ -416,14 +594,19 @@ fn launch_gtk_app() -> ExitCode {
                         st_stack.set_visible_child_name(target_page);
                     });
 
-                    row.append(&meta);
-                    row.append(&badge);
-                    row.append(&connect_btn);
-                    host_list.append(&row);
+                    bottom_row.append(&proto_lbl);
+                    bottom_row.append(&connect_btn);
+
+                    card.append(&top_row);
+                    card.append(&addr_lbl);
+                    card.append(&bottom_row);
+                    host_flow.insert(&card, -1);
                 }
-            }
+                hosts_hdr.set_text(&format!("HOSTS ({visible_host_count})"));
+            })
         };
-        render_hosts("");
+        *render_hosts.borrow_mut() = Some(Rc::clone(&render_hosts_fn));
+        render_hosts_fn("");
 
         // Left Sidebar Rail (228px pure neutral, ON by default, Team/Org Switcher + User/Login/SignUp pinned at bottom)
         let sidebar = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
@@ -589,7 +772,7 @@ fn launch_gtk_app() -> ExitCode {
 
         // Wire filter search
         {
-            let render = render_hosts.clone();
+            let render = Rc::clone(&render_hosts_fn);
             filter_entry.connect_search_changed(move |e| {
                 render(&e.text());
             });
@@ -625,15 +808,16 @@ fn launch_gtk_app() -> ExitCode {
         // Wire quick New Host button (adds persisted SSH host template cleanly)
         {
             let state_h = Rc::clone(&state);
-            let render = render_hosts.clone();
+            let render = Rc::clone(&render_hosts_fn);
             new_host_btn.connect_clicked(move |_| {
                 {
                     let mut st = state_h.borrow_mut();
                     let next_idx = st.doc.hosts.len() + 1;
+                    let target_group = st.active_group_id.clone();
                     let _ = st.add_host(Host {
                         id: format!("host-{next_idx}"),
                         vault_id: "personal".to_owned(),
-                        group_id: Some("General".to_owned()),
+                        group_id: target_group,
                         label: format!("ssh-host-{next_idx}"),
                         protocol: Protocol::Ssh,
                         address: "10.0.0.10".to_owned(),
@@ -664,15 +848,16 @@ fn launch_gtk_app() -> ExitCode {
         // Wire quick New RDP Host button (persisted Protocol::Rdp on port 3389)
         {
             let state_r = Rc::clone(&state);
-            let render = render_hosts.clone();
+            let render = Rc::clone(&render_hosts_fn);
             new_rdp_btn.connect_clicked(move |_| {
                 {
                     let mut st = state_r.borrow_mut();
                     let next_idx = st.doc.hosts.len() + 1;
+                    let target_group = st.active_group_id.clone();
                     let _ = st.add_host(Host {
                         id: format!("rdp-host-{next_idx}"),
                         vault_id: "personal".to_owned(),
-                        group_id: Some("Windows".to_owned()),
+                        group_id: target_group,
                         label: format!("win-rdp-{next_idx}"),
                         protocol: Protocol::Rdp,
                         address: "10.0.0.20".to_owned(),
@@ -881,6 +1066,37 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
+        // Wire + New Group dialog
+        {
+            let state_g = Rc::clone(&state);
+            let win_g = window.clone();
+            let render = Rc::clone(&render_hosts_fn);
+            new_group_btn.connect_clicked(move |_| {
+                let dlg = adw::AlertDialog::new(
+                    Some("New Host Group"),
+                    Some("Organize hosts and subgroups cleanly inside your vault."),
+                );
+                let name_entry = gtk4::Entry::new();
+                name_entry.set_placeholder_text(Some("e.g. Production, Homelab, Windows"));
+                dlg.set_extra_child(Some(&name_entry));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("create", "Create Group");
+                dlg.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+                let st_c = Rc::clone(&state_g);
+                let rend_c = Rc::clone(&render);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp == "create" {
+                        let name = name_entry.text();
+                        let parent = st_c.borrow().active_group_id.clone();
+                        if st_c.borrow_mut().add_group(&name, parent, None).is_ok() {
+                            rend_c("");
+                        }
+                    }
+                });
+                dlg.present(Some(&win_g));
+            });
+        }
+
         // Wire 2026 Account & Cloud Sync modal (Google + Email/Passkey OAuth + collapsed Self-Hosted server)
         {
             let state_acct = Rc::clone(&state);
@@ -980,7 +1196,7 @@ fn launch_gtk_app() -> ExitCode {
         // Wire Import… button (auto-detects Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, .rdp)
         {
             let state_imp = Rc::clone(&state);
-            let render = render_hosts.clone();
+            let render = Rc::clone(&render_hosts_fn);
             let win_ref = window.clone();
             let status_lbl = ota_status.clone();
             import_btn.connect_clicked(move |_| {
@@ -988,7 +1204,7 @@ fn launch_gtk_app() -> ExitCode {
                     .title("Import Connections (OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, RDP, CSV/JSON)")
                     .build();
                 let st_c = Rc::clone(&state_imp);
-                let render_c = render.clone();
+                let render_c = Rc::clone(&render);
                 let lbl_c = status_lbl.clone();
                 dialog.open(Some(&win_ref), gtk4::gio::Cancellable::NONE, move |res| {
                     if let Ok(file) = res

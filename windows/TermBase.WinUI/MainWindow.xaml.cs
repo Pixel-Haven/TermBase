@@ -16,17 +16,20 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int AppBuildNumber = 5;
+    private const int AppBuildNumber = 6;
     private const string VaultResourceName = "app.termbase.cloud";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
     private string _serverOrigin = "https://api.termbase.app";
     private string _currentSection = "Hosts";
+    private string? _activeGroupId = null;
+    private bool _cardGridMode = true;
     private string? _accessToken = null;
     private string _cachedAccountEmail = "";
     private nint _rdpHandle = nint.Zero;
     private ulong _lastRdpGen = ulong.MaxValue;
     private WriteableBitmap? _rdpBitmap;
     private readonly DispatcherTimer _rdpTimer;
+    private readonly List<JsonElement> _groups = new();
     private readonly List<JsonElement> _hosts = new();
 
     private sealed record CloudUiCache(string Origin, string Email);
@@ -88,12 +91,20 @@ public sealed partial class MainWindow : Window
 
     private void LoadVaultHosts()
     {
+        _groups.Clear();
         _hosts.Clear();
         var raw = NativeBridge.ConsumeString(NativeBridge.StorageLoadJson(null));
         if (string.IsNullOrWhiteSpace(raw)) return;
         try
         {
             using var doc = JsonDocument.Parse(raw);
+            if (doc.RootElement.TryGetProperty("groups", out var gArr) && gArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var g in gArr.EnumerateArray())
+                {
+                    _groups.Add(g.Clone());
+                }
+            }
             if (doc.RootElement.TryGetProperty("hosts", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in arr.EnumerateArray())
@@ -119,45 +130,126 @@ public sealed partial class MainWindow : Window
         if (_currentSection == "Hosts")
         {
             var query = SearchBox.Text?.Trim().ToLowerInvariant() ?? string.Empty;
-            if (_hosts.Count == 0)
+            var isSearching = !string.IsNullOrEmpty(query);
+
+            // Breadcrumb bar when inside a group
+            if (!string.IsNullOrEmpty(_activeGroupId) && !isSearching)
             {
-                MainContentPanel.Children.Add(MakeMutedText("No saved hosts yet. Click + New Host to persist an SSH, RDP, Mosh, Serial, or Local PTY connection via tb-storage."));
-                return;
+                var crumbs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 8) };
+                var backBtn = new Button { Content = "← All Hosts", Background = Solid("#232323"), Foreground = Solid("#22C55E"), Padding = new Thickness(10, 4, 10, 4) };
+                backBtn.Click += (_, _) => { _activeGroupId = null; RenderSection(); };
+                crumbs.Children.Add(backBtn);
+                var activeName = _groups
+                    .Where(g => g.TryGetProperty("id", out var idEl) && idEl.GetString() == _activeGroupId)
+                    .Select(g => g.TryGetProperty("name", out var nEl) ? nEl.GetString() : "Group")
+                    .FirstOrDefault() ?? "Group";
+                crumbs.Children.Add(new TextBlock { Text = $"›  {activeName}", Foreground = Solid("#E5E5E5"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+                MainContentPanel.Children.Add(crumbs);
             }
+
+            // Termius-style Groups Card Grid
+            var visibleGroups = new List<JsonElement>();
+            foreach (var g in _groups)
+            {
+                var name = g.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "" : "";
+                var parent = g.TryGetProperty("parent_group_id", out var pEl) ? pEl.GetString() : null;
+                if (isSearching)
+                {
+                    if (name.ToLowerInvariant().Contains(query)) visibleGroups.Add(g);
+                }
+                else if (string.Equals(parent, _activeGroupId, StringComparison.Ordinal))
+                {
+                    visibleGroups.Add(g);
+                }
+            }
+
+            if (visibleGroups.Count > 0)
+            {
+                MainContentPanel.Children.Add(new TextBlock
+                {
+                    Text = $"GROUPS ({visibleGroups.Count})",
+                    Foreground = Solid("#8E8E8E"),
+                    FontSize = 11,
+                    FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                    Margin = new Thickness(0, 2, 0, 4)
+                });
+                var gGrid = MakeCardRows(visibleGroups.Select(g =>
+                {
+                    var gid = g.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+                    var gname = g.TryGetProperty("name", out var nEl) ? nEl.GetString() ?? "Group" : "Group";
+                    var hostCount = _hosts.Count(h =>
+                        h.TryGetProperty("group_id", out var hg) &&
+                        (string.Equals(hg.GetString(), gid, StringComparison.Ordinal) ||
+                         string.Equals(hg.GetString(), gname, StringComparison.OrdinalIgnoreCase)));
+                    var btn = new Button
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Left,
+                        Background = Solid("#232323"),
+                        BorderBrush = Solid("#333333"),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(10),
+                        Padding = new Thickness(14, 12, 14, 12)
+                    };
+                    var box = new StackPanel { Spacing = 3 };
+                    box.Children.Add(new TextBlock { Text = $"📁  {gname}", Foreground = Solid("#E5E5E5"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 13.5 });
+                    box.Children.Add(new TextBlock { Text = $"{hostCount} {(hostCount == 1 ? "host" : "hosts")}", Foreground = Solid("#8E8E8E"), FontSize = 11.5 });
+                    btn.Content = box;
+                    btn.Click += (_, _) => { _activeGroupId = gid; RenderSection(); };
+                    return (FrameworkElement)btn;
+                }).ToList(), columns: 3);
+                MainContentPanel.Children.Add(gGrid);
+            }
+
+            // Filter hosts for current group or search
+            var visibleHosts = new List<JsonElement>();
             foreach (var h in _hosts)
             {
                 var label = h.TryGetProperty("label", out var l) ? l.GetString() ?? "host" : "host";
                 var addr = h.TryGetProperty("address", out var a) ? a.GetString() ?? "" : "";
-                var proto = h.TryGetProperty("protocol", out var p) ? p.GetString() ?? "ssh" : "ssh";
-                var env = h.TryGetProperty("environment", out var e) ? e.GetString() ?? "default" : "default";
-                var user = h.TryGetProperty("username", out var u) ? u.GetString() ?? "Administrator" : "Administrator";
-                var port = h.TryGetProperty("port", out var pt) && pt.TryGetInt32(out var pv) ? (ushort)pv : (proto == "rdp" ? (ushort)3389 : (ushort)22);
-                if (!string.IsNullOrEmpty(query) && !label.ToLowerInvariant().Contains(query) && !addr.ToLowerInvariant().Contains(query))
-                    continue;
-
-                var card = new Border
+                var hgid = h.TryGetProperty("group_id", out var hg) ? hg.GetString() : null;
+                if (isSearching)
                 {
-                    Background = Solid("#232323"),
-                    BorderBrush = Solid("#333333"),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(12, 10, 12, 10)
-                };
-                var grid = new Grid();
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    if (label.ToLowerInvariant().Contains(query) || addr.ToLowerInvariant().Contains(query))
+                        visibleHosts.Add(h);
+                }
+                else if (!string.IsNullOrEmpty(_activeGroupId))
+                {
+                    var activeName = _groups
+                        .Where(g => g.TryGetProperty("id", out var idEl) && idEl.GetString() == _activeGroupId)
+                        .Select(g => g.TryGetProperty("name", out var nEl) ? nEl.GetString() : null)
+                        .FirstOrDefault();
+                    if (string.Equals(hgid, _activeGroupId, StringComparison.Ordinal) ||
+                        (!string.IsNullOrEmpty(activeName) && string.Equals(hgid, activeName, StringComparison.OrdinalIgnoreCase)))
+                        visibleHosts.Add(h);
+                }
+                else
+                {
+                    var belongsToGroup = !string.IsNullOrEmpty(hgid) && _groups.Any(g =>
+                        (g.TryGetProperty("id", out var idEl) && string.Equals(idEl.GetString(), hgid, StringComparison.Ordinal)) ||
+                        (g.TryGetProperty("name", out var nEl) && string.Equals(nEl.GetString(), hgid, StringComparison.OrdinalIgnoreCase)));
+                    if (!belongsToGroup) visibleHosts.Add(h);
+                }
+            }
 
-                var meta = new StackPanel { Spacing = 2 };
-                meta.Children.Add(new TextBlock { Text = label, Foreground = Solid("#E5E5E5"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-                meta.Children.Add(new TextBlock { Text = $"{proto.ToUpperInvariant()} · {addr}:{port} · {env.ToUpperInvariant()}", Foreground = Solid("#8E8E8E"), FontFamily = new FontFamily("Consolas"), FontSize = 11 });
-                grid.Children.Add(meta);
+            if (visibleGroups.Count == 0 && visibleHosts.Count == 0)
+            {
+                MainContentPanel.Children.Add(MakeMutedText("No saved hosts here yet. Click + New Group or + New Host to add an SSH, RDP, Mosh, Serial, or Local PTY connection."));
+                return;
+            }
 
-                var btn = new Button { Content = "Connect", Background = Solid(env == "production" ? "#E5484D" : "#22C55E"), Foreground = Solid("#FFFFFF") };
-                Grid.SetColumn(btn, 1);
-                btn.Click += (_, _) => LaunchHostStatus(label, proto, addr, port, user);
-                grid.Children.Add(btn);
-                card.Child = grid;
-                MainContentPanel.Children.Add(card);
+            if (visibleHosts.Count > 0)
+            {
+                MainContentPanel.Children.Add(new TextBlock
+                {
+                    Text = $"HOSTS ({visibleHosts.Count})",
+                    Foreground = Solid("#8E8E8E"),
+                    FontSize = 11,
+                    FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+                    Margin = new Thickness(0, 8, 0, 4)
+                });
+                var hostElements = visibleHosts.Select(h => BuildHostCardElement(h)).ToList();
+                MainContentPanel.Children.Add(_cardGridMode ? MakeCardRows(hostElements, columns: 3) : MakeCardRows(hostElements, columns: 1));
             }
             return;
         }
@@ -312,6 +404,158 @@ public sealed partial class MainWindow : Window
     {
         _currentSection = "Hosts";
         RenderSection();
+    }
+
+    private FrameworkElement BuildHostCardElement(JsonElement h)
+    {
+        var label = h.TryGetProperty("label", out var l) ? l.GetString() ?? "host" : "host";
+        var addr = h.TryGetProperty("address", out var a) ? a.GetString() ?? "" : "";
+        var proto = h.TryGetProperty("protocol", out var p) ? p.GetString() ?? "ssh" : "ssh";
+        var env = h.TryGetProperty("environment", out var e) ? e.GetString() ?? "default" : "default";
+        var user = h.TryGetProperty("username", out var u) ? u.GetString() ?? "Administrator" : "Administrator";
+        var port = h.TryGetProperty("port", out var pt) && pt.TryGetInt32(out var pv) ? (ushort)pv : (proto == "rdp" ? (ushort)3389 : (ushort)22);
+
+        var card = new Border
+        {
+            Background = Solid("#232323"),
+            BorderBrush = Solid("#333333"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 12, 14, 12)
+        };
+        var outer = new StackPanel { Spacing = 10 };
+        var top = new Grid();
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var meta = new StackPanel { Spacing = 2 };
+        meta.Children.Add(new TextBlock { Text = label, Foreground = Solid("#E5E5E5"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 13.5, TextTrimming = TextTrimming.CharacterEllipsis });
+        meta.Children.Add(new TextBlock { Text = $"{user}@{addr}{(port > 0 ? $":{port}" : "")}", Foreground = Solid("#8E8E8E"), FontFamily = new FontFamily("Consolas"), FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
+        top.Children.Add(meta);
+
+        var envBadge = new Border
+        {
+            Background = Solid(env == "production" ? "#7A0909" : (env == "staging" ? "#78350F" : "#134E2A")),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(7, 2, 7, 2),
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = new TextBlock { Text = env.ToUpperInvariant(), Foreground = Solid("#F5F5F5"), FontSize = 9.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold }
+        };
+        Grid.SetColumn(envBadge, 1);
+        top.Children.Add(envBadge);
+
+        var bottom = new Grid();
+        bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bottom.Children.Add(new TextBlock { Text = proto.ToUpperInvariant(), Foreground = Solid("#8E8E8E"), FontFamily = new FontFamily("Consolas"), FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center });
+
+        var btn = new Button
+        {
+            Content = "Connect",
+            Background = Solid(env == "production" ? "#E5484D" : "#22C55E"),
+            Foreground = Solid(env == "production" ? "#FFFFFF" : "#0D0D0D"),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Padding = new Thickness(12, 4, 12, 4),
+            CornerRadius = new CornerRadius(6)
+        };
+        Grid.SetColumn(btn, 1);
+        btn.Click += (_, _) => LaunchHostStatus(label, proto, addr, port, user);
+        bottom.Children.Add(btn);
+
+        outer.Children.Add(top);
+        outer.Children.Add(new Border { Height = 1, Background = Solid("#333333") });
+        outer.Children.Add(bottom);
+        card.Child = outer;
+        return card;
+    }
+
+    private static StackPanel MakeCardRows(List<FrameworkElement> items, int columns)
+    {
+        var stack = new StackPanel { Spacing = 10 };
+        var cols = Math.Max(1, columns);
+        for (int i = 0; i < items.Count; i += cols)
+        {
+            var row = new Grid { ColumnSpacing = 10 };
+            for (int c = 0; c < cols; c++)
+            {
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            }
+            for (int c = 0; c < cols && i + c < items.Count; c++)
+            {
+                var el = items[i + c];
+                Grid.SetColumn(el, c);
+                row.Children.Add(el);
+            }
+            stack.Children.Add(row);
+        }
+        return stack;
+    }
+
+    private void OnToggleViewModeClick(object sender, RoutedEventArgs e)
+    {
+        _cardGridMode = !_cardGridMode;
+        ViewModeToggleBtn.Content = _cardGridMode ? "Cards" : "List";
+        RenderSection();
+    }
+
+    private async void OnNewGroupClick(object sender, RoutedEventArgs e)
+    {
+        var nameBox = new TextBox { Header = "Group Name", PlaceholderText = "e.g. Production, Homelab, Windows Servers" };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 380 };
+        panel.Children.Add(MakeMutedText("Organize hosts and nested subgroups cleanly inside your vault."));
+        panel.Children.Add(nameBox);
+
+        var dialog = new ContentDialog
+        {
+            Title = "New Host Group",
+            Content = panel,
+            PrimaryButtonText = "Create Group",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        var gname = nameBox.Text?.Trim();
+        if (string.IsNullOrWhiteSpace(gname)) return;
+
+        try
+        {
+            var existingRaw = NativeBridge.ConsumeString(NativeBridge.StorageLoadJson(null));
+            var vaultObj = (!string.IsNullOrWhiteSpace(existingRaw) ? JsonNode.Parse(existingRaw)?.AsObject() : null)
+                ?? new JsonObject
+                {
+                    ["schema_version"] = 1,
+                    ["core_version"] = AppVersion,
+                    ["vaults"] = new JsonArray(),
+                    ["groups"] = new JsonArray(),
+                    ["hosts"] = new JsonArray(),
+                    ["keychain_items"] = new JsonArray(),
+                    ["tunnels"] = new JsonArray(),
+                    ["snippets"] = new JsonArray(),
+                    ["workspaces"] = new JsonArray()
+                };
+            var groupsArr = vaultObj["groups"] as JsonArray ?? new JsonArray();
+            vaultObj["groups"] = groupsArr;
+            var grpNode = new JsonObject
+            {
+                ["id"] = $"grp-{Guid.NewGuid():N}",
+                ["vault_id"] = "personal",
+                ["name"] = gname,
+                ["jump_chain"] = new JsonArray(),
+                ["tags"] = new JsonArray()
+            };
+            if (!string.IsNullOrEmpty(_activeGroupId)) grpNode["parent_group_id"] = _activeGroupId;
+            groupsArr.Add(grpNode);
+            _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            LoadVaultHosts();
+            _currentSection = "Hosts";
+            RenderSection();
+            TerminalStatusText.Text = $"Created group \"{gname}\".";
+        }
+        catch (Exception ex)
+        {
+            TerminalStatusText.Text = $"Failed to create group: {ex.Message}";
+        }
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e) => RenderSection();

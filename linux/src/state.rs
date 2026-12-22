@@ -6,7 +6,7 @@ use tb_account::PkceRequest;
 use tb_ai::{AiRequestConfig, ShellComposeRequest, ShellComposeResponse, compose_shell_command};
 use tb_cloud_api::{CloudApiClient, OtaUpdateCheckResponse};
 use tb_core::{
-    CORE_VERSION, DEFAULT_CLOUD_API_ORIGIN, EnvironmentTier, Host, Protocol, SafeModeLevel,
+    CORE_VERSION, DEFAULT_CLOUD_API_ORIGIN, EnvironmentTier, Group, Host, Protocol, SafeModeLevel,
     Snippet, ThemeVariant, TunnelDirection, TunnelRule, Vault, VaultRole, VaultScope,
     VaultSyncPolicy,
 };
@@ -66,6 +66,7 @@ pub struct LinuxWorkbenchState {
     pub theme: ThemeVariant,
     pub server_origin: String,
     pub active_section: SidebarSection,
+    pub active_group_id: Option<String>,
     pub access_token: Option<String>,
     pub account_email: Option<String>,
 }
@@ -160,6 +161,7 @@ impl LinuxWorkbenchState {
             theme,
             server_origin,
             active_section: SidebarSection::Hosts,
+            active_group_id: None,
             access_token,
             account_email,
         }
@@ -187,6 +189,39 @@ impl LinuxWorkbenchState {
     pub fn add_host(&mut self, host: Host) -> tb_core::Result<()> {
         self.doc.hosts.push(host);
         self.save()
+    }
+
+    /// Creates a persisted host group (or subgroup) matching Termius hierarchy.
+    pub fn add_group(
+        &mut self,
+        name: &str,
+        parent_group_id: Option<String>,
+        environment: Option<EnvironmentTier>,
+    ) -> tb_core::Result<Group> {
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(tb_core::TermBaseError::invalid_input(
+                "group name must not be empty",
+            ));
+        }
+        let grp = Group {
+            id: format!("grp-{}", self.doc.groups.len() + 1),
+            vault_id: "personal".to_owned(),
+            parent_group_id,
+            name: trimmed,
+            default_username: None,
+            default_keychain_item_id: None,
+            environment,
+            safe_mode: None,
+            ai_policy: None,
+            jump_chain: Vec::new(),
+            pre_connect_hook: None,
+            post_disconnect_hook: None,
+            tags: Vec::new(),
+        };
+        self.doc.groups.push(grp.clone());
+        self.save()?;
+        Ok(grp)
     }
 
     /// Parses and merges hosts & tunnels from any supported competitor export string
@@ -334,7 +369,7 @@ impl LinuxWorkbenchState {
     }
 
     /// Monotonic desktop build number matching release manifests.
-    pub const BUILD_NUMBER: u64 = 5;
+    pub const BUILD_NUMBER: u64 = 6;
 
     /// Checks and cryptographically verifies the signed Ed25519 OTA manifest from the configured server origin.
     pub async fn check_ota_updates(&self) -> tb_core::Result<(OtaUpdateCheckResponse, bool)> {

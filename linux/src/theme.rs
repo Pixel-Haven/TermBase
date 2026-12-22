@@ -69,8 +69,20 @@ headerbar, .tb-tab-strip {{
 .tb-card {{
     background-color: {zebra};
     border: 1px solid {border};
-    border-radius: 6px;
-    padding: 10px 12px;
+    border-radius: 10px;
+    padding: 12px 14px;
+}}
+.tb-group-card {{
+    background-color: {panel};
+    border: 1px solid {border};
+    border-radius: 10px;
+    padding: 12px 14px;
+}}
+.tb-section-hdr {{
+    font-size: 11px;
+    font-weight: 700;
+    color: {muted};
+    letter-spacing: 0.6px;
 }}
 .tb-env-prod {{
     background-color: {prod_banner};

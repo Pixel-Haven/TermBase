@@ -2575,9 +2575,9 @@ public sealed partial class MainWindow : Window
             RenderSection();
             TerminalStatusText.Text = $"Saved host \"{label}\" ({protoWire.ToUpperInvariant()} · {address}:{port}).";
         }
-        catch (Exception ex)
+        catch (Exception saveEx)
         {
-            TerminalStatusText.Text = $"Failed to save host: {ex.Message}";
+            TerminalStatusText.Text = $"Failed to save host: {saveEx.Message}";
         }
     }
 

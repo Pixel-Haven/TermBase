@@ -1810,14 +1810,14 @@ fn launch_gtk_app() -> ExitCode {
                     info.set_xalign(0.0);
                     info.set_hexpand(true);
 
-                    let det_b = gtk4::Button::from_icon_name("dialog-information-symbolic");
-                    det_b.set_tooltip_text(Some("View Details & Reveal Secret"));
-                    det_b.add_css_class("tb-btn-neutral");
+                    let details_btn = gtk4::Button::from_icon_name("dialog-information-symbolic");
+                    details_btn.set_tooltip_text(Some("View Details & Reveal Secret"));
+                    details_btn.add_css_class("tb-btn-neutral");
                     {
                         let st_c = Rc::clone(&st_k);
                         let w_c = win_k.clone();
                         let it = item.clone();
-                        det_b.connect_clicked(move |_| {
+                        details_btn.connect_clicked(move |_| {
                             let sec = st_c.borrow().keychain_secret(&it.id).unwrap_or_else(|| "(empty)".to_owned());
                             let body = format!(
                                 "Type: {:?}\nDefault User: {}\nVault: {}\n\nStored Secret:\n{sec}",
@@ -1831,14 +1831,14 @@ fn launch_gtk_app() -> ExitCode {
                         });
                     }
 
-                    let dup_b = gtk4::Button::from_icon_name("edit-copy-symbolic");
-                    dup_b.set_tooltip_text(Some("Duplicate Identity"));
-                    dup_b.add_css_class("tb-btn-neutral");
+                    let copy_btn = gtk4::Button::from_icon_name("edit-copy-symbolic");
+                    copy_btn.set_tooltip_text(Some("Duplicate Identity"));
+                    copy_btn.add_css_class("tb-btn-neutral");
                     {
                         let st_c = Rc::clone(&st_k);
                         let rk = Rc::clone(&self_k);
                         let kid = item.id.clone();
-                        dup_b.connect_clicked(move |_| {
+                        copy_btn.connect_clicked(move |_| {
                             let _ = st_c.borrow_mut().duplicate_keychain_item(&kid);
                             if let Some(f) = rk.borrow().as_ref() {
                                 f();
@@ -1846,14 +1846,14 @@ fn launch_gtk_app() -> ExitCode {
                         });
                     }
 
-                    let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
-                    del_b.set_tooltip_text(Some("Delete Identity"));
-                    del_b.add_css_class("tb-btn-neutral");
+                    let trash_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    trash_btn.set_tooltip_text(Some("Delete Identity"));
+                    trash_btn.add_css_class("tb-btn-neutral");
                     {
                         let st_c = Rc::clone(&st_k);
                         let rk = Rc::clone(&self_k);
                         let kid = item.id.clone();
-                        del_b.connect_clicked(move |_| {
+                        trash_btn.connect_clicked(move |_| {
                             let _ = st_c.borrow_mut().delete_keychain_item(&kid);
                             if let Some(f) = rk.borrow().as_ref() {
                                 f();
@@ -1862,9 +1862,9 @@ fn launch_gtk_app() -> ExitCode {
                     }
 
                     row.append(&info);
-                    row.append(&det_b);
-                    row.append(&dup_b);
-                    row.append(&del_b);
+                    row.append(&details_btn);
+                    row.append(&copy_btn);
+                    row.append(&trash_btn);
                     box_k.append(&row);
                 }
             })
@@ -2029,17 +2029,17 @@ fn launch_gtk_app() -> ExitCode {
                 l_e.set_placeholder_text(Some("Rule label (e.g. Postgres)"));
                 let host_names: Vec<&str> = ssh_hosts.iter().map(|(_, n)| n.as_str()).collect();
                 let h_dd = gtk4::DropDown::from_strings(&host_names);
-                let bp_e = gtk4::Entry::new();
-                bp_e.set_text("5432");
-                let th_e = gtk4::Entry::new();
-                th_e.set_text("127.0.0.1");
-                let tp_e = gtk4::Entry::new();
-                tp_e.set_text("5432");
+                let bind_port_entry = gtk4::Entry::new();
+                bind_port_entry.set_text("5432");
+                let remote_host_entry = gtk4::Entry::new();
+                remote_host_entry.set_text("127.0.0.1");
+                let remote_port_entry = gtk4::Entry::new();
+                remote_port_entry.set_text("5432");
                 f.append(&l_e);
                 f.append(&h_dd);
-                f.append(&bp_e);
-                f.append(&th_e);
-                f.append(&tp_e);
+                f.append(&bind_port_entry);
+                f.append(&remote_host_entry);
+                f.append(&remote_port_entry);
                 dlg.set_extra_child(Some(&f));
                 dlg.add_response("cancel", "Cancel");
                 dlg.add_response("save", "Save Rule");
@@ -2051,8 +2051,12 @@ fn launch_gtk_app() -> ExitCode {
                         return;
                     }
                     let lbl = l_e.text().trim().to_owned();
-                    let Ok(bp) = bp_e.text().trim().parse::<u16>() else { return };
-                    let Ok(tp) = tp_e.text().trim().parse::<u16>() else { return };
+                    let Ok(bind_port) = bind_port_entry.text().trim().parse::<u16>() else {
+                        return;
+                    };
+                    let Ok(remote_port) = remote_port_entry.text().trim().parse::<u16>() else {
+                        return;
+                    };
                     let idx = usize::try_from(h_dd.selected()).unwrap_or(0);
                     let Some((hid, _)) = ssh_hosts.get(idx) else { return };
                     if lbl.is_empty() {
@@ -2062,9 +2066,9 @@ fn launch_gtk_app() -> ExitCode {
                         lbl,
                         hid.clone(),
                         TunnelDirection::Local,
-                        bp,
-                        Some(th_e.text().trim().to_owned()),
-                        Some(tp),
+                        bind_port,
+                        Some(remote_host_entry.text().trim().to_owned()),
+                        Some(remote_port),
                     );
                     rt_c();
                 });

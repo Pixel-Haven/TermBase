@@ -1,10 +1,10 @@
 {
   "version": "0.1.0",
   "latest_version": "0.1.0",
-  "build_number": 10,
-  "commit": "83fc5b7",
-  "built_at": "2026-12-22T17:15:18Z",
-  "release_notes": "TermBase v0.1.0 (build 10): replaced OS keychain dependency with TermBase's own self-contained AES-256-GCM encrypted secret vault (with silent one-time migration of existing credentials), added Duplicate Connection (including encrypted credentials) across macOS/Linux/Windows, added full right-click context menus on empty canvas areas and host/folder/keychain items, and added drag-and-drop into folders/breadcrumbs with Ctrl + Drag/Drop to duplicate directly into a target folder.",
+  "build_number": 11,
+  "commit": "3b2e6be",
+  "built_at": "2026-12-22T17:45:57Z",
+  "release_notes": "TermBase v0.1.0 (build 11): fixed organization & nested team syncing/display across macOS, Linux (GTK 4), and Windows (WinUI 3) (matching /v2/orgs organizations/caller_role & /v2/me account_id schema), added automatic desktop device registration (/v2/devices), vault scope filtering & switcher (All Vaults, Personal, Organizations, Nested Teams), real DPoP-signed org/team vault sync, org/team creation, and desktop token sign-in.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -14,9 +14,9 @@
       "arch": "amd64",
       "kind": "desktop",
       "label": "Linux x86_64 GTK 4 Workbench + CLI (.tar.gz)",
-      "size_bytes": 11003660,
-      "size_human": "10.5 MB",
-      "sha256": "23cbf7dbb14a477e713fd0f8fa5bd1666cfb6de85f085f294cc33bb938957d05"
+      "size_bytes": 11194626,
+      "size_human": "10.7 MB",
+      "sha256": "d3bb69a2be24bd6d6c8e46aaf603cd08a640fd84477e42d4375ecb6b3f7525c0"
     },
     {
       "filename": "TermBase-0.1.0-linux-arm64.tar.gz",
@@ -25,9 +25,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "Linux ARM64 GTK 4 Workbench + CLI (.tar.gz)",
-      "size_bytes": 10750924,
-      "size_human": "10.3 MB",
-      "sha256": "4f5a24513003a60cc9f7f25b492cd73ecc53564a79861216b7af1429a903e129"
+      "size_bytes": 10947119,
+      "size_human": "10.4 MB",
+      "sha256": "04a1be1b4e4f041a7d3e4b92fbe4a10c809033062ff89fd869f03138b5366c73"
     },
     {
       "filename": "TermBase-0.1.0-macos-arm64.dmg",
@@ -36,9 +36,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 10175430,
-      "size_human": "9.7 MB",
-      "sha256": "52ab9ef3ee098133eaf3558544ea1d7b0030f206b745785a2314eb929d137b62"
+      "size_bytes": 10330660,
+      "size_human": "9.9 MB",
+      "sha256": "5b6c309b7d106a4e4a4311685a590cb3ef7948dd1105013ed4be25b1bf82ba26"
     },
     {
       "filename": "TermBase-0.1.0-macos-arm64.zip",
@@ -47,9 +47,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon OTA Archive (.zip)",
-      "size_bytes": 9015475,
-      "size_human": "8.6 MB",
-      "sha256": "6b44d975a384fc18019b3f6e09b43bd33604bd4e985657f068c59b92a28733d3"
+      "size_bytes": 9143366,
+      "size_human": "8.7 MB",
+      "sha256": "2e828aa5914b7adadba99a43ef630bd80d48ca6d82f60443cf3ec77b226574d9"
     },
     {
       "filename": "TermBase-0.1.0-windows-x86_64.zip",
@@ -58,9 +58,9 @@
       "arch": "x64",
       "kind": "desktop",
       "label": "Windows x64 Native WinUI 3 Workbench + CLI (.zip)",
-      "size_bytes": 78373707,
-      "size_human": "74.7 MB",
-      "sha256": "5aa542e30283f91cee5e2f0fce6862aed372dbe973c734b8d3a8d1335b3947c6"
+      "size_bytes": 78431703,
+      "size_human": "74.8 MB",
+      "sha256": "815ce350e8e255fa3df113cb3441506219d1bdc864b329b679b7edafd7de2551"
     },
     {
       "filename": "termbase-cli-0.1.0-linux-amd64.tar.gz",
@@ -69,9 +69,9 @@
       "arch": "amd64",
       "kind": "cli",
       "label": "Linux x86_64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 5551026,
+      "size_bytes": 5551362,
       "size_human": "5.3 MB",
-      "sha256": "56cb01c1c42f96886f40b17b505f6fb03b644f96b3cea02f2bd31734bd10dbea"
+      "sha256": "f0681ee0a4ee339db8dbbe46711cd27a0a1043df6b48aab6bbd28755bef8ea10"
     },
     {
       "filename": "termbase-cli-0.1.0-linux-arm64.tar.gz",
@@ -80,9 +80,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "Linux ARM64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 5458346,
+      "size_bytes": 5458590,
       "size_human": "5.2 MB",
-      "sha256": "6294a42e2d8422a499bca2b0458f12608735a09932a5a013c355f7516fd47283"
+      "sha256": "40e5f50b18ced1ed62df86bc385dfbf34e587da3373a37bac3a3edc5305f5411"
     },
     {
       "filename": "termbase-cli-0.1.0-macos-arm64.tar.gz",
@@ -91,9 +91,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 4882929,
+      "size_bytes": 4882724,
       "size_human": "4.7 MB",
-      "sha256": "0dda636a8bcd12c537200e6833c1cfe859e22a05bb7de88727422e374e84d147"
+      "sha256": "0b1e8d240ef1eef8f6475cbd8172f5537f6b3b823bbe360add6752dccd580507"
     },
     {
       "filename": "termbase-cli-0.1.0-windows-x86_64.zip",
@@ -102,9 +102,9 @@
       "arch": "x64",
       "kind": "cli",
       "label": "Windows x64 CLI, MCP Server & tb_ffi.dll (.zip)",
-      "size_bytes": 11243986,
-      "size_human": "10.7 MB",
-      "sha256": "3c2f777b76fbdc918c6d1f223be37f51e1b5307acbabca2de69d97dd9eccaed7"
+      "size_bytes": 11289354,
+      "size_human": "10.8 MB",
+      "sha256": "3532e09749a0b133ba639be5050d62e374a7da43c1e61204aad0e7e8c7168620"
     },
     {
       "filename": "termbase-cloud-0.1.0-linux-amd64.tar.gz",

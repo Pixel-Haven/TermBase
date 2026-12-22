@@ -879,15 +879,65 @@ private struct TBHostDirectoryCard: View {
 
 // MARK: - App Delegate & Entrypoint
 
+@MainActor
 final class TermBaseAppDelegate: NSObject, NSApplicationDelegate {
+    static weak var shared: TermBaseAppDelegate?
     weak var state: TermBaseAppState?
 
+    override init() {
+        super.init()
+        Self.shared = self
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.shared = self
         let args = CommandLine.arguments
         if let snapIdx = args.firstIndex(of: "--render-snapshots"), snapIdx + 1 < args.count {
             let outDir = args[snapIdx + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                 TermBaseMacApp.renderVerificationSnapshots(to: outDir)
+            }
+        }
+    }
+
+    @MainActor
+    func quitApplication(force: Bool = false) {
+        guard force else {
+            NSApp.terminate(nil)
+            return
+        }
+        state?.isInstallingUpdate = true
+        state?.dismissAllModals()
+        state?.teardownAllRuntimeResources()
+        if NSApp.modalWindow != nil {
+            NSApp.abortModal()
+        }
+        for window in NSApp.windows {
+            for sheet in window.sheets {
+                window.endSheet(sheet, returnCode: .cancel)
+                sheet.orderOut(nil)
+            }
+            if let attached = window.attachedSheet {
+                window.endSheet(attached, returnCode: .cancel)
+                attached.orderOut(nil)
+            }
+        }
+        DispatchQueue.main.async {
+            for window in NSApp.windows {
+                for sheet in window.sheets {
+                    window.endSheet(sheet, returnCode: .cancel)
+                    sheet.orderOut(nil)
+                }
+                if let attached = window.attachedSheet {
+                    window.endSheet(attached, returnCode: .cancel)
+                    attached.orderOut(nil)
+                }
+                window.orderOut(nil)
+            }
+            NSApp.terminate(nil)
+            // Guarantee exit during OTA swap even if AppKit defers termination on a dismissing SwiftUI sheet.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                Darwin.exit(0)
             }
         }
     }

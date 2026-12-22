@@ -1101,6 +1101,16 @@ public final class TermBaseAppState {
         }
     }
 
+    public func dismissAllModals() {
+        aiComposerVisible = false
+        commandPaletteVisible = false
+        accountModalVisible = false
+        newHostSheetVisible = false
+        newGroupSheetVisible = false
+        importSheetVisible = false
+        updateSheetVisible = false
+    }
+
     public func installStagedUpdateAndQuit(quit: @escaping () -> Void) {
         guard case let .readyToInstall(stagedAppURL, _, _) = updateStatus else { return }
         do {

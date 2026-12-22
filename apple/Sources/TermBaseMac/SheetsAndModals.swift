@@ -2719,7 +2719,15 @@ struct TermBaseUpdateSheet: View {
                 .buttonStyle(TBOutlineButtonStyle(palette: p))
             Button("Install & Relaunch") {
                 state.installStagedUpdateAndQuit {
-                    NSApplication.shared.terminate(nil)
+                    if let delegate = TermBaseAppDelegate.shared {
+                        delegate.quitApplication(force: true)
+                    } else {
+                        state.dismissAllModals()
+                        NSApplication.shared.terminate(nil)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                            Darwin.exit(0)
+                        }
+                    }
                 }
             }
             .buttonStyle(TBPrimaryEmeraldButtonStyle())

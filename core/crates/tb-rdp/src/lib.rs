@@ -11,6 +11,8 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod credssp_ntlm;
+
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
@@ -30,7 +32,6 @@ use ironrdp::cliprdr::pdu::{
     OwnedFormatDataResponse,
 };
 use ironrdp::cliprdr::{Client as CliprdrClientRole, Cliprdr};
-use ironrdp::connector::credssp::{CredsspAuth, CredsspSequence};
 use ironrdp::connector::{
     ClientConnector, ClientConnectorState, Config as ConnectorConfig, ConnectionResult,
     Credentials, DesktopSize, Sequence as _,
@@ -44,14 +45,12 @@ use ironrdp::input::{
     WheelRotations,
 };
 use ironrdp::pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
+use ironrdp::pdu::nego::SecurityProtocol;
 use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ironrdp::pdu::rdp::client_info::{CompressionType, PerformanceFlags, TimezoneInfo};
 use ironrdp::session::image::DecodedImage;
 use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
-use ironrdp_async::{
-    FramedWrite as _, NetworkClient as AsyncNetworkClient, connect_begin, mark_as_upgraded,
-    perform_credssp_with_context, single_sequence_step,
-};
+use ironrdp_async::{FramedWrite as _, connect_begin, mark_as_upgraded, single_sequence_step};
 use ironrdp_tls::{
     CertificateValidation, TlsStream, upgrade_with_certificate_validation_callback_for_endpoint,
 };
@@ -624,21 +623,6 @@ pub fn apply_input_event(
     db.apply(ops).into_vec()
 }
 
-/// Offline SSPI network client (NTLM works with zero external HTTP calls).
-#[derive(Debug, Default)]
-struct OfflineNetworkClient;
-
-impl AsyncNetworkClient for OfflineNetworkClient {
-    fn send(
-        &mut self,
-        _network_request: &ironrdp::connector::sspi::generator::NetworkRequest,
-    ) -> impl Future<Output = ironrdp::connector::ConnectorResult<Vec<u8>>> {
-        std::future::ready(Err(ironrdp::connector::general_err!(
-            "external Kerberos KDC proxy is disabled in TermBase offline RDP client"
-        )))
-    }
-}
-
 /// Minimal text-only `CLIPRDR` backend forwarding clipboard text between OS and session.
 #[derive(Debug)]
 struct TextCliprdrBackend {
@@ -877,14 +861,19 @@ fn is_consumer_microsoft_account(username: &str) -> bool {
         || s == "windowslive.com"
 }
 
-/// A single RDP authentication strategy attempt (`username`, `domain`, NLA/CredSSP vs TLS, SPNEGO vs raw NTLM).
+/// A single RDP authentication strategy attempt (`username`, `domain`, NLA/CredSSP vs TLS,
+/// SPNEGO vs raw NTLM, RFC 5929 CBT + `MsvAvTargetName`, and server-domain adoption).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
 struct RdpAuthAttempt {
     label: &'static str,
     username: String,
     domain: Option<String>,
+    use_server_domain: bool,
     enable_nla: bool,
     use_spnego: bool,
+    include_cbt: bool,
+    include_target_name: bool,
 }
 
 impl RdpAuthAttempt {
@@ -893,13 +882,30 @@ impl RdpAuthAttempt {
         username: &str,
         domain: Option<&str>,
         use_spnego: bool,
+        include_cbt: bool,
     ) -> Self {
         Self {
             label,
             username: username.to_owned(),
             domain: domain.map(ToOwned::to_owned),
+            use_server_domain: false,
             enable_nla: true,
             use_spnego,
+            include_cbt,
+            include_target_name: include_cbt,
+        }
+    }
+
+    fn credssp_server_domain(label: &'static str, username: &str) -> Self {
+        Self {
+            label,
+            username: username.to_owned(),
+            domain: None,
+            use_server_domain: true,
+            enable_nla: true,
+            use_spnego: false,
+            include_cbt: true,
+            include_target_name: true,
         }
     }
 
@@ -908,15 +914,30 @@ impl RdpAuthAttempt {
             label,
             username: username.to_owned(),
             domain,
+            use_server_domain: false,
             enable_nla: false,
             use_spnego: false,
+            include_cbt: false,
+            include_target_name: false,
         }
     }
 }
 
+/// Splits a down-level `DOMAIN\user` string into `(domain, user)`, stripping redundant `.\`.
+fn split_down_level_username(raw: &str) -> Option<(&str, &str)> {
+    let normalized = match raw.strip_prefix(".\\") {
+        Some(rest) if rest.contains('\\') => rest,
+        _ => raw,
+    };
+    let (dom, acct) = normalized.split_once('\\')?;
+    Some((dom.trim(), acct.trim()))
+}
+
 /// Builds an ordered list of CredSSP credential/domain/package attempts so local accounts,
 /// Active Directory UPNs, explicitly qualified `DOMAIN\user`, and Windows 10/11 Microsoft
-/// Accounts (`MicrosoftAccount\user@hotmail.com`) connect seamlessly out of the box.
+/// Accounts (`MicrosoftAccount\user@hotmail.com`) connect seamlessly out of the box with
+/// RFC 5929 `tls-server-end-point` channel bindings and `MsvAvTargetName`.
+#[allow(clippy::too_many_lines)]
 fn build_rdp_auth_attempts(
     raw_username: &str,
     raw_domain: Option<&str>,
@@ -929,12 +950,18 @@ fn build_rdp_auth_attempts(
         .map(ToOwned::to_owned);
 
     if !enable_nla {
-        let effective_dom =
-            if dom.is_none() && !user.contains('\\') && is_consumer_microsoft_account(user) {
-                Some("MicrosoftAccount".to_owned())
-            } else {
-                dom
-            };
+        if let Some((qdom, qacct)) = split_down_level_username(user) {
+            return vec![RdpAuthAttempt::tls_only(
+                "TLS (no NLA)",
+                qacct,
+                (!qdom.is_empty()).then(|| qdom.to_owned()),
+            )];
+        }
+        let effective_dom = if dom.is_none() && is_consumer_microsoft_account(user) {
+            Some("MicrosoftAccount".to_owned())
+        } else {
+            dom
+        };
         return vec![RdpAuthAttempt::tls_only(
             "TLS (no NLA)",
             user,
@@ -942,28 +969,37 @@ fn build_rdp_auth_attempts(
         )];
     }
 
-    // If username already includes a domain prefix (e.g. `MicrosoftAccount\u@h.com` or `CORP\alice`),
-    // never pass a separate NetBIOS domain (sspi rejects duplicate domain with MixedFormat).
-    if user.contains('\\') {
+    if let Some((qdom, qacct)) = split_down_level_username(user) {
+        let opt_dom = (!qdom.is_empty() && qdom != ".").then_some(qdom);
         return vec![
-            RdpAuthAttempt::credssp("CredSSP/NTLM (qualified)", user, None, false),
-            RdpAuthAttempt::credssp("CredSSP/SPNEGO (qualified)", user, None, true),
+            RdpAuthAttempt::credssp("CredSSP/NTLM+CBT (qualified)", qacct, opt_dom, false, true),
+            RdpAuthAttempt::credssp("CredSSP/SPNEGO+CBT (qualified)", qacct, opt_dom, true, true),
+            RdpAuthAttempt::credssp("CredSSP/NTLM (qualified)", qacct, opt_dom, false, false),
         ];
     }
 
     if let Some(explicit_dom) = dom.as_deref() {
         return vec![
             RdpAuthAttempt::credssp(
+                "CredSSP/NTLM+CBT (explicit domain)",
+                user,
+                Some(explicit_dom),
+                false,
+                true,
+            ),
+            RdpAuthAttempt::credssp(
+                "CredSSP/SPNEGO+CBT (explicit domain)",
+                user,
+                Some(explicit_dom),
+                true,
+                true,
+            ),
+            RdpAuthAttempt::credssp(
                 "CredSSP/NTLM (explicit domain)",
                 user,
                 Some(explicit_dom),
                 false,
-            ),
-            RdpAuthAttempt::credssp(
-                "CredSSP/SPNEGO (explicit domain)",
-                user,
-                Some(explicit_dom),
-                true,
+                false,
             ),
         ];
     }
@@ -972,57 +1008,85 @@ fn build_rdp_auth_attempts(
         if is_consumer_microsoft_account(user) {
             return vec![
                 RdpAuthAttempt::credssp(
-                    "CredSSP/NTLM (MicrosoftAccount)",
+                    "CredSSP/NTLM+CBT (MicrosoftAccount)",
                     user,
                     Some("MicrosoftAccount"),
                     false,
+                    true,
                 ),
-                RdpAuthAttempt::credssp("CredSSP/NTLM (UPN)", user, None, false),
+                RdpAuthAttempt::credssp("CredSSP/NTLM+CBT (UPN)", user, None, false, true),
                 RdpAuthAttempt::credssp(
-                    "CredSSP/SPNEGO (MicrosoftAccount)",
+                    "CredSSP/SPNEGO+CBT (MicrosoftAccount)",
                     user,
                     Some("MicrosoftAccount"),
                     true,
+                    true,
                 ),
-                RdpAuthAttempt::credssp("CredSSP/SPNEGO (UPN)", user, None, true),
+                RdpAuthAttempt::credssp("CredSSP/SPNEGO+CBT (UPN)", user, None, true, true),
+                RdpAuthAttempt::credssp(
+                    "CredSSP/NTLM+CBT (MICROSOFTACCOUNT)",
+                    user,
+                    Some("MICROSOFTACCOUNT"),
+                    false,
+                    true,
+                ),
+                RdpAuthAttempt::credssp_server_domain("CredSSP/NTLM+CBT (ServerDomain)", user),
+                RdpAuthAttempt::credssp(
+                    "CredSSP/NTLM no-CBT (MicrosoftAccount)",
+                    user,
+                    Some("MicrosoftAccount"),
+                    false,
+                    false,
+                ),
             ];
         }
         return vec![
-            RdpAuthAttempt::credssp("CredSSP/NTLM (UPN)", user, None, false),
-            RdpAuthAttempt::credssp("CredSSP/SPNEGO (UPN)", user, None, true),
+            RdpAuthAttempt::credssp("CredSSP/NTLM+CBT (UPN)", user, None, false, true),
+            RdpAuthAttempt::credssp("CredSSP/SPNEGO+CBT (UPN)", user, None, true, true),
             RdpAuthAttempt::credssp(
-                "CredSSP/NTLM (MicrosoftAccount)",
+                "CredSSP/NTLM+CBT (MicrosoftAccount)",
                 user,
                 Some("MicrosoftAccount"),
                 false,
+                true,
             ),
             RdpAuthAttempt::credssp(
-                "CredSSP/SPNEGO (MicrosoftAccount)",
+                "CredSSP/SPNEGO+CBT (MicrosoftAccount)",
                 user,
                 Some("MicrosoftAccount"),
                 true,
+                true,
             ),
+            RdpAuthAttempt::credssp("CredSSP/NTLM no-CBT (UPN)", user, None, false, false),
         ];
     }
 
     vec![
-        RdpAuthAttempt::credssp("CredSSP/NTLM", user, None, false),
-        RdpAuthAttempt::credssp("CredSSP/SPNEGO", user, None, true),
+        RdpAuthAttempt::credssp("CredSSP/NTLM+CBT", user, None, false, true),
+        RdpAuthAttempt::credssp("CredSSP/SPNEGO+CBT", user, None, true, true),
+        RdpAuthAttempt::credssp_server_domain("CredSSP/NTLM+CBT (ServerDomain)", user),
+        RdpAuthAttempt::credssp("CredSSP/NTLM no-CBT", user, None, false, false),
     ]
 }
 
 fn build_tls_fallback_attempt(raw_username: &str, raw_domain: Option<&str>) -> RdpAuthAttempt {
     let user = raw_username.trim();
+    if let Some((qdom, qacct)) = split_down_level_username(user) {
+        return RdpAuthAttempt::tls_only(
+            "TLS fallback (PROTOCOL_SSL)",
+            qacct,
+            (!qdom.is_empty()).then(|| qdom.to_owned()),
+        );
+    }
     let dom = raw_domain
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let effective_dom =
-        if dom.is_none() && !user.contains('\\') && is_consumer_microsoft_account(user) {
-            Some("MicrosoftAccount".to_owned())
-        } else {
-            dom
-        };
+    let effective_dom = if dom.is_none() && is_consumer_microsoft_account(user) {
+        Some("MicrosoftAccount".to_owned())
+    } else {
+        dom
+    };
     RdpAuthAttempt::tls_only("TLS fallback (PROTOCOL_SSL)", user, effective_dom)
 }
 
@@ -1030,13 +1094,14 @@ fn format_rdp_failure_summary(
     params: &RdpConnectParams,
     traces: &[String],
     fallback_note: Option<&str>,
+    wire_diag: Option<&str>,
 ) -> String {
     let pw_state = if params.password.is_empty() {
         "empty"
     } else {
         "saved"
     };
-    let mut lines = Vec::with_capacity(traces.len() + 3);
+    let mut lines = Vec::with_capacity(traces.len() + 5);
     if let Some(first) = traces.first() {
         lines.push(first.clone());
     }
@@ -1049,6 +1114,10 @@ fn format_rdp_failure_summary(
     }
     if let Some(note) = fallback_note {
         lines.push(format!("  • {note}"));
+    }
+    if let Some(diag) = wire_diag {
+        lines.push(String::new());
+        lines.push(format!("Server NTLM_CHALLENGE: {diag}"));
     }
     let joined = lines.join("\n");
     enrich_rdp_auth_hint(params, &joined)
@@ -1088,6 +1157,7 @@ async fn establish_rdp_connection(
     local_clip_text: &Arc<Mutex<Option<String>>>,
     clip_tx: mpsc::UnboundedSender<ClipboardMessage>,
     cert_fingerprint: &Arc<Mutex<Option<String>>>,
+    wire_diag_slot: &mut Option<String>,
 ) -> std::result::Result<(TokioFramed<RdpTransport>, ConnectionResult), (bool, TermBaseError)> {
     let port = if params.port == 0 {
         DEFAULT_RDP_PORT
@@ -1164,7 +1234,7 @@ async fn establish_rdp_connection(
             if selected_protocol.is_standard_rdp_security()
     );
 
-    let (transport, server_public_key) = if is_standard_sec {
+    let (mut transport, server_public_key, channel_binding) = if is_standard_sec {
         if !params.config.allow_standard_security {
             return Err((
                 false,
@@ -1173,7 +1243,7 @@ async fn establish_rdp_connection(
                 ),
             ));
         }
-        (RdpTransport::Plain(initial_stream), Vec::new())
+        (RdpTransport::Plain(initial_stream), Vec::new(), None)
     } else {
         let kh_store = Arc::new(Mutex::new(
             RdpKnownHostsStore::load(known_hosts_path).unwrap_or_default(),
@@ -1243,64 +1313,56 @@ async fn establish_rdp_connection(
                 )
             })?
             .to_owned();
-        (RdpTransport::Tls(Box::new(tls_stream)), spki_bytes)
+        let cbt = credssp_ntlm::compute_tls_server_end_point_cbt(&cert).ok();
+        (RdpTransport::Tls(Box::new(tls_stream)), spki_bytes, cbt)
     };
 
     let _ = CertificateValidation::Strict;
 
     let _upgraded = mark_as_upgraded(should_upgrade, &mut connector);
-    let mut framed = TokioFramed::new(transport);
-    let mut buf = WriteBuf::new();
 
     if connector.should_perform_credssp() {
-        let auth_mode = if attempt.use_spnego {
-            CredsspAuth::Negotiate(None)
-        } else {
-            CredsspAuth::Ntlm
+        let expect_early_user_auth = matches!(
+            &connector.state,
+            ClientConnectorState::Credssp { selected_protocol }
+                if selected_protocol.contains(SecurityProtocol::HYBRID_EX)
+        );
+        let credssp_params = credssp_ntlm::CredsspNtlmParams {
+            target_host: &params.host,
+            username: &attempt.username,
+            domain: attempt.domain.as_deref(),
+            use_server_domain: attempt.use_server_domain,
+            password: &params.password,
+            server_public_key: &server_public_key,
+            channel_binding: attempt
+                .include_cbt
+                .then_some(channel_binding.as_ref())
+                .flatten(),
+            include_target_name: attempt.include_target_name,
+            use_spnego: attempt.use_spnego,
+            expect_early_user_auth,
         };
-        let (sequence, ts_request) = CredsspSequence::init_for_connector(
-            &connector,
-            params.host.clone().into(),
-            server_public_key,
-            auth_mode,
-        )
-        .map_err(|e| {
-            (
-                true,
-                rdp_err(format!(
-                    "RDP CredSSP init failed: {}",
-                    format_error_chain(&e)
-                )),
-            )
-        })?;
-        let mut net_client = OfflineNetworkClient;
-        let finished_seq = perform_credssp_with_context(
-            &mut framed,
-            &mut net_client,
-            &mut buf,
-            sequence,
-            ts_request,
-        )
-        .await
-        .map_err(|e| {
-            (
-                true,
-                rdp_err(format!(
-                    "RDP CredSSP authentication failed: {}",
-                    format_error_chain(&e)
-                )),
-            )
-        })?;
-        connector.complete_credssp(finished_seq).map_err(|e| {
-            (
-                true,
-                rdp_err(format!(
-                    "RDP CredSSP completion failed: {}",
-                    format_error_chain(&e)
-                )),
-            )
-        })?;
+        match credssp_ntlm::perform_credssp_ntlm(&mut transport, &credssp_params).await {
+            Ok(_diag) => {
+                connector.mark_credssp_as_done();
+            }
+            Err(boxed) => {
+                let (msg, diag) = *boxed;
+                if wire_diag_slot.is_none()
+                    && let Some(summary) = diag.format_summary()
+                {
+                    *wire_diag_slot = Some(summary);
+                }
+                return Err((
+                    true,
+                    rdp_err(format!("RDP CredSSP authentication failed: {msg}")),
+                ));
+            }
+        }
     }
+
+    let mut framed = TokioFramed::new(transport);
+    let mut buf = WriteBuf::new();
 
     let outcome = loop {
         if connector.should_perform_multitransport() {
@@ -1381,6 +1443,7 @@ async fn run_rdp_loop(
     );
 
     let mut attempt_traces: Vec<String> = Vec::new();
+    let mut wire_diag: Option<String> = None;
     let mut had_retryable_auth_failure = false;
     let mut established: Option<(
         TokioFramed<RdpTransport>,
@@ -1400,6 +1463,7 @@ async fn run_rdp_loop(
             &local_clip_text,
             clip_tx,
             &cert_fingerprint,
+            &mut wire_diag,
         )
         .await
         {
@@ -1440,6 +1504,7 @@ async fn run_rdp_loop(
             &local_clip_text,
             clip_tx,
             &cert_fingerprint,
+            &mut wire_diag,
         )
         .await
         {
@@ -1463,6 +1528,7 @@ async fn run_rdp_loop(
             &params,
             &attempt_traces,
             fallback_note.as_deref(),
+            wire_diag.as_deref(),
         )));
     };
 
@@ -1712,26 +1778,33 @@ mod tests {
     }
 
     #[test]
-    fn microsoft_account_credentials_try_raw_ntlm_upn_and_spnego_and_tls_fallback() {
+    fn microsoft_account_credentials_try_cbt_ntlm_upn_spnego_server_domain_and_no_cbt() {
         let attempts = build_rdp_auth_attempts("user@hotmail.com", None, true);
-        assert_eq!(attempts.len(), 4);
+        assert_eq!(attempts.len(), 7);
         assert_eq!(attempts[0].domain.as_deref(), Some("MicrosoftAccount"));
         assert!(!attempts[0].use_spnego);
+        assert!(attempts[0].include_cbt);
+        assert!(attempts[0].include_target_name);
         assert_eq!(attempts[1].domain, None);
         assert!(!attempts[1].use_spnego);
+        assert!(attempts[1].include_cbt);
         assert_eq!(attempts[2].domain.as_deref(), Some("MicrosoftAccount"));
         assert!(attempts[2].use_spnego);
         assert_eq!(attempts[3].domain, None);
         assert!(attempts[3].use_spnego);
+        assert_eq!(attempts[4].domain.as_deref(), Some("MICROSOFTACCOUNT"));
+        assert!(attempts[5].use_server_domain);
+        assert!(!attempts[6].include_cbt);
 
         let fallback = build_tls_fallback_attempt("user@hotmail.com", None);
         assert!(!fallback.enable_nla);
         assert_eq!(fallback.domain.as_deref(), Some("MicrosoftAccount"));
 
-        // Already-qualified username must not double-apply domain.
+        // Already-qualified username splits cleanly without duplicating domain.
         let qualified =
             build_rdp_auth_attempts("MicrosoftAccount\\user@hotmail.com", Some("IGNORED"), true);
-        assert_eq!(qualified[0].domain, None);
-        assert_eq!(qualified[0].username, "MicrosoftAccount\\user@hotmail.com");
+        assert_eq!(qualified[0].domain.as_deref(), Some("MicrosoftAccount"));
+        assert_eq!(qualified[0].username, "user@hotmail.com");
+        assert!(qualified[0].include_cbt);
     }
 }

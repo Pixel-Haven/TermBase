@@ -1,11 +1,11 @@
 d97fb64c58c0bb619e8e1873e7622f2d4bc7b2583a9fc7d924d93f185e446df6  TermBase-0.1.0-linux-amd64.tar.gz
 d12871d4f5071f3e5f4898441c65213de38fc7226f6575f9de7432c5f2734ccb  TermBase-0.1.0-linux-arm64.tar.gz
-91dc390b99045f6eb58dd8ff317120970c071f2bfbddc268478595664ef69b2e  TermBase-0.1.0-macos-arm64.dmg
-3ca1dfbbee173eb3ee9ef9d7214758f7dde06b975a58214e3cabe23634afc737  TermBase-0.1.0-macos-arm64.zip
+6780e15f0160ec8fa1d7b0f65105a3f4e6943afc3564d7207d711d21579a1d40  TermBase-0.1.0-macos-arm64.dmg
+e13263a06b7f98c2b8b43512fdf772c64932b77cea6081777f58de540ff009e6  TermBase-0.1.0-macos-arm64.zip
 66031357792fe5a40859f27cc6ff57c01081e48421b5d14be65cd0b24f062b3b  TermBase-0.1.0-windows-x86_64.zip
 782718e0c4ca2ed457ed23f88d11559ab1ef6fe7c3c141ae2bfd2f5a8023d12e  termbase-cli-0.1.0-linux-amd64.tar.gz
 4de72502f65bc4773d6670f92954c74f946a2a0bdec15f7eb7eaa5dee49fd384  termbase-cli-0.1.0-linux-arm64.tar.gz
-a3e121f63a5fd393449b32fcd0abc4a64c3ddd67fcf927cb8494cf988063e026  termbase-cli-0.1.0-macos-arm64.tar.gz
+5883a864ca13f1a8bd5271e7de6a9f7c3b9439ee05d07574f05248133f8d034c  termbase-cli-0.1.0-macos-arm64.tar.gz
 86661d972a1db55dda18dea3d9d8e08712d2b4dc01864893263ae25d552eed2e  termbase-cli-0.1.0-windows-x86_64.zip
 96c9ea244ede222af33d8728b17d1d094c62a08f371cb248deca131a46673523  termbase-cloud-0.1.0-linux-amd64.tar.gz
 6999d82f37556f50b577466f22aceac670fe407424b6168252cfe935edf9aa63  termbase-cloud-0.1.0-linux-arm64.tar.gz

@@ -2,8 +2,8 @@
   "version": "0.1.0",
   "latest_version": "0.1.0",
   "build_number": 10,
-  "commit": "248ba28",
-  "built_at": "2026-12-22T17:00:00Z",
+  "commit": "83fc5b7",
+  "built_at": "2026-12-22T17:15:18Z",
   "release_notes": "TermBase v0.1.0 (build 10): replaced OS keychain dependency with TermBase's own self-contained AES-256-GCM encrypted secret vault (with silent one-time migration of existing credentials), added Duplicate Connection (including encrypted credentials) across macOS/Linux/Windows, added full right-click context menus on empty canvas areas and host/folder/keychain items, and added drag-and-drop into folders/breadcrumbs with Ctrl + Drag/Drop to duplicate directly into a target folder.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
@@ -14,9 +14,9 @@
       "arch": "amd64",
       "kind": "desktop",
       "label": "Linux x86_64 GTK 4 Workbench + CLI (.tar.gz)",
-      "size_bytes": 11538668,
-      "size_human": "11.0 MB",
-      "sha256": "d97fb64c58c0bb619e8e1873e7622f2d4bc7b2583a9fc7d924d93f185e446df6"
+      "size_bytes": 11003660,
+      "size_human": "10.5 MB",
+      "sha256": "23cbf7dbb14a477e713fd0f8fa5bd1666cfb6de85f085f294cc33bb938957d05"
     },
     {
       "filename": "TermBase-0.1.0-linux-arm64.tar.gz",
@@ -25,9 +25,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "Linux ARM64 GTK 4 Workbench + CLI (.tar.gz)",
-      "size_bytes": 11336779,
-      "size_human": "10.8 MB",
-      "sha256": "d12871d4f5071f3e5f4898441c65213de38fc7226f6575f9de7432c5f2734ccb"
+      "size_bytes": 10750924,
+      "size_human": "10.3 MB",
+      "sha256": "4f5a24513003a60cc9f7f25b492cd73ecc53564a79861216b7af1429a903e129"
     },
     {
       "filename": "TermBase-0.1.0-macos-arm64.dmg",
@@ -58,9 +58,9 @@
       "arch": "x64",
       "kind": "desktop",
       "label": "Windows x64 Native WinUI 3 Workbench + CLI (.zip)",
-      "size_bytes": 79237533,
-      "size_human": "75.6 MB",
-      "sha256": "66031357792fe5a40859f27cc6ff57c01081e48421b5d14be65cd0b24f062b3b"
+      "size_bytes": 78373707,
+      "size_human": "74.7 MB",
+      "sha256": "5aa542e30283f91cee5e2f0fce6862aed372dbe973c734b8d3a8d1335b3947c6"
     },
     {
       "filename": "termbase-cli-0.1.0-linux-amd64.tar.gz",
@@ -69,9 +69,9 @@
       "arch": "amd64",
       "kind": "cli",
       "label": "Linux x86_64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 5446219,
-      "size_human": "5.2 MB",
-      "sha256": "782718e0c4ca2ed457ed23f88d11559ab1ef6fe7c3c141ae2bfd2f5a8023d12e"
+      "size_bytes": 5551026,
+      "size_human": "5.3 MB",
+      "sha256": "56cb01c1c42f96886f40b17b505f6fb03b644f96b3cea02f2bd31734bd10dbea"
     },
     {
       "filename": "termbase-cli-0.1.0-linux-arm64.tar.gz",
@@ -80,9 +80,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "Linux ARM64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 5358680,
-      "size_human": "5.1 MB",
-      "sha256": "4de72502f65bc4773d6670f92954c74f946a2a0bdec15f7eb7eaa5dee49fd384"
+      "size_bytes": 5458346,
+      "size_human": "5.2 MB",
+      "sha256": "6294a42e2d8422a499bca2b0458f12608735a09932a5a013c355f7516fd47283"
     },
     {
       "filename": "termbase-cli-0.1.0-macos-arm64.tar.gz",
@@ -93,7 +93,7 @@
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
       "size_bytes": 4882929,
       "size_human": "4.7 MB",
-      "sha256": "0dda636a8bcd12c537200e6833c1cfe859e22a05bb7de88727422e374e5866541"
+      "sha256": "0dda636a8bcd12c537200e6833c1cfe859e22a05bb7de88727422e374e84d147"
     },
     {
       "filename": "termbase-cli-0.1.0-windows-x86_64.zip",
@@ -102,9 +102,9 @@
       "arch": "x64",
       "kind": "cli",
       "label": "Windows x64 CLI, MCP Server & tb_ffi.dll (.zip)",
-      "size_bytes": 12134239,
-      "size_human": "11.6 MB",
-      "sha256": "86661d972a1db55dda18dea3d9d8e08712d2b4dc01864893263ae25d552eed2e"
+      "size_bytes": 11243986,
+      "size_human": "10.7 MB",
+      "sha256": "3c2f777b76fbdc918c6d1f223be37f51e1b5307acbabca2de69d97dd9eccaed7"
     },
     {
       "filename": "termbase-cloud-0.1.0-linux-amd64.tar.gz",

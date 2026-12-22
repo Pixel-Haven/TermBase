@@ -358,7 +358,7 @@ struct HostEditorSheet: View {
                             Text(vaultScope == sc ? "✓ Org: \(org.name)" : "Org: \(org.name)")
                         }
                     }
-                    ForEach(state.orgTeams) { team in
+                    ForEach(state.allTeams.isEmpty ? state.orgTeams : state.allTeams) { team in
                         let sc = "team:\(team.id)"
                         Button {
                             vaultScope = sc
@@ -980,7 +980,7 @@ struct HostEditorSheet: View {
         if scope.hasPrefix("org:"), let org = state.orgs.first(where: { "org:\($0.id)" == scope }) {
             return "Org: \(org.name)"
         }
-        if scope.hasPrefix("team:"), let team = state.orgTeams.first(where: { "team:\($0.id)" == scope }) {
+        if scope.hasPrefix("team:"), let team = (state.allTeams.isEmpty ? state.orgTeams : state.allTeams).first(where: { "team:\($0.id)" == scope }) {
             return "Team: \(team.name)"
         }
         return scope
@@ -1177,15 +1177,67 @@ struct CommandPaletteSheet: View {
                     if !matchedHosts.isEmpty {
                         sectionLabel("Hosts")
                         ForEach(matchedHosts) { host in
-                            TBPaletteRow(
-                                title: host.label,
-                                subtitle: host.address,
-                                icon: host.protocolKind.systemImage,
-                                shortcut: host.protocolKind.badgeCode,
-                                palette: p
-                            ) {
-                                state.openHostTab(host)
-                                dismiss()
+                            HStack(spacing: 8) {
+                                TBPaletteRow(
+                                    title: host.label,
+                                    subtitle: "\(host.username.isEmpty ? NSUserName() : host.username)@\(host.address)\(host.port > 0 ? ":\(host.port)" : "")",
+                                    icon: host.protocolKind.systemImage,
+                                    shortcut: nil,
+                                    palette: p
+                                ) {
+                                    state.selectedHostID = host.id
+                                    state.inspectingHost = host
+                                    dismiss()
+                                }
+                                HStack(spacing: 4) {
+                                    TBChromeIconButton(
+                                        systemImage: "info.circle",
+                                        tooltip: "View Host Details",
+                                        palette: p,
+                                        width: 26,
+                                        height: 24,
+                                        iconSize: 11
+                                    ) {
+                                        state.inspectingHost = host
+                                        dismiss()
+                                    }
+                                    TBChromeIconButton(
+                                        systemImage: "slider.horizontal.3",
+                                        tooltip: "Edit Host",
+                                        palette: p,
+                                        width: 26,
+                                        height: 24,
+                                        iconSize: 10.5
+                                    ) {
+                                        state.editingHost = host
+                                        state.newHostSheetVisible = true
+                                        dismiss()
+                                    }
+                                    TBChromeIconButton(
+                                        systemImage: "trash",
+                                        tooltip: "Delete Host",
+                                        palette: p,
+                                        accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                                        width: 26,
+                                        height: 24,
+                                        iconSize: 10.5
+                                    ) {
+                                        state.deleteHost(id: host.id)
+                                    }
+                                    TBAccentIconButton(
+                                        systemImage: "play.fill",
+                                        tooltip: "Connect to \(host.label)",
+                                        accent: host.environment == .production ? host.environment.accentHex.swiftUIColor : p.brandEmerald.swiftUIColor,
+                                        foreground: host.environment == .production ? .white : Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0),
+                                        width: 28,
+                                        height: 24,
+                                        iconSize: 10
+                                    ) {
+                                        state.openHostTab(host)
+                                        dismiss()
+                                    }
+                                }
+                                .padding(.trailing, 6)
                             }
                         }
                     }
@@ -1392,7 +1444,7 @@ struct AiComposerSheet: View {
             }
 
             if state.aiProvider != "cloudflare" && state.aiProvider != "ollama" {
-                TBTextInputField(placeholder: "API Key (saved securely in Keychain)", text: $apiKey, icon: "key.fill", isSecure: true, palette: p)
+                TBTextInputField(placeholder: "API Key (encrypted in TermBase AES-256-GCM Vault)", text: $apiKey, icon: "key.fill", isSecure: true, palette: p)
             } else if state.aiProvider == "ollama" {
                 TBTextInputField(placeholder: "http://127.0.0.1:11434", text: $state.aiBaseUrl, icon: "network", mono: true, palette: p)
             }

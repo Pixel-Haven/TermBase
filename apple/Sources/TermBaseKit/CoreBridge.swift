@@ -553,12 +553,21 @@ public enum NativeSerial {
 
 /// Real SFTP operations via Rust `tb-sftp`.
 public enum NativeSFTP {
-    public static func listDir(host: String, port: UInt16, username: String, password: String?, remotePath: String) -> Result<[SftpEntryItem], Error> {
+    public static func listDir(
+        host: String,
+        port: UInt16,
+        username: String,
+        password: String?,
+        keyPem: String? = nil,
+        remotePath: String
+    ) -> Result<[SftpEntryItem], Error> {
         let raw = host.withCString { cHost in
             username.withCString { cUser in
                 withOptionalCString(password) { cPass in
-                    remotePath.withCString { cPath in
-                        consumeCString(tb_sftp_list_json(cHost, port, cUser, cPass, cPath))
+                    withOptionalCString(keyPem) { cPem in
+                        remotePath.withCString { cPath in
+                            consumeCString(tb_sftp_list_auth_json(cHost, port, cUser, cPass, cPem, cPath))
+                        }
                     }
                 }
             }
@@ -618,6 +627,20 @@ public enum NativeSFTP {
             return .failure(NSError(domain: "TermBase.SFTP", code: 4, userInfo: [NSLocalizedDescriptionKey: msg]))
         }
         return .success(())
+    }
+}
+
+/// Pure-Rust OpenSSH Ed25519 keypair generator (`tb-ssh`) for TermBase's Keychain vault.
+public enum NativeSSHKeygen {
+    public static func generateEd25519(comment: String = "termbase") -> (privateKeyPem: String, publicKeyOpenSSH: String, fingerprint: String)? {
+        let raw = withOptionalCString(comment) { consumeCString(tb_ssh_keygen_ed25519_json($0)) }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) == true,
+              let pem = dict["private_key_pem"] as? String,
+              let pub = dict["public_key_openssh"] as? String,
+              let fp = dict["fingerprint"] as? String
+        else { return nil }
+        return (pem, pub, fp)
     }
 }
 

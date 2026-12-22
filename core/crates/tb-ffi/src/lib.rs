@@ -515,6 +515,62 @@ pub unsafe extern "C" fn tb_ssh_exec_json(
     }
 }
 
+/// Lists a remote directory over real SFTP (`tb-sftp`) using password or SSH private key auth.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_sftp_list_auth_json(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    remote_path_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(host), Some(user), Some(path)) = (
+        c_str_to_rust(host_utf8),
+        c_str_to_rust(user_utf8),
+        c_str_to_rust(remote_path_utf8),
+    ) else {
+        return err_json("host, user, and path are required");
+    };
+    let auth = build_ssh_auth(password_utf8, key_pem_utf8);
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let kh_path = default_vault_path().with_file_name("known_hosts.json");
+    let store = Arc::new(tokio::sync::Mutex::new(
+        KnownHostsStore::load(&kh_path).unwrap_or_default(),
+    ));
+    let res = rt.block_on(async {
+        let ssh = SshClient::connect(
+            SshConnectParams {
+                host,
+                port: if port == 0 { 22 } else { port },
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            Arc::clone(&store),
+        )
+        .await?;
+        let sftp = SftpClient::open(&ssh).await?;
+        let entries = sftp.list_dir(&path).await?;
+        let _ = sftp.close().await;
+        let _ = ssh.disconnect().await;
+        Ok::<_, tb_core::TermBaseError>(entries)
+    });
+    if let Ok(guard) = store.try_lock() {
+        let _ = guard.save(&kh_path);
+    }
+    match res {
+        Ok(entries) => rust_to_c_string(json!({ "ok": true, "entries": entries }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
 /// Lists a remote directory over real SFTP (`tb-sftp`) and returns JSON entries.
 ///
 /// # Safety
@@ -527,42 +583,35 @@ pub unsafe extern "C" fn tb_sftp_list_json(
     password_utf8: *const c_char,
     remote_path_utf8: *const c_char,
 ) -> *mut c_char {
-    let (Some(host), Some(user), Some(path)) = (
-        c_str_to_rust(host_utf8),
-        c_str_to_rust(user_utf8),
-        c_str_to_rust(remote_path_utf8),
-    ) else {
-        return err_json("host, user, and path are required");
-    };
-    let auth = match c_str_to_rust(password_utf8) {
-        Some(pw) if !pw.is_empty() => SshAuth::Password(Zeroizing::new(pw)),
-        _ => SshAuth::None,
-    };
-    let Some(rt) = shared_runtime() else {
-        return err_json("tokio runtime unavailable");
-    };
-    let store = Arc::new(tokio::sync::Mutex::new(KnownHostsStore::default()));
-    let res = rt.block_on(async {
-        let ssh = SshClient::connect(
-            SshConnectParams {
-                host,
-                port: if port == 0 { 22 } else { port },
-                username: user,
-                auth,
-                accept_new_host_key: true,
-                timeout: Duration::from_secs(20),
-            },
-            store,
+    unsafe {
+        tb_sftp_list_auth_json(
+            host_utf8,
+            port,
+            user_utf8,
+            password_utf8,
+            ptr::null(),
+            remote_path_utf8,
         )
-        .await?;
-        let sftp = SftpClient::open(&ssh).await?;
-        let entries = sftp.list_dir(&path).await?;
-        let _ = sftp.close().await;
-        let _ = ssh.disconnect().await;
-        Ok::<_, tb_core::TermBaseError>(entries)
-    });
-    match res {
-        Ok(entries) => rust_to_c_string(json!({ "ok": true, "entries": entries }).to_string()),
+    }
+}
+
+/// Generates a fresh OpenSSH Ed25519 keypair in pure Rust for TermBase's Keychain vault.
+///
+/// # Safety
+/// `comment_utf8` may be null or a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_ssh_keygen_ed25519_json(comment_utf8: *const c_char) -> *mut c_char {
+    let comment = c_str_to_rust(comment_utf8).unwrap_or_default();
+    match tb_ssh::generate_ed25519_keypair(&comment) {
+        Ok(kp) => rust_to_c_string(
+            json!({
+                "ok": true,
+                "private_key_pem": kp.private_key_pem.as_str(),
+                "public_key_openssh": kp.public_key_openssh,
+                "fingerprint": kp.fingerprint_sha256,
+            })
+            .to_string(),
+        ),
         Err(e) => err_json(e),
     }
 }

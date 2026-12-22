@@ -6,9 +6,9 @@ use tb_account::PkceRequest;
 use tb_ai::{AiRequestConfig, ShellComposeRequest, ShellComposeResponse, compose_shell_command};
 use tb_cloud_api::{CloudApiClient, OtaUpdateCheckResponse};
 use tb_core::{
-    CORE_VERSION, DEFAULT_CLOUD_API_ORIGIN, EnvironmentTier, Group, Host, Protocol, SafeModeLevel,
-    Snippet, ThemeVariant, TunnelDirection, TunnelRule, Vault, VaultRole, VaultScope,
-    VaultSyncPolicy,
+    CORE_VERSION, DEFAULT_CLOUD_API_ORIGIN, EnvironmentTier, Group, Host, KeyKind, KeychainItem,
+    PaneNode, Protocol, SafeModeLevel, Snippet, SplitAxis, ThemeVariant, TunnelDirection,
+    TunnelRule, Vault, VaultRole, VaultScope, VaultSyncPolicy, WorkspaceLayout,
 };
 use tb_import::{ImportSourceFormat, parse_import};
 use tb_safemode::{SafeModeGuard, SafeModeVerdict};
@@ -235,7 +235,7 @@ impl LinuxWorkbenchState {
         } else {
             (Vec::new(), Vec::new())
         };
-        Self {
+        let mut wb = Self {
             vault_path,
             doc,
             theme,
@@ -248,7 +248,9 @@ impl LinuxWorkbenchState {
             orgs: cached_orgs,
             teams: cached_teams,
             sync_scopes: Vec::new(),
-        }
+        };
+        let _ = wb.promote_direct_host_secrets_into_keychain();
+        wb
     }
 
     fn load_cached_cloud_orgs(
@@ -462,10 +464,63 @@ impl LinuxWorkbenchState {
         save_vault_atomic(&self.vault_path, &self.doc)
     }
 
+    /// Adds or updates a host connection (and optional password/PEM inside TermBase's Keychain) and persists atomically.
+    pub fn upsert_host(
+        &mut self,
+        mut host: Host,
+        password: Option<&str>,
+        key_pem: Option<&str>,
+    ) -> tb_core::Result<()> {
+        if let Some(pw) = password.filter(|s| !s.is_empty()) {
+            let username = host.username.clone().unwrap_or_default();
+            let kc_id = self.find_or_create_keychain_identity(
+                KeyKind::Password,
+                &username,
+                &host.label,
+                pw,
+                &host.vault_id,
+            )?;
+            host.keychain_item_id = Some(kc_id);
+            let _ = delete_local_secret(
+                &self.vault_path,
+                "host-secrets",
+                &format!("host:{}:password", host.id),
+            );
+        }
+        if let Some(pem) = key_pem.filter(|s| !s.is_empty()) {
+            let username = host.username.clone().unwrap_or_default();
+            let kind = if pem.contains("RSA PRIVATE KEY") {
+                KeyKind::Rsa
+            } else if pem.contains("EC PRIVATE KEY") {
+                KeyKind::Ecdsa
+            } else {
+                KeyKind::Ed25519
+            };
+            let kc_id = self.find_or_create_keychain_identity(
+                kind,
+                &username,
+                &host.label,
+                pem,
+                &host.vault_id,
+            )?;
+            host.keychain_item_id = Some(kc_id);
+            let _ = delete_local_secret(
+                &self.vault_path,
+                "host-secrets",
+                &format!("host:{}:key", host.id),
+            );
+        }
+        if let Some(existing) = self.doc.hosts.iter_mut().find(|h| h.id == host.id) {
+            *existing = host;
+        } else {
+            self.doc.hosts.push(host);
+        }
+        self.save()
+    }
+
     /// Adds a host connection and persists atomically.
     pub fn add_host(&mut self, host: Host) -> tb_core::Result<()> {
-        self.doc.hosts.push(host);
-        self.save()
+        self.upsert_host(host, None, None)
     }
 
     /// Stores a host secret inside TermBase's self-contained AES-256-GCM vault.
@@ -478,16 +533,393 @@ impl LinuxWorkbenchState {
         )
     }
 
-    /// Loads a host password from TermBase's self-contained AES-256-GCM vault.
+    /// Loads a host password from TermBase's self-contained AES-256-GCM vault (or linked Keychain identity).
     pub fn host_password(&self, host_id: &str) -> Option<String> {
-        load_local_secret(
+        if let Some(direct) = load_local_secret(
             &self.vault_path,
             "host-secrets",
             &format!("host:{host_id}:password"),
         )
         .ok()
         .flatten()
+        {
+            return Some((*direct).clone());
+        }
+        let host = self.doc.hosts.iter().find(|h| h.id == host_id)?;
+        let kc_id = host.keychain_item_id.as_deref()?;
+        let item = self.doc.keychain_items.iter().find(|k| k.id == kc_id)?;
+        if item.kind != KeyKind::Password {
+            return None;
+        }
+        self.keychain_secret(kc_id)
+    }
+
+    /// Loads a host SSH private key PEM from TermBase's self-contained AES-256-GCM vault (or linked Keychain identity).
+    pub fn host_key_pem(&self, host_id: &str) -> Option<String> {
+        if let Some(direct) = load_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("host:{host_id}:key"),
+        )
+        .ok()
+        .flatten()
+        {
+            return Some((*direct).clone());
+        }
+        let host = self.doc.hosts.iter().find(|h| h.id == host_id)?;
+        let kc_id = host.keychain_item_id.as_deref()?;
+        let item = self.doc.keychain_items.iter().find(|k| k.id == kc_id)?;
+        if item.kind == KeyKind::Password {
+            return None;
+        }
+        self.keychain_secret(kc_id)
+    }
+
+    fn next_unique_id(prefix: &str, existing_count: usize) -> String {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        format!("{prefix}-{nanos:x}-{existing_count}")
+    }
+
+    fn find_or_create_keychain_identity(
+        &mut self,
+        kind: KeyKind,
+        username: &str,
+        fallback_label: &str,
+        secret: &str,
+        vault_id: &str,
+    ) -> tb_core::Result<String> {
+        for item in &self.doc.keychain_items {
+            let item_user = item.default_username.as_deref().unwrap_or("");
+            if item.kind == kind
+                && item_user.eq_ignore_ascii_case(username)
+                && self.keychain_secret(&item.id).as_deref() == Some(secret)
+            {
+                return Ok(item.id.clone());
+            }
+        }
+        let kind_label = match kind {
+            KeyKind::Password => "Password",
+            KeyKind::Ed25519 => "ED25519",
+            KeyKind::Rsa => "RSA",
+            KeyKind::Ecdsa => "ECDSA",
+            KeyKind::OpenSshCertificate => "CERT",
+            KeyKind::Fido2HardwareKey => "FIDO2",
+            KeyKind::AppleSecureEnclave => "SE",
+        };
+        let base = if username.is_empty() {
+            format!("{fallback_label} ({kind_label})")
+        } else {
+            format!("{username} ({kind_label})")
+        };
+        let mut label = base.clone();
+        let mut n = 2usize;
+        while self
+            .doc
+            .keychain_items
+            .iter()
+            .any(|k| k.label.eq_ignore_ascii_case(&label))
+        {
+            label = format!("{base} {n}");
+            n += 1;
+        }
+        let id = Self::next_unique_id("kc", self.doc.keychain_items.len());
+        save_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("key:{id}"),
+            secret,
+        )?;
+        self.doc.keychain_items.push(KeychainItem {
+            id: id.clone(),
+            vault_id: if vault_id.is_empty() {
+                "personal".to_owned()
+            } else {
+                vault_id.to_owned()
+            },
+            label,
+            kind,
+            default_username: (!username.is_empty()).then(|| username.to_owned()),
+            public_key_fingerprint: None,
+            public_key_openssh: None,
+            hardware_backed: false,
+            local_secret_handle: None,
+        });
+        Ok(id)
+    }
+
+    /// Promotes any standalone direct host secrets into visible reusable TermBase Keychain identities.
+    pub fn promote_direct_host_secrets_into_keychain(&mut self) -> usize {
+        let mut promoted = 0usize;
+        let host_snapshot: Vec<(String, String, String, String, Option<String>)> = self
+            .doc
+            .hosts
+            .iter()
+            .map(|h| {
+                (
+                    h.id.clone(),
+                    h.label.clone(),
+                    h.username.clone().unwrap_or_default(),
+                    h.vault_id.clone(),
+                    h.keychain_item_id.clone(),
+                )
+            })
+            .collect();
+        for (hid, hlabel, huser, hvault, existing_kc) in host_snapshot {
+            let has_valid = existing_kc
+                .as_deref()
+                .is_some_and(|kid| self.doc.keychain_items.iter().any(|k| k.id == kid));
+            if has_valid {
+                continue;
+            }
+            let pw_acct = format!("host:{hid}:password");
+            if let Ok(Some(pw)) = load_local_secret(&self.vault_path, "host-secrets", &pw_acct)
+                && !pw.is_empty()
+                && let Ok(kc_id) = self.find_or_create_keychain_identity(
+                    KeyKind::Password,
+                    &huser,
+                    &hlabel,
+                    &pw,
+                    &hvault,
+                )
+            {
+                if let Some(h) = self.doc.hosts.iter_mut().find(|h| h.id == hid) {
+                    h.keychain_item_id = Some(kc_id);
+                }
+                let _ = delete_local_secret(&self.vault_path, "host-secrets", &pw_acct);
+                promoted += 1;
+                continue;
+            }
+            let key_acct = format!("host:{hid}:key");
+            if let Ok(Some(pem)) = load_local_secret(&self.vault_path, "host-secrets", &key_acct)
+                && !pem.is_empty()
+            {
+                let kind = if pem.contains("RSA PRIVATE KEY") {
+                    KeyKind::Rsa
+                } else if pem.contains("EC PRIVATE KEY") {
+                    KeyKind::Ecdsa
+                } else {
+                    KeyKind::Ed25519
+                };
+                if let Ok(kc_id) =
+                    self.find_or_create_keychain_identity(kind, &huser, &hlabel, &pem, &hvault)
+                {
+                    if let Some(h) = self.doc.hosts.iter_mut().find(|h| h.id == hid) {
+                        h.keychain_item_id = Some(kc_id);
+                    }
+                    let _ = delete_local_secret(&self.vault_path, "host-secrets", &key_acct);
+                    promoted += 1;
+                }
+            }
+        }
+        if promoted > 0 {
+            let _ = self.save();
+        }
+        promoted
+    }
+
+    /// Reads an encrypted Keychain identity secret from TermBase's own AES-256-GCM vault.
+    pub fn keychain_secret(&self, keychain_id: &str) -> Option<String> {
+        load_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("key:{keychain_id}"),
+        )
+        .ok()
+        .flatten()
         .map(|z| (*z).clone())
+    }
+
+    /// Creates or updates a Keychain identity and stores its encrypted secret inside `secrets.tbvault`.
+    pub fn upsert_keychain_item(
+        &mut self,
+        item: KeychainItem,
+        secret: Option<&str>,
+    ) -> tb_core::Result<()> {
+        if let Some(sec) = secret.filter(|s| !s.is_empty()) {
+            save_local_secret(
+                &self.vault_path,
+                "host-secrets",
+                &format!("key:{}", item.id),
+                sec,
+            )?;
+        }
+        if let Some(existing) = self.doc.keychain_items.iter_mut().find(|k| k.id == item.id) {
+            *existing = item;
+        } else {
+            self.doc.keychain_items.push(item);
+        }
+        self.save()
+    }
+
+    /// Duplicates a Keychain identity and its encrypted secret.
+    pub fn duplicate_keychain_item(&mut self, keychain_id: &str) -> tb_core::Result<()> {
+        let Some(src) = self
+            .doc
+            .keychain_items
+            .iter()
+            .find(|k| k.id == keychain_id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let new_id = Self::next_unique_id("kc", self.doc.keychain_items.len());
+        let mut copy = src;
+        copy.id.clone_from(&new_id);
+        copy.label = format!("{} Copy", copy.label);
+        let _ = copy_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("key:{keychain_id}"),
+            &format!("key:{new_id}"),
+        );
+        self.doc.keychain_items.push(copy);
+        self.save()
+    }
+
+    /// Deletes a Keychain identity, unlinks hosts referencing it, and removes its encrypted secret.
+    pub fn delete_keychain_item(&mut self, keychain_id: &str) -> tb_core::Result<()> {
+        self.doc.keychain_items.retain(|k| k.id != keychain_id);
+        for h in &mut self.doc.hosts {
+            if h.keychain_item_id.as_deref() == Some(keychain_id) {
+                h.keychain_item_id = None;
+            }
+        }
+        let _ = delete_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("key:{keychain_id}"),
+        );
+        self.save()
+    }
+
+    /// Deletes a port forwarding rule.
+    pub fn delete_tunnel(&mut self, tunnel_id: &str) -> tb_core::Result<()> {
+        self.doc.tunnels.retain(|t| t.id != tunnel_id);
+        self.save()
+    }
+
+    /// Updates or creates a snippet.
+    pub fn upsert_snippet(&mut self, snippet: Snippet) -> tb_core::Result<()> {
+        if let Some(existing) = self.doc.snippets.iter_mut().find(|s| s.id == snippet.id) {
+            *existing = snippet;
+        } else {
+            self.doc.snippets.push(snippet);
+        }
+        self.save()
+    }
+
+    /// Deletes a snippet.
+    pub fn delete_snippet(&mut self, snippet_id: &str) -> tb_core::Result<()> {
+        self.doc.snippets.retain(|s| s.id != snippet_id);
+        self.save()
+    }
+
+    /// Creates or updates a saved split-pane workspace.
+    pub fn upsert_workspace(
+        &mut self,
+        id: Option<String>,
+        name: String,
+        primary_host_id: String,
+        secondary_host_id: Option<String>,
+    ) -> tb_core::Result<()> {
+        let leaf0 = PaneNode::Leaf {
+            pane_id: "p0".to_owned(),
+            host_id: Some(primary_host_id),
+            initial_cwd: None,
+        };
+        let root = if let Some(sec) = secondary_host_id.filter(|s| !s.is_empty()) {
+            PaneNode::Split {
+                axis: SplitAxis::Vertical,
+                ratio_bps: 5000,
+                first: Box::new(leaf0),
+                second: Box::new(PaneNode::Leaf {
+                    pane_id: "p1".to_owned(),
+                    host_id: Some(sec),
+                    initial_cwd: None,
+                }),
+            }
+        } else {
+            leaf0
+        };
+        let ws = WorkspaceLayout {
+            id: id.unwrap_or_else(|| Self::next_unique_id("ws", self.doc.workspaces.len())),
+            vault_id: self.effective_write_vault(),
+            name,
+            root,
+            auto_start_tunnel_ids: Vec::new(),
+        };
+        if let Some(existing) = self.doc.workspaces.iter_mut().find(|w| w.id == ws.id) {
+            *existing = ws;
+        } else {
+            self.doc.workspaces.push(ws);
+        }
+        self.save()
+    }
+
+    /// Deletes a workspace layout.
+    pub fn delete_workspace(&mut self, ws_id: &str) -> tb_core::Result<()> {
+        self.doc.workspaces.retain(|w| w.id != ws_id);
+        self.save()
+    }
+
+    /// Loads pinned SSH and RDP TOFU fingerprints from `known_hosts.json` and `rdp_known_hosts.json`.
+    pub fn load_known_hosts(&self) -> Vec<(String, String, u16, String)> {
+        let mut out = Vec::new();
+        for (fname, proto) in [("known_hosts.json", "SSH"), ("rdp_known_hosts.json", "RDP")] {
+            let path = self.vault_path.with_file_name(fname);
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let map_opt = val
+                .get("pins")
+                .and_then(serde_json::Value::as_object)
+                .or_else(|| val.as_object());
+            if let Some(map) = map_opt {
+                for (k, v) in map {
+                    let Some(fp) = v.as_str() else { continue };
+                    if let Some((h, p_str)) = k.rsplit_once(':')
+                        && let Ok(port) = p_str.parse::<u16>()
+                    {
+                        out.push((proto.to_owned(), h.to_owned(), port, fp.to_owned()));
+                    }
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Removes a pinned SSH or RDP TOFU fingerprint from disk.
+    pub fn remove_known_host(&self, proto: &str, host: &str, port: u16) {
+        let fname = if proto == "RDP" {
+            "rdp_known_hosts.json"
+        } else {
+            "known_hosts.json"
+        };
+        let path = self.vault_path.with_file_name(fname);
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
+        let target_key = format!("{host}:{port}");
+        if let Some(pins) = val
+            .get_mut("pins")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            pins.remove(&target_key);
+        } else if let Some(map) = val.as_object_mut() {
+            map.remove(&target_key);
+        }
+        if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+            let _ = std::fs::write(&path, pretty);
+        }
     }
 
     /// Deletes a host and its encrypted local secrets.
@@ -782,7 +1214,7 @@ impl LinuxWorkbenchState {
     }
 
     /// Monotonic desktop build number matching release manifests.
-    pub const BUILD_NUMBER: u64 = 11;
+    pub const BUILD_NUMBER: u64 = 12;
 
     /// Fetches `/v2/me`, `/v2/orgs`, nested teams for each org, `/v2/sync/scopes`,
     /// registers this Linux device (`POST /v2/devices`), and pulls org/team vault changes.

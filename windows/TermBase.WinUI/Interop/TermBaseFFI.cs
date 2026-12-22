@@ -127,6 +127,12 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_sftp_list_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint SftpListJson(string host, ushort port, string user, string? password, string remotePath);
 
+    [LibraryImport(LibName, EntryPoint = "tb_sftp_list_auth_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SftpListAuthJson(string host, ushort port, string user, string? password, string? keyPem, string remotePath);
+
+    [LibraryImport(LibName, EntryPoint = "tb_ssh_keygen_ed25519_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SshKeygenEd25519Json(string? commentUtf8);
+
     [LibraryImport(LibName, EntryPoint = "tb_sftp_mkdir_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint SftpMkdirJson(string host, ushort port, string user, string? password, string? keyPem, string remotePath);
 

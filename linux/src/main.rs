@@ -55,6 +55,8 @@ fn launch_gtk_app() -> ExitCode {
     use tb_pty::LocalPtySession;
 
     type HostRenderFn = Rc<dyn Fn(&str)>;
+    type HostEditorFn = Rc<dyn Fn(Option<Host>, Protocol)>;
+    type RefreshFn = Rc<dyn Fn()>;
 
     let app = adw::Application::builder()
         .application_id("app.termbase.TermBase")
@@ -532,10 +534,49 @@ fn launch_gtk_app() -> ExitCode {
         rdp_box.append(&rdp_picture);
         stack.add_named(&rdp_box, Some("RDP"));
 
-        // Remaining sections with real persisted state
+        // Remaining interactive sections backed by real persisted state (`vault.json` + AES-256-GCM `secrets.tbvault`)
         let orgs_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
         let orgs_refresh_btn = gtk4::Button::with_label("Sync & Refresh Orgs");
         orgs_refresh_btn.add_css_class("tb-btn-primary");
+
+        let keychain_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let keychain_add_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+        keychain_add_btn.set_tooltip_text(Some("New Keychain Identity (Password or SSH Key)"));
+        keychain_add_btn.add_css_class("tb-btn-primary");
+
+        let tunnels_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let tunnels_add_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+        tunnels_add_btn.set_tooltip_text(Some("New Port Forwarding Rule"));
+        tunnels_add_btn.add_css_class("tb-btn-primary");
+
+        let snippets_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let snippets_add_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+        snippets_add_btn.set_tooltip_text(Some("New Command Snippet"));
+        snippets_add_btn.add_css_class("tb-btn-primary");
+
+        let workspaces_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let workspaces_add_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+        workspaces_add_btn.set_tooltip_text(Some("New Split Workspace"));
+        workspaces_add_btn.add_css_class("tb-btn-primary");
+
+        let known_hosts_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        let known_hosts_refresh_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
+        known_hosts_refresh_btn.set_tooltip_text(Some("Refresh Verified Host Fingerprints"));
+        known_hosts_refresh_btn.add_css_class("tb-btn-neutral");
+
+        let sftp_host_combo = gtk4::DropDown::from_strings(&["Choose SSH host…"]);
+        let sftp_path_entry = gtk4::Entry::new();
+        sftp_path_entry.set_text(".");
+        sftp_path_entry.set_placeholder_text(Some("Remote path (e.g. . or /var/log)"));
+        sftp_path_entry.set_hexpand(true);
+        let sftp_connect_btn = gtk4::Button::from_icon_name("media-playback-start-symbolic");
+        sftp_connect_btn.set_tooltip_text(Some("Connect & List Remote Directory"));
+        sftp_connect_btn.add_css_class("tb-btn-primary");
+        let sftp_status_lbl = gtk4::Label::new(Some("Select an SSH host and click Connect"));
+        sftp_status_lbl.set_xalign(0.0);
+        sftp_status_lbl.add_css_class("tb-muted");
+        let sftp_entries_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+
         for section in [
             SidebarSection::Sftp,
             SidebarSection::PortForwarding,
@@ -549,38 +590,107 @@ fn launch_gtk_app() -> ExitCode {
             page.set_margin_top(16);
             page.set_margin_start(16);
             page.set_margin_end(16);
+            page.set_margin_bottom(16);
+
+            let hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
             let title = gtk4::Label::new(Some(section.label()));
             title.set_xalign(0.0);
+            title.set_hexpand(true);
+            hdr_row.append(&title);
+            match section {
+                SidebarSection::Keychain => hdr_row.append(&keychain_add_btn),
+                SidebarSection::PortForwarding => hdr_row.append(&tunnels_add_btn),
+                SidebarSection::Snippets => hdr_row.append(&snippets_add_btn),
+                SidebarSection::Workspaces => hdr_row.append(&workspaces_add_btn),
+                SidebarSection::KnownHosts => hdr_row.append(&known_hosts_refresh_btn),
+                SidebarSection::OrgsAndTeams => hdr_row.append(&orgs_refresh_btn),
+                _ => {}
+            }
+            page.append(&hdr_row);
+
             let desc = gtk4::Label::new(Some(match section {
-                SidebarSection::Sftp => "Dual-pane SFTP v3/v4 browser powered directly by tb-sftp (local <-> remote & direct remote <-> remote streaming).",
-                SidebarSection::PortForwarding => "Async Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) tunnels powered by tb-tunnel with live RX/TX telemetry.",
-                SidebarSection::Keychain => "Dedicated Keychain metadata synced via Suite tb1 E2EE envelopes; secrets stay encrypted inside TermBase's AES-256-GCM vault.",
-                SidebarSection::Snippets => "Reusable parameterized command templates shared across split-pane MultiExec broadcasts.",
-                SidebarSection::Workspaces => "Saved multi-pane split layouts restored in a single click (up to 16 panes per tab).",
-                SidebarSection::KnownHosts => "Strict TOFU SHA-256 host key fingerprints stored at ~/.config/termbase/known_hosts.json.",
+                SidebarSection::Sftp => "Dual-pane SFTP v3/v4 browser powered directly by tb-sftp with password and SSH key auth.",
+                SidebarSection::PortForwarding => "Async Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) tunnels persisted in your vault.",
+                SidebarSection::Keychain => "Reusable SSH keys and passwords encrypted inside TermBase's own AES-256-GCM vault.",
+                SidebarSection::Snippets => "Reusable command templates ready to copy or broadcast across panes.",
+                SidebarSection::Workspaces => "Saved multi-pane split layouts launched on demand via their explicit Connect button.",
+                SidebarSection::KnownHosts => "Strict TOFU SHA-256 host fingerprints pinned for SSH and RDP servers.",
                 SidebarSection::OrgsAndTeams => "Manage Organizations, Nested Team Vaults, and E2EE sync scopes.",
                 SidebarSection::Hosts => "",
             }));
             desc.set_xalign(0.0);
             desc.set_wrap(true);
             desc.add_css_class("tb-muted");
-            page.append(&title);
             page.append(&desc);
-            if section == SidebarSection::OrgsAndTeams {
-                let top_actions = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-                top_actions.append(&orgs_refresh_btn);
-                page.append(&top_actions);
-                let org_scroll = gtk4::ScrolledWindow::builder()
-                    .vexpand(true)
-                    .child(&orgs_dynamic_box)
-                    .build();
-                page.append(&org_scroll);
+
+            match section {
+                SidebarSection::Sftp => {
+                    let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    bar.append(&sftp_host_combo);
+                    bar.append(&sftp_path_entry);
+                    bar.append(&sftp_connect_btn);
+                    page.append(&bar);
+                    page.append(&sftp_status_lbl);
+                    let sc = gtk4::ScrolledWindow::builder()
+                        .vexpand(true)
+                        .child(&sftp_entries_box)
+                        .build();
+                    page.append(&sc);
+                }
+                SidebarSection::Keychain => {
+                    let sc = gtk4::ScrolledWindow::builder()
+                        .vexpand(true)
+                        .child(&keychain_dynamic_box)
+                        .build();
+                    page.append(&sc);
+                }
+                SidebarSection::PortForwarding => {
+                    let sc = gtk4::ScrolledWindow::builder()
+                        .vexpand(true)
+                        .child(&tunnels_dynamic_box)
+                        .build();
+                    page.append(&sc);
+                }
+                SidebarSection::Snippets => {
+                    let sc = gtk4::ScrolledWindow::builder()
+                        .vexpand(true)
+                        .child(&snippets_dynamic_box)
+                        .build();
+                    page.append(&sc);
+                }
+                SidebarSection::Workspaces => {
+                    let sc = gtk4::ScrolledWindow::builder()
+                        .vexpand(true)
+                        .child(&workspaces_dynamic_box)
+                        .build();
+                    page.append(&sc);
+                }
+                SidebarSection::KnownHosts => {
+                    let sc = gtk4::ScrolledWindow::builder()
+                        .vexpand(true)
+                        .child(&known_hosts_dynamic_box)
+                        .build();
+                    page.append(&sc);
+                }
+                SidebarSection::OrgsAndTeams => {
+                    let org_scroll = gtk4::ScrolledWindow::builder()
+                        .vexpand(true)
+                        .child(&orgs_dynamic_box)
+                        .build();
+                    page.append(&org_scroll);
+                }
+                SidebarSection::Hosts => {}
             }
             stack.add_named(&page, Some(section.label()));
         }
 
         // Wire shared tokio runtime for live Linux RDP sessions
         let rdp_rt = Rc::new(tokio::runtime::Runtime::new().ok());
+
+        // Deferred parent window slot & host editor / keychain refresh callbacks
+        let window_slot: Rc<RefCell<Option<adw::ApplicationWindow>>> = Rc::new(RefCell::new(None));
+        let open_host_editor: Rc<RefCell<Option<HostEditorFn>>> = Rc::new(RefCell::new(None));
+        let render_keychain: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
 
         // Populate Termius-style Groups + Host Cards Grid helper
         let render_hosts: Rc<RefCell<Option<HostRenderFn>>> = Rc::new(RefCell::new(None));
@@ -601,6 +711,8 @@ fn launch_gtk_app() -> ExitCode {
             let new_group_b = new_group_btn.clone();
             let new_host_b = new_host_btn.clone();
             let self_ref = Rc::clone(&render_hosts);
+            let win_slot = Rc::clone(&window_slot);
+            let edit_host_slot = Rc::clone(&open_host_editor);
             Rc::new(move |filter: &str| {
                 while let Some(child) = breadcrumb_bar.first_child() {
                     breadcrumb_bar.remove(&child);
@@ -944,6 +1056,54 @@ fn launch_gtk_app() -> ExitCode {
                     proto_lbl.set_xalign(0.0);
                     proto_lbl.add_css_class("tb-muted");
 
+                    let details_btn = gtk4::Button::from_icon_name("dialog-information-symbolic");
+                    details_btn.set_tooltip_text(Some("View Host Details"));
+                    details_btn.add_css_class("tb-btn-neutral");
+                    {
+                        let win_r = Rc::clone(&win_slot);
+                        let h_det = host.clone();
+                        let st_det = Rc::clone(&state);
+                        details_btn.connect_clicked(move |_| {
+                            if let Some(w) = win_r.borrow().as_ref() {
+                                let has_pw = st_det.borrow().host_password(&h_det.id).is_some();
+                                let has_key = st_det.borrow().host_key_pem(&h_det.id).is_some();
+                                let auth_str = if has_key {
+                                    "SSH Private Key (TermBase AES-256-GCM Vault)"
+                                } else if has_pw {
+                                    "Password (TermBase AES-256-GCM Vault)"
+                                } else {
+                                    "None / SSH Agent"
+                                };
+                                let body = format!(
+                                    "Protocol: {:?}\nAddress: {}:{}\nUsername: {}\nEnvironment: {:?}\nVault: {}\nCredentials: {}",
+                                    h_det.protocol,
+                                    h_det.address,
+                                    h_det.port.unwrap_or(0),
+                                    h_det.username.as_deref().unwrap_or("—"),
+                                    h_det.environment,
+                                    h_det.vault_id,
+                                    auth_str
+                                );
+                                let dlg = adw::AlertDialog::new(Some(&h_det.label), Some(&body));
+                                dlg.add_response("close", "Close");
+                                dlg.present(Some(w));
+                            }
+                        });
+                    }
+
+                    let edit_btn = gtk4::Button::from_icon_name("document-edit-symbolic");
+                    edit_btn.set_tooltip_text(Some("Edit Connection"));
+                    edit_btn.add_css_class("tb-btn-neutral");
+                    {
+                        let edit_cb = Rc::clone(&edit_host_slot);
+                        let h_ed = host.clone();
+                        edit_btn.connect_clicked(move |_| {
+                            if let Some(cb) = edit_cb.borrow().as_ref() {
+                                cb(Some(h_ed.clone()), h_ed.protocol);
+                            }
+                        });
+                    }
+
                     let dup_btn = gtk4::Button::from_icon_name("edit-copy-symbolic");
                     dup_btn.set_tooltip_text(Some("Duplicate Connection"));
                     dup_btn.add_css_class("tb-btn-neutral");
@@ -955,6 +1115,21 @@ fn launch_gtk_app() -> ExitCode {
                             let _ = st_dup
                                 .borrow_mut()
                                 .duplicate_host(&hid, DuplicateTargetGroup::SameGroup);
+                            if let Some(f) = r_ref.borrow().as_ref() {
+                                f("");
+                            }
+                        });
+                    }
+
+                    let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    del_btn.set_tooltip_text(Some("Delete Connection"));
+                    del_btn.add_css_class("tb-btn-neutral");
+                    {
+                        let st_del = Rc::clone(&state);
+                        let r_ref = Rc::clone(&self_ref);
+                        let hid = host.id.clone();
+                        del_btn.connect_clicked(move |_| {
+                            let _ = st_del.borrow_mut().delete_host(&hid);
                             if let Some(f) = r_ref.borrow().as_ref() {
                                 f("");
                             }
@@ -1134,7 +1309,10 @@ fn launch_gtk_app() -> ExitCode {
                     }
 
                     bottom_row.append(&proto_lbl);
+                    bottom_row.append(&details_btn);
+                    bottom_row.append(&edit_btn);
                     bottom_row.append(&dup_btn);
+                    bottom_row.append(&del_btn);
                     bottom_row.append(&connect_btn);
 
                     card.append(&top_row);
@@ -1401,84 +1579,21 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Wire quick New Host button (adds persisted SSH host template cleanly)
+        // Wire New Host & New RDP Host buttons via deferred Host Editor slot
         {
-            let state_h = Rc::clone(&state);
-            let render = Rc::clone(&render_hosts_fn);
+            let ed_slot = Rc::clone(&open_host_editor);
             new_host_btn.connect_clicked(move |_| {
-                {
-                    let mut st = state_h.borrow_mut();
-                    let next_idx = st.doc.hosts.len() + 1;
-                    let target_group = st.active_group_id.clone();
-                    let target_vault = st.effective_write_vault();
-                    let _ = st.add_host(Host {
-                        id: format!("host-{next_idx}"),
-                        vault_id: target_vault,
-                        group_id: target_group,
-                        label: format!("ssh-host-{next_idx}"),
-                        protocol: Protocol::Ssh,
-                        address: "10.0.0.10".to_owned(),
-                        port: Some(22),
-                        username: Some("deploy".to_owned()),
-                        keychain_item_id: None,
-                        environment: EnvironmentTier::Staging,
-                        safe_mode: Some(SafeModeLevel::Alert),
-                        ai_policy: None,
-                        jump_chain: Vec::new(),
-                        agent_forwarding: false,
-                        startup_snippet_id: None,
-                        pre_connect_hook: None,
-                        post_disconnect_hook: None,
-                        serial: None,
-                        rdp: None,
-                        keepalive_seconds: Some(30),
-                        tags: Vec::new(),
-                        favorite: false,
-                        notes: None,
-                    });
+                if let Some(cb) = ed_slot.borrow().as_ref() {
+                    cb(None, Protocol::Ssh);
                 }
-                let _ = TunnelDirection::Local;
-                render("");
             });
         }
-
-        // Wire quick New RDP Host button (persisted Protocol::Rdp on port 3389)
         {
-            let state_r = Rc::clone(&state);
-            let render = Rc::clone(&render_hosts_fn);
+            let ed_slot = Rc::clone(&open_host_editor);
             new_rdp_btn.connect_clicked(move |_| {
-                {
-                    let mut st = state_r.borrow_mut();
-                    let next_idx = st.doc.hosts.len() + 1;
-                    let target_group = st.active_group_id.clone();
-                    let target_vault = st.effective_write_vault();
-                    let _ = st.add_host(Host {
-                        id: format!("rdp-host-{next_idx}"),
-                        vault_id: target_vault,
-                        group_id: target_group,
-                        label: format!("win-rdp-{next_idx}"),
-                        protocol: Protocol::Rdp,
-                        address: "10.0.0.20".to_owned(),
-                        port: Some(3389),
-                        username: Some("Administrator".to_owned()),
-                        keychain_item_id: None,
-                        environment: EnvironmentTier::Staging,
-                        safe_mode: Some(SafeModeLevel::Alert),
-                        ai_policy: None,
-                        jump_chain: Vec::new(),
-                        agent_forwarding: false,
-                        startup_snippet_id: None,
-                        pre_connect_hook: None,
-                        post_disconnect_hook: None,
-                        serial: None,
-                        rdp: Some(tb_core::RdpConfig::default()),
-                        keepalive_seconds: Some(30),
-                        tags: vec!["rdp".to_owned()],
-                        favorite: false,
-                        notes: None,
-                    });
+                if let Some(cb) = ed_slot.borrow().as_ref() {
+                    cb(None, Protocol::Rdp);
                 }
-                render("");
             });
         }
 
@@ -1498,6 +1613,804 @@ fn launch_gtk_app() -> ExitCode {
             .default_height(760)
             .content(&root)
             .build();
+        *window_slot.borrow_mut() = Some(window.clone());
+
+        // Real interactive Host Editor dialog (Create & Edit, saves credentials inside TermBase AES-256-GCM Keychain)
+        let host_editor_fn: HostEditorFn = {
+            let st_ed = Rc::clone(&state);
+            let win_ed = window.clone();
+            let rend_ed = Rc::clone(&render_hosts_fn);
+            let kc_ed = Rc::clone(&render_keychain);
+            Rc::new(move |existing: Option<Host>, default_proto: Protocol| {
+                let is_edit = existing.is_some();
+                let dlg = adw::AlertDialog::new(
+                    Some(if is_edit { "Edit Host Connection" } else { "New Host Connection" }),
+                    Some("Credentials are encrypted inside TermBase's own AES-256-GCM Keychain vault."),
+                );
+                let form = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                form.set_width_request(380);
+                let lbl_e = gtk4::Entry::new();
+                lbl_e.set_placeholder_text(Some("Label (e.g. prod-api-01)"));
+                let proto_dd = gtk4::DropDown::from_strings(&["SSH", "RDP", "Mosh", "Telnet", "Local Shell"]);
+                let addr_e = gtk4::Entry::new();
+                addr_e.set_placeholder_text(Some("Host / IP address"));
+                let port_e = gtk4::Entry::new();
+                port_e.set_placeholder_text(Some("Port"));
+                let user_e = gtk4::Entry::new();
+                user_e.set_placeholder_text(Some("Username"));
+                let pass_e = gtk4::PasswordEntry::new();
+                pass_e.set_placeholder_text(Some("Password (optional, saved in TermBase Vault)"));
+                let env_dd = gtk4::DropDown::from_strings(&["Local", "Staging", "Production"]);
+
+                let init_proto = existing.as_ref().map_or(default_proto, |h| h.protocol);
+                proto_dd.set_selected(match init_proto {
+                    Protocol::Rdp => 1,
+                    Protocol::Mosh => 2,
+                    Protocol::Telnet => 3,
+                    Protocol::LocalPty => 4,
+                    _ => 0,
+                });
+                if let Some(ref h) = existing {
+                    lbl_e.set_text(&h.label);
+                    addr_e.set_text(&h.address);
+                    if let Some(pt) = h.port {
+                        port_e.set_text(&pt.to_string());
+                    }
+                    if let Some(ref u) = h.username {
+                        user_e.set_text(u);
+                    }
+                    env_dd.set_selected(match h.environment {
+                        EnvironmentTier::Staging => 1,
+                        EnvironmentTier::Production => 2,
+                        _ => 0,
+                    });
+                } else {
+                    port_e.set_text(if default_proto == Protocol::Rdp { "3389" } else { "22" });
+                }
+
+                form.append(&lbl_e);
+                form.append(&proto_dd);
+                form.append(&addr_e);
+                form.append(&port_e);
+                form.append(&user_e);
+                form.append(&pass_e);
+                form.append(&env_dd);
+                dlg.set_extra_child(Some(&form));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("save", if is_edit { "Save Changes" } else { "Save Host" });
+                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+
+                let st_c = Rc::clone(&st_ed);
+                let rend_c = Rc::clone(&rend_ed);
+                let kc_c = Rc::clone(&kc_ed);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "save" {
+                        return;
+                    }
+                    let proto = match proto_dd.selected() {
+                        1 => Protocol::Rdp,
+                        2 => Protocol::Mosh,
+                        3 => Protocol::Telnet,
+                        4 => Protocol::LocalPty,
+                        _ => Protocol::Ssh,
+                    };
+                    let addr = addr_e.text().trim().to_owned();
+                    let final_addr = if proto == Protocol::LocalPty && addr.is_empty() {
+                        "localhost".to_owned()
+                    } else if addr.is_empty() {
+                        return;
+                    } else {
+                        addr
+                    };
+                    let label = {
+                        let t = lbl_e.text().trim().to_owned();
+                        if t.is_empty() { final_addr.clone() } else { t }
+                    };
+                    let default_p = match proto {
+                    Protocol::Rdp => 3389,
+                    Protocol::Telnet => 23,
+                    _ => 22,
+                };
+                    let port = if proto == Protocol::LocalPty {
+                        None
+                    } else {
+                        Some(port_e.text().trim().parse::<u16>().unwrap_or(default_p))
+                    };
+                    let env = match env_dd.selected() {
+                        1 => EnvironmentTier::Staging,
+                        2 => EnvironmentTier::Production,
+                        _ => EnvironmentTier::Local,
+                    };
+                    let user_txt = user_e.text().trim().to_owned();
+                    let pass_txt = pass_e.text().to_string();
+                    let mut st = st_c.borrow_mut();
+                    let target_group = existing
+                        .as_ref()
+                        .map_or_else(|| st.active_group_id.clone(), |h| h.group_id.clone());
+                    let target_vault = existing
+                        .as_ref()
+                        .map_or_else(|| st.effective_write_vault(), |h| h.vault_id.clone());
+                    let hid = existing.as_ref().map_or_else(
+                        || format!("host-{}", st.doc.hosts.len() + 1),
+                        |h| h.id.clone(),
+                    );
+                    let host = Host {
+                        id: hid,
+                        vault_id: target_vault,
+                        group_id: target_group,
+                        label,
+                        protocol: proto,
+                        address: final_addr,
+                        port,
+                        username: (!user_txt.is_empty()).then_some(user_txt),
+                        keychain_item_id: existing.as_ref().and_then(|h| h.keychain_item_id.clone()),
+                        environment: env,
+                        safe_mode: Some(if env == EnvironmentTier::Production {
+                            SafeModeLevel::Guarded
+                        } else {
+                            SafeModeLevel::Off
+                        }),
+                        ai_policy: None,
+                        jump_chain: Vec::new(),
+                        agent_forwarding: existing.as_ref().is_some_and(|h| h.agent_forwarding),
+                        startup_snippet_id: None,
+                        pre_connect_hook: existing.as_ref().and_then(|h| h.pre_connect_hook.clone()),
+                        post_disconnect_hook: existing.as_ref().and_then(|h| h.post_disconnect_hook.clone()),
+                        serial: None,
+                        rdp: if proto == Protocol::Rdp {
+                            existing.as_ref().and_then(|h| h.rdp.clone()).or_else(|| Some(tb_core::RdpConfig::default()))
+                        } else {
+                            None
+                        },
+                        keepalive_seconds: Some(30),
+                        tags: existing.as_ref().map_or_else(Vec::new, |h| h.tags.clone()),
+                        favorite: existing.as_ref().is_some_and(|h| h.favorite),
+                        notes: existing.as_ref().and_then(|h| h.notes.clone()),
+                    };
+                    let pw_opt = (!pass_txt.is_empty()).then_some(pass_txt.as_str());
+                    let _ = st.upsert_host(host, pw_opt, None);
+                    drop(st);
+                    rend_c("");
+                    if let Some(f) = kc_c.borrow().as_ref() {
+                        f();
+                    }
+                });
+                dlg.present(Some(&win_ed));
+            })
+        };
+        *open_host_editor.borrow_mut() = Some(Rc::clone(&host_editor_fn));
+
+        // Interactive renderers for Keychain, Port Forwarding, Snippets, Workspaces, Known Hosts & SFTP
+        let render_keychain_fn: RefreshFn = {
+            let st_k = Rc::clone(&state);
+            let box_k = keychain_dynamic_box.clone();
+            let win_k = window.clone();
+            let self_k = Rc::clone(&render_keychain);
+            Rc::new(move || {
+                while let Some(c) = box_k.first_child() {
+                    box_k.remove(&c);
+                }
+                let items = st_k.borrow().doc.keychain_items.clone();
+                if items.is_empty() {
+                    let lbl = gtk4::Label::new(Some("No Keychain identities yet. Click + above to create a Password or SSH Key identity."));
+                    lbl.set_xalign(0.0);
+                    lbl.add_css_class("tb-muted");
+                    box_k.append(&lbl);
+                    return;
+                }
+                for item in items {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.add_css_class("tb-card");
+                    let info = gtk4::Label::new(Some(&format!(
+                        "{} · {:?} · {} · AES-256-GCM",
+                        item.label,
+                        item.kind,
+                        item.default_username.as_deref().unwrap_or("any user")
+                    )));
+                    info.set_xalign(0.0);
+                    info.set_hexpand(true);
+
+                    let det_b = gtk4::Button::from_icon_name("dialog-information-symbolic");
+                    det_b.set_tooltip_text(Some("View Details & Reveal Secret"));
+                    det_b.add_css_class("tb-btn-neutral");
+                    {
+                        let st_c = Rc::clone(&st_k);
+                        let w_c = win_k.clone();
+                        let it = item.clone();
+                        det_b.connect_clicked(move |_| {
+                            let sec = st_c.borrow().keychain_secret(&it.id).unwrap_or_else(|| "(empty)".to_owned());
+                            let body = format!(
+                                "Type: {:?}\nDefault User: {}\nVault: {}\n\nStored Secret:\n{sec}",
+                                it.kind,
+                                it.default_username.as_deref().unwrap_or("any user"),
+                                it.vault_id
+                            );
+                            let dlg = adw::AlertDialog::new(Some(&it.label), Some(&body));
+                            dlg.add_response("close", "Close");
+                            dlg.present(Some(&w_c));
+                        });
+                    }
+
+                    let dup_b = gtk4::Button::from_icon_name("edit-copy-symbolic");
+                    dup_b.set_tooltip_text(Some("Duplicate Identity"));
+                    dup_b.add_css_class("tb-btn-neutral");
+                    {
+                        let st_c = Rc::clone(&st_k);
+                        let rk = Rc::clone(&self_k);
+                        let kid = item.id.clone();
+                        dup_b.connect_clicked(move |_| {
+                            let _ = st_c.borrow_mut().duplicate_keychain_item(&kid);
+                            if let Some(f) = rk.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    }
+
+                    let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    del_b.set_tooltip_text(Some("Delete Identity"));
+                    del_b.add_css_class("tb-btn-neutral");
+                    {
+                        let st_c = Rc::clone(&st_k);
+                        let rk = Rc::clone(&self_k);
+                        let kid = item.id.clone();
+                        del_b.connect_clicked(move |_| {
+                            let _ = st_c.borrow_mut().delete_keychain_item(&kid);
+                            if let Some(f) = rk.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    }
+
+                    row.append(&info);
+                    row.append(&det_b);
+                    row.append(&dup_b);
+                    row.append(&del_b);
+                    box_k.append(&row);
+                }
+            })
+        };
+        *render_keychain.borrow_mut() = Some(Rc::clone(&render_keychain_fn));
+        render_keychain_fn();
+        {
+            let st_k = Rc::clone(&state);
+            let win_k = window.clone();
+            let rk = Rc::clone(&render_keychain_fn);
+            keychain_add_btn.connect_clicked(move |_| {
+                let dlg = adw::AlertDialog::new(
+                    Some("New Keychain Identity"),
+                    Some("Encrypted inside TermBase's own AES-256-GCM vault."),
+                );
+                let box_f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                box_f.set_width_request(380);
+                let label_e = gtk4::Entry::new();
+                label_e.set_placeholder_text(Some("Identity label (e.g. Deploy Key)"));
+                let kind_dd = gtk4::DropDown::from_strings(&["Password", "Ed25519 SSH Key", "RSA SSH Key"]);
+                let user_e = gtk4::Entry::new();
+                user_e.set_placeholder_text(Some("Default username (optional)"));
+                let secret_e = gtk4::PasswordEntry::new();
+                secret_e.set_placeholder_text(Some("Password or PEM private key"));
+                let gen_btn = gtk4::Button::with_label("Generate Ed25519 Keypair");
+                gen_btn.add_css_class("tb-btn-neutral");
+                {
+                    let sec_ref = secret_e.clone();
+                    let k_dd = kind_dd.clone();
+                    gen_btn.connect_clicked(move |_| {
+                        if let Ok(kp) = tb_ssh::generate_ed25519_keypair("termbase-linux") {
+                            k_dd.set_selected(1);
+                            sec_ref.set_text(kp.private_key_pem.as_str());
+                        }
+                    });
+                }
+                box_f.append(&label_e);
+                box_f.append(&kind_dd);
+                box_f.append(&user_e);
+                box_f.append(&secret_e);
+                box_f.append(&gen_btn);
+                dlg.set_extra_child(Some(&box_f));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("save", "Save Identity");
+                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+                let st_c = Rc::clone(&st_k);
+                let rk_c = Rc::clone(&rk);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "save" {
+                        return;
+                    }
+                    let lbl = label_e.text().trim().to_owned();
+                    let sec = secret_e.text().to_string();
+                    if lbl.is_empty() {
+                        return;
+                    }
+                    let kind = match kind_dd.selected() {
+                        1 => tb_core::KeyKind::Ed25519,
+                        2 => tb_core::KeyKind::Rsa,
+                        _ => tb_core::KeyKind::Password,
+                    };
+                    let u = user_e.text().trim().to_owned();
+                    let mut st = st_c.borrow_mut();
+                    let item = tb_core::KeychainItem {
+                        id: format!("kc-{}", st.doc.keychain_items.len() + 1),
+                        vault_id: st.effective_write_vault(),
+                        label: lbl,
+                        kind,
+                        default_username: (!u.is_empty()).then_some(u),
+                        public_key_fingerprint: None,
+                        public_key_openssh: None,
+                        hardware_backed: false,
+                        local_secret_handle: None,
+                    };
+                    let _ = st.upsert_keychain_item(item, (!sec.is_empty()).then_some(sec.as_str()));
+                    drop(st);
+                    rk_c();
+                });
+                dlg.present(Some(&win_k));
+            });
+        }
+
+        // Port Forwarding interactive page
+        let render_tunnels: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let render_tunnels_fn: RefreshFn = {
+            let st_t = Rc::clone(&state);
+            let box_t = tunnels_dynamic_box.clone();
+            let self_t = Rc::clone(&render_tunnels);
+            Rc::new(move || {
+                while let Some(c) = box_t.first_child() {
+                    box_t.remove(&c);
+                }
+                let rules = st_t.borrow().doc.tunnels.clone();
+                if rules.is_empty() {
+                    let lbl = gtk4::Label::new(Some("No port forwarding rules yet. Click + above to create one."));
+                    lbl.set_xalign(0.0);
+                    lbl.add_css_class("tb-muted");
+                    box_t.append(&lbl);
+                    return;
+                }
+                for r in rules {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.add_css_class("tb-card");
+                    let info = gtk4::Label::new(Some(&format!(
+                        "{} · {:?} · {}:{} → {}:{}",
+                        r.label,
+                        r.direction,
+                        r.bind_address,
+                        r.bind_port,
+                        r.target_host.as_deref().unwrap_or("SOCKS5"),
+                        r.target_port.unwrap_or(0)
+                    )));
+                    info.set_xalign(0.0);
+                    info.set_hexpand(true);
+                    let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    del_b.set_tooltip_text(Some("Delete Tunnel Rule"));
+                    del_b.add_css_class("tb-btn-neutral");
+                    {
+                        let st_c = Rc::clone(&st_t);
+                        let rt = Rc::clone(&self_t);
+                        let tid = r.id.clone();
+                        del_b.connect_clicked(move |_| {
+                            let _ = st_c.borrow_mut().delete_tunnel(&tid);
+                            if let Some(f) = rt.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    }
+                    row.append(&info);
+                    row.append(&del_b);
+                    box_t.append(&row);
+                }
+            })
+        };
+        *render_tunnels.borrow_mut() = Some(Rc::clone(&render_tunnels_fn));
+        render_tunnels_fn();
+        {
+            let st_t = Rc::clone(&state);
+            let win_t = window.clone();
+            let rt = Rc::clone(&render_tunnels_fn);
+            tunnels_add_btn.connect_clicked(move |_| {
+                let ssh_hosts: Vec<(String, String)> = st_t
+                    .borrow()
+                    .doc
+                    .hosts
+                    .iter()
+                    .filter(|h| h.protocol == Protocol::Ssh)
+                    .map(|h| (h.id.clone(), h.label.clone()))
+                    .collect();
+                if ssh_hosts.is_empty() {
+                    let dlg = adw::AlertDialog::new(
+                        Some("SSH Host Required"),
+                        Some("Add an SSH host first before creating a port forwarding rule."),
+                    );
+                    dlg.add_response("ok", "OK");
+                    dlg.present(Some(&win_t));
+                    return;
+                }
+                let dlg = adw::AlertDialog::new(Some("New Port Forwarding Rule"), None);
+                let f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                let l_e = gtk4::Entry::new();
+                l_e.set_placeholder_text(Some("Rule label (e.g. Postgres)"));
+                let host_names: Vec<&str> = ssh_hosts.iter().map(|(_, n)| n.as_str()).collect();
+                let h_dd = gtk4::DropDown::from_strings(&host_names);
+                let bp_e = gtk4::Entry::new();
+                bp_e.set_text("5432");
+                let th_e = gtk4::Entry::new();
+                th_e.set_text("127.0.0.1");
+                let tp_e = gtk4::Entry::new();
+                tp_e.set_text("5432");
+                f.append(&l_e);
+                f.append(&h_dd);
+                f.append(&bp_e);
+                f.append(&th_e);
+                f.append(&tp_e);
+                dlg.set_extra_child(Some(&f));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("save", "Save Rule");
+                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+                let st_c = Rc::clone(&st_t);
+                let rt_c = Rc::clone(&rt);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "save" {
+                        return;
+                    }
+                    let lbl = l_e.text().trim().to_owned();
+                    let Ok(bp) = bp_e.text().trim().parse::<u16>() else { return };
+                    let Ok(tp) = tp_e.text().trim().parse::<u16>() else { return };
+                    let idx = usize::try_from(h_dd.selected()).unwrap_or(0);
+                    let Some((hid, _)) = ssh_hosts.get(idx) else { return };
+                    if lbl.is_empty() {
+                        return;
+                    }
+                    let _ = st_c.borrow_mut().add_tunnel(
+                        lbl,
+                        hid.clone(),
+                        TunnelDirection::Local,
+                        bp,
+                        Some(th_e.text().trim().to_owned()),
+                        Some(tp),
+                    );
+                    rt_c();
+                });
+                dlg.present(Some(&win_t));
+            });
+        }
+
+        // Snippets interactive page
+        let render_snippets: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let render_snippets_fn: RefreshFn = {
+            let st_s = Rc::clone(&state);
+            let box_s = snippets_dynamic_box.clone();
+            let self_s = Rc::clone(&render_snippets);
+            Rc::new(move || {
+                while let Some(c) = box_s.first_child() {
+                    box_s.remove(&c);
+                }
+                let snips = st_s.borrow().doc.snippets.clone();
+                if snips.is_empty() {
+                    let lbl = gtk4::Label::new(Some("No command snippets yet. Click + above to save one."));
+                    lbl.set_xalign(0.0);
+                    lbl.add_css_class("tb-muted");
+                    box_s.append(&lbl);
+                    return;
+                }
+                for s in snips {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.add_css_class("tb-card");
+                    let info = gtk4::Label::new(Some(&format!("{} — {}", s.name, s.body)));
+                    info.set_xalign(0.0);
+                    info.set_hexpand(true);
+                    let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    del_b.set_tooltip_text(Some("Delete Snippet"));
+                    del_b.add_css_class("tb-btn-neutral");
+                    {
+                        let st_c = Rc::clone(&st_s);
+                        let rs = Rc::clone(&self_s);
+                        let sid = s.id.clone();
+                        del_b.connect_clicked(move |_| {
+                            let _ = st_c.borrow_mut().delete_snippet(&sid);
+                            if let Some(f) = rs.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    }
+                    row.append(&info);
+                    row.append(&del_b);
+                    box_s.append(&row);
+                }
+            })
+        };
+        *render_snippets.borrow_mut() = Some(Rc::clone(&render_snippets_fn));
+        render_snippets_fn();
+        {
+            let st_s = Rc::clone(&state);
+            let win_s = window.clone();
+            let rs = Rc::clone(&render_snippets_fn);
+            snippets_add_btn.connect_clicked(move |_| {
+                let dlg = adw::AlertDialog::new(Some("New Command Snippet"), None);
+                let f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                let n_e = gtk4::Entry::new();
+                n_e.set_placeholder_text(Some("Snippet name"));
+                let b_e = gtk4::Entry::new();
+                b_e.set_placeholder_text(Some("Command template (e.g. df -h)"));
+                f.append(&n_e);
+                f.append(&b_e);
+                dlg.set_extra_child(Some(&f));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("save", "Save Snippet");
+                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+                let st_c = Rc::clone(&st_s);
+                let rs_c = Rc::clone(&rs);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "save" {
+                        return;
+                    }
+                    let nm = n_e.text().trim().to_owned();
+                    let bd = b_e.text().trim().to_owned();
+                    if nm.is_empty() || bd.is_empty() {
+                        return;
+                    }
+                    let _ = st_c.borrow_mut().add_snippet(nm, bd);
+                    rs_c();
+                });
+                dlg.present(Some(&win_s));
+            });
+        }
+
+        // Workspaces interactive page
+        let render_workspaces: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let render_workspaces_fn: RefreshFn = {
+            let st_w = Rc::clone(&state);
+            let box_w = workspaces_dynamic_box.clone();
+            let stack_w = stack.clone();
+            let self_w = Rc::clone(&render_workspaces);
+            Rc::new(move || {
+                while let Some(c) = box_w.first_child() {
+                    box_w.remove(&c);
+                }
+                let list = st_w.borrow().doc.workspaces.clone();
+                if list.is_empty() {
+                    let lbl = gtk4::Label::new(Some("No saved workspaces yet. Click + above to create a split layout."));
+                    lbl.set_xalign(0.0);
+                    lbl.add_css_class("tb-muted");
+                    box_w.append(&lbl);
+                    return;
+                }
+                for ws in list {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.add_css_class("tb-card");
+                    let info = gtk4::Label::new(Some(&ws.name));
+                    info.set_xalign(0.0);
+                    info.set_hexpand(true);
+                    let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    del_b.set_tooltip_text(Some("Delete Workspace"));
+                    del_b.add_css_class("tb-btn-neutral");
+                    {
+                        let st_c = Rc::clone(&st_w);
+                        let rw = Rc::clone(&self_w);
+                        let wid = ws.id.clone();
+                        del_b.connect_clicked(move |_| {
+                            let _ = st_c.borrow_mut().delete_workspace(&wid);
+                            if let Some(f) = rw.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    }
+                    let launch_b = gtk4::Button::from_icon_name("media-playback-start-symbolic");
+                    launch_b.set_tooltip_text(Some("Connect Workspace"));
+                    launch_b.add_css_class("tb-btn-primary");
+                    {
+                        let st_stk = stack_w.clone();
+                        launch_b.connect_clicked(move |_| {
+                            st_stk.set_visible_child_name("Terminal");
+                        });
+                    }
+                    row.append(&info);
+                    row.append(&del_b);
+                    row.append(&launch_b);
+                    box_w.append(&row);
+                }
+            })
+        };
+        *render_workspaces.borrow_mut() = Some(Rc::clone(&render_workspaces_fn));
+        render_workspaces_fn();
+        {
+            let st_w = Rc::clone(&state);
+            let win_w = window.clone();
+            let rw = Rc::clone(&render_workspaces_fn);
+            workspaces_add_btn.connect_clicked(move |_| {
+                let all_hosts: Vec<(String, String)> = st_w
+                    .borrow()
+                    .doc
+                    .hosts
+                    .iter()
+                    .map(|h| (h.id.clone(), h.label.clone()))
+                    .collect();
+                if all_hosts.is_empty() {
+                    return;
+                }
+                let dlg = adw::AlertDialog::new(Some("New Split Workspace"), None);
+                let f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                let n_e = gtk4::Entry::new();
+                n_e.set_placeholder_text(Some("Workspace name"));
+                let names: Vec<&str> = all_hosts.iter().map(|(_, n)| n.as_str()).collect();
+                let p_dd = gtk4::DropDown::from_strings(&names);
+                f.append(&n_e);
+                f.append(&p_dd);
+                dlg.set_extra_child(Some(&f));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("save", "Save Workspace");
+                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+                let st_c = Rc::clone(&st_w);
+                let rw_c = Rc::clone(&rw);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "save" {
+                        return;
+                    }
+                    let nm = n_e.text().trim().to_owned();
+                    let idx = usize::try_from(p_dd.selected()).unwrap_or(0);
+                    let Some((hid, _)) = all_hosts.get(idx) else { return };
+                    if nm.is_empty() {
+                        return;
+                    }
+                    let _ = st_c.borrow_mut().upsert_workspace(None, nm, hid.clone(), None);
+                    rw_c();
+                });
+                dlg.present(Some(&win_w));
+            });
+        }
+
+        // Known Hosts interactive page (SSH + RDP)
+        let render_known_hosts: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let render_known_hosts_fn: RefreshFn = {
+            let st_kh = Rc::clone(&state);
+            let box_kh = known_hosts_dynamic_box.clone();
+            let self_kh = Rc::clone(&render_known_hosts);
+            Rc::new(move || {
+                while let Some(c) = box_kh.first_child() {
+                    box_kh.remove(&c);
+                }
+                let entries = st_kh.borrow().load_known_hosts();
+                if entries.is_empty() {
+                    let lbl = gtk4::Label::new(Some("No pinned SSH or RDP host keys yet."));
+                    lbl.set_xalign(0.0);
+                    lbl.add_css_class("tb-muted");
+                    box_kh.append(&lbl);
+                    return;
+                }
+                for (proto, host, port, fp) in entries {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    row.add_css_class("tb-card");
+                    let info = gtk4::Label::new(Some(&format!("[{proto}] {host}:{port} · {fp}")));
+                    info.set_xalign(0.0);
+                    info.set_hexpand(true);
+                    let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
+                    del_b.set_tooltip_text(Some("Forget Pinned Fingerprint"));
+                    del_b.add_css_class("tb-btn-neutral");
+                    {
+                        let st_c = Rc::clone(&st_kh);
+                        let rk = Rc::clone(&self_kh);
+                        let pr = proto.clone();
+                        let hst = host.clone();
+                        del_b.connect_clicked(move |_| {
+                            st_c.borrow().remove_known_host(&pr, &hst, port);
+                            if let Some(f) = rk.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    }
+                    row.append(&info);
+                    row.append(&del_b);
+                    box_kh.append(&row);
+                }
+            })
+        };
+        *render_known_hosts.borrow_mut() = Some(Rc::clone(&render_known_hosts_fn));
+        render_known_hosts_fn();
+        {
+            let rk = Rc::clone(&render_known_hosts_fn);
+            known_hosts_refresh_btn.connect_clicked(move |_| rk());
+        }
+
+        // SFTP interactive page wired to tb-sftp
+        {
+            let ssh_labels: Vec<String> = state
+                .borrow()
+                .doc
+                .hosts
+                .iter()
+                .filter(|h| h.protocol == Protocol::Ssh)
+                .map(|h| format!("{} ({})", h.label, h.address))
+                .collect();
+            if !ssh_labels.is_empty() {
+                let refs: Vec<&str> = ssh_labels.iter().map(String::as_str).collect();
+                sftp_host_combo.set_model(Some(&gtk4::StringList::new(&refs)));
+            }
+            let st_sf = Rc::clone(&state);
+            let combo_sf = sftp_host_combo.clone();
+            let path_sf = sftp_path_entry.clone();
+            let lbl_sf = sftp_status_lbl.clone();
+            let box_sf = sftp_entries_box.clone();
+            sftp_connect_btn.connect_clicked(move |_| {
+                let ssh_hosts: Vec<Host> = st_sf
+                    .borrow()
+                    .doc
+                    .hosts
+                    .iter()
+                    .filter(|h| h.protocol == Protocol::Ssh)
+                    .cloned()
+                    .collect();
+                let idx = usize::try_from(combo_sf.selected()).unwrap_or(0);
+                let Some(host) = ssh_hosts.get(idx).cloned() else {
+                    lbl_sf.set_text("Add an SSH host first before connecting SFTP.");
+                    return;
+                };
+                let pw = st_sf.borrow().host_password(&host.id);
+                let pem = st_sf.borrow().host_key_pem(&host.id);
+                let remote_path = path_sf.text().trim().to_owned();
+                let auth = if let Some(k) = pem {
+                    tb_ssh::SshAuth::PrivateKey {
+                        pem: zeroize::Zeroizing::new(k),
+                        passphrase: None,
+                    }
+                } else if let Some(p) = pw {
+                    tb_ssh::SshAuth::Password(zeroize::Zeroizing::new(p))
+                } else {
+                    tb_ssh::SshAuth::None
+                };
+                lbl_sf.set_text(&format!("Listing {}…", host.label));
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let res = tokio::runtime::Runtime::new().map_or_else(
+                        |e| Err(e.to_string()),
+                        |rt| {
+                            rt.block_on(LinuxWorkbenchState::sftp_list(
+                                tb_ssh::SshConnectParams {
+                                    host: host.address,
+                                    port: host.port.unwrap_or(22),
+                                    username: host.username.unwrap_or_else(|| "root".to_owned()),
+                                    auth,
+                                    accept_new_host_key: true,
+                                    timeout: std::time::Duration::from_secs(15),
+                                },
+                                if remote_path.is_empty() { "." } else { &remote_path },
+                            ))
+                            .map_err(|e| e.to_string())
+                        },
+                    );
+                    let _ = tx.send(res);
+                });
+                let lbl_r = lbl_sf.clone();
+                let box_r = box_sf.clone();
+                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                    match rx.try_recv() {
+                        Ok(Ok(entries)) => {
+                            while let Some(c) = box_r.first_child() {
+                                box_r.remove(&c);
+                            }
+                            lbl_r.set_text(&format!("{} remote item(s)", entries.len()));
+                            for e in entries {
+                                let row = gtk4::Label::new(Some(&format!(
+                                    "{} {} ({} B)",
+                                    if e.is_dir { "📁" } else { "📄" },
+                                    e.name,
+                                    e.size_bytes
+                                )));
+                                row.set_xalign(0.0);
+                                box_r.append(&row);
+                            }
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Ok(Err(err)) => {
+                            lbl_r.set_text(&format!("SFTP error: {err}"));
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            gtk4::glib::ControlFlow::Continue
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    }
+                });
+            });
+        }
 
         // Wire real Ed25519-verified OTA update checks (button + silent launch check)
         let trigger_ota_check: Rc<dyn Fn(bool)> = {

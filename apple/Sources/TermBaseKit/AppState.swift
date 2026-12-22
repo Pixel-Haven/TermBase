@@ -45,7 +45,22 @@ public final class TermBaseAppState {
     public var newGroupSheetVisible: Bool = false
     public var importSheetVisible: Bool = false
     public var editingHost: SavedHost?
+    public var inspectingHost: SavedHost?
     public var editingGroup: SavedGroup?
+    public var keychainEditorVisible: Bool = false
+    public var editingKeychainItem: KeychainEntry?
+    public var preselectedKeychainKind: String = "password"
+    public var inspectingKeychainItem: KeychainEntry?
+    public var tunnelEditorVisible: Bool = false
+    public var editingTunnel: PortForwardRule?
+    public var inspectingTunnel: PortForwardRule?
+    public var snippetEditorVisible: Bool = false
+    public var editingSnippet: SnippetItem?
+    public var inspectingSnippet: SnippetItem?
+    public var workspaceEditorVisible: Bool = false
+    public var editingWorkspace: SavedWorkspace?
+    public var inspectingWorkspace: SavedWorkspace?
+    public var inspectingKnownHost: KnownHostItem?
     public var activeGroupId: String? = nil
     public var hostsViewMode: HostsViewMode = .cards {
         didSet {
@@ -112,10 +127,16 @@ public final class TermBaseAppState {
     // Active runtime handles (guaranteed teardown on close / quit)
     private var activeTunnelHandles: [String: NativeTunnelHandle] = [:]
     private let vaultPath: String
+    private let isCustomTestVault: Bool
 
     public init(vaultPath: String? = nil) {
+        self.isCustomTestVault = (vaultPath != nil)
         self.vaultPath = vaultPath ?? NativeStorage.defaultPath()
+        if !self.isCustomTestVault {
+            _ = self.migrateAllLegacyAppleKeychainItems(silent: true)
+        }
         loadVault()
+        _ = promoteDirectHostSecretsIntoKeychain()
         loadKnownHosts()
         self.serialPorts = NativeSerial.listPorts()
         if let savedTheme = UserDefaults.standard.string(forKey: "termbase.themeMode"),
@@ -191,7 +212,133 @@ public final class TermBaseAppState {
         legacyService: String = "app.termbase.host-secrets"
     ) {
         NativeSecretVault.delete(account: account, namespace: namespace, vaultPath: vaultPath)
-        KeychainHygiene.deleteSecret(account: account, service: legacyService)
+        if !isCustomTestVault {
+            KeychainHygiene.deleteSecret(account: account, service: legacyService)
+        }
+    }
+
+    /// Immediately sweeps EVERY legacy TermBase entry out of macOS Apple Keychain into
+    /// TermBase's own AES-256-GCM vault (`secrets.tbvault`), verifies each write, and purges
+    /// the Apple Keychain copy so zero third-party Keychain dependencies remain.
+    @discardableResult
+    public func migrateAllLegacyAppleKeychainItems(silent: Bool = false) -> Int {
+        let vPath = vaultPath
+        let count = KeychainHygiene.migrateAndPurgeLegacyItems { service, account, value in
+            let namespace: String
+            switch service {
+            case "app.termbase.cloud":
+                namespace = "cloud"
+            case "app.termbase.ai":
+                namespace = "ai"
+            case "app.termbase.device-keys":
+                namespace = "device-keys"
+            default:
+                namespace = "host-secrets"
+            }
+            guard NativeSecretVault.set(value, account: account, namespace: namespace, vaultPath: vPath),
+                  NativeSecretVault.get(account: account, namespace: namespace, vaultPath: vPath) == value
+            else {
+                return false
+            }
+            return true
+        }
+        let promoted = promoteDirectHostSecretsIntoKeychain()
+        if !silent {
+            if count > 0 || promoted > 0 {
+                var parts: [String] = []
+                if count > 0 { parts.append("\(count) Apple Keychain item(s) moved to TermBase Vault") }
+                if promoted > 0 { parts.append("\(promoted) host credential(s) added to TermBase Keychain") }
+                showToast(parts.joined(separator: " · "))
+            } else {
+                showToast("All secrets are already inside TermBase's encrypted vault (0 in Apple Keychain)")
+            }
+        }
+        return count + promoted
+    }
+
+    /// Promotes any standalone direct host password/key (`host:<id>:password` / `host:<id>:key`)
+    /// into a visible reusable `KeychainEntry` inside TermBase's own Keychain page, deduplicating
+    /// identical `(kind, username, secret)` entries across hosts cleanly.
+    @discardableResult
+    public func promoteDirectHostSecretsIntoKeychain() -> Int {
+        var createdCount = 0
+        var linkedAny = false
+
+        func findOrCreateIdentity(kind: String, username: String, fallbackLabel: String, secret: String, vaultScope: String) -> String? {
+            if let existing = keychainItems.first(where: { entry in
+                entry.kind == kind
+                    && entry.defaultUsername.caseInsensitiveCompare(username) == .orderedSame
+                    && NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath) == secret
+            }) {
+                return existing.id
+            }
+            let baseName: String
+            if !username.isEmpty {
+                baseName = "\(username) (\(kind == "password" ? "Password" : kind.uppercased()))"
+            } else {
+                baseName = "\(fallbackLabel) (\(kind == "password" ? "Password" : kind.uppercased()))"
+            }
+            var candidate = baseName
+            var suffix = 2
+            while keychainItems.contains(where: { $0.label.caseInsensitiveCompare(candidate) == .orderedSame }) {
+                candidate = "\(baseName) \(suffix)"
+                suffix += 1
+            }
+            let entry = KeychainEntry(
+                vaultId: vaultScope.isEmpty ? "personal" : vaultScope,
+                label: candidate,
+                kind: kind,
+                defaultUsername: username
+            )
+            guard saveVaultSecret(secret, account: "key:\(entry.id)") else { return nil }
+            keychainItems.append(entry)
+            createdCount += 1
+            return entry.id
+        }
+
+        for idx in hosts.indices {
+            let host = hosts[idx]
+            let existingKcId = host.keychainItemId
+            let hasValidKc = existingKcId.map { id in keychainItems.contains(where: { $0.id == id }) } ?? false
+            if hasValidKc { continue }
+
+            let pwAccount = "host:\(host.id):password"
+            if let pw = loadVaultSecret(account: pwAccount), !pw.isEmpty,
+               let kcId = findOrCreateIdentity(
+                   kind: "password",
+                   username: host.username,
+                   fallbackLabel: host.label,
+                   secret: pw,
+                   vaultScope: host.vaultId
+               )
+            {
+                hosts[idx].keychainItemId = kcId
+                deleteVaultSecret(account: pwAccount)
+                linkedAny = true
+                continue
+            }
+
+            let keyAccount = "host:\(host.id):key"
+            if let pem = loadVaultSecret(account: keyAccount), !pem.isEmpty {
+                let detectedKind = pem.contains("RSA PRIVATE KEY") ? "rsa" : (pem.contains("EC PRIVATE KEY") ? "ecdsa" : "ed25519")
+                if let kcId = findOrCreateIdentity(
+                    kind: detectedKind,
+                    username: host.username,
+                    fallbackLabel: host.label,
+                    secret: pem,
+                    vaultScope: host.vaultId
+                ) {
+                    hosts[idx].keychainItemId = kcId
+                    deleteVaultSecret(account: keyAccount)
+                    linkedAny = true
+                }
+            }
+        }
+
+        if linkedAny || createdCount > 0 {
+            saveVault()
+        }
+        return createdCount
     }
 
     public func saveAISecret(_ apiKey: String, provider: String) {
@@ -597,13 +744,85 @@ public final class TermBaseAppState {
             hosts.append(resolved)
         }
         if let password, !password.isEmpty {
-            if !saveVaultSecret(password, account: "host:\(resolved.id):password") {
-                showToast("Warning: TermBase encrypted vault could not save host password")
+            if let existingKcId = resolved.keychainItemId,
+               let kcIdx = keychainItems.firstIndex(where: { $0.id == existingKcId }),
+               keychainItems[kcIdx].kind == "password"
+            {
+                let sharedCount = hosts.filter { $0.keychainItemId == existingKcId && $0.id != resolved.id }.count
+                if sharedCount == 0 {
+                    _ = saveVaultSecret(password, account: "key:\(existingKcId)")
+                } else {
+                    let entry = KeychainEntry(
+                        vaultId: resolved.vaultId,
+                        label: "\(resolved.label) · \(resolved.username.isEmpty ? "Password" : resolved.username)",
+                        kind: "password",
+                        defaultUsername: resolved.username
+                    )
+                    if saveVaultSecret(password, account: "key:\(entry.id)") {
+                        keychainItems.append(entry)
+                        resolved.keychainItemId = entry.id
+                        if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
+                            hosts[hIdx].keychainItemId = entry.id
+                        }
+                    }
+                }
+                deleteVaultSecret(account: "host:\(resolved.id):password")
+            } else {
+                // Save password into TermBase's own Keychain vault so it's visible & reusable.
+                if let existingMatch = keychainItems.first(where: { entry in
+                    entry.kind == "password"
+                        && entry.defaultUsername.caseInsensitiveCompare(resolved.username) == .orderedSame
+                        && NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath) == password
+                }) {
+                    resolved.keychainItemId = existingMatch.id
+                    if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
+                        hosts[hIdx].keychainItemId = existingMatch.id
+                    }
+                } else {
+                    let kcLabel = resolved.username.isEmpty ? "\(resolved.label) (Password)" : "\(resolved.username) (Password)"
+                    let entry = KeychainEntry(
+                        vaultId: resolved.vaultId,
+                        label: kcLabel,
+                        kind: "password",
+                        defaultUsername: resolved.username
+                    )
+                    if saveVaultSecret(password, account: "key:\(entry.id)") {
+                        keychainItems.append(entry)
+                        resolved.keychainItemId = entry.id
+                        if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
+                            hosts[hIdx].keychainItemId = entry.id
+                        }
+                    } else if !saveVaultSecret(password, account: "host:\(resolved.id):password") {
+                        showToast("Warning: TermBase encrypted vault could not save host password")
+                    }
+                }
             }
         }
         if let keyPem, !keyPem.isEmpty {
-            if !saveVaultSecret(keyPem, account: "host:\(resolved.id):key") {
-                showToast("Warning: TermBase encrypted vault could not save private key")
+            let detectedKind = keyPem.contains("RSA PRIVATE KEY") ? "rsa" : (keyPem.contains("EC PRIVATE KEY") ? "ecdsa" : "ed25519")
+            if let existingKcId = resolved.keychainItemId,
+               let kcIdx = keychainItems.firstIndex(where: { $0.id == existingKcId }),
+               keychainItems[kcIdx].kind != "password",
+               hosts.filter({ $0.keychainItemId == existingKcId && $0.id != resolved.id }).isEmpty
+            {
+                _ = saveVaultSecret(keyPem, account: "key:\(existingKcId)")
+                deleteVaultSecret(account: "host:\(resolved.id):key")
+            } else {
+                let entry = KeychainEntry(
+                    vaultId: resolved.vaultId,
+                    label: "\(resolved.label) (\(detectedKind.uppercased()))",
+                    kind: detectedKind,
+                    defaultUsername: resolved.username
+                )
+                if saveVaultSecret(keyPem, account: "key:\(entry.id)") {
+                    keychainItems.append(entry)
+                    resolved.keychainItemId = entry.id
+                    if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
+                        hosts[hIdx].keychainItemId = entry.id
+                    }
+                } else if !saveVaultSecret(keyPem, account: "host:\(resolved.id):key") {
+                    showToast("Warning: TermBase encrypted vault could not save private key")
+                }
             }
         }
         hostRevision[resolved.id] = (hostRevision[resolved.id] ?? 0) + 1
@@ -705,7 +924,19 @@ public final class TermBaseAppState {
     }
 
     public func addTunnel(_ rule: PortForwardRule) {
-        tunnels.append(rule)
+        upsertTunnel(rule)
+    }
+
+    public func upsertTunnel(_ rule: PortForwardRule) {
+        if let idx = tunnels.firstIndex(where: { $0.id == rule.id }) {
+            let wasActive = tunnels[idx].active
+            if wasActive { stopTunnel(id: rule.id) }
+            tunnels[idx] = rule
+            showToast("Updated tunnel \"\(rule.label)\"")
+        } else {
+            tunnels.append(rule)
+            showToast("Added tunnel \"\(rule.label)\"")
+        }
         saveVault()
     }
 
@@ -776,8 +1007,33 @@ public final class TermBaseAppState {
     }
 
     public func addSnippet(_ snippet: SnippetItem) {
-        snippets.append(snippet)
+        upsertSnippet(snippet)
+    }
+
+    public func upsertSnippet(_ snippet: SnippetItem) {
+        if let idx = snippets.firstIndex(where: { $0.id == snippet.id }) {
+            snippets[idx] = snippet
+            showToast("Updated snippet \"\(snippet.name)\"")
+        } else {
+            snippets.append(snippet)
+            showToast("Saved snippet \"\(snippet.name)\"")
+        }
         saveVault()
+    }
+
+    public func duplicateSnippet(id: String) {
+        guard let src = snippets.first(where: { $0.id == id }) else { return }
+        let copy = SnippetItem(
+            vaultId: src.vaultId,
+            name: "\(src.name) Copy",
+            folder: src.folder,
+            body: src.body,
+            executeImmediately: src.executeImmediately,
+            tags: src.tags
+        )
+        snippets.append(copy)
+        saveVault()
+        showToast("Duplicated snippet \"\(src.name)\"")
     }
 
     public func deleteSnippet(id: String) {
@@ -785,10 +1041,30 @@ public final class TermBaseAppState {
         saveVault()
     }
 
+    public func keychainSecret(for id: String) -> String? {
+        loadVaultSecret(account: "key:\(id)")
+    }
+
+    public func hostsUsingKeychain(id: String) -> [SavedHost] {
+        hosts.filter { $0.keychainItemId == id }
+    }
+
     public func addKeychainEntry(_ entry: KeychainEntry, secret: String?) {
-        keychainItems.append(entry)
+        upsertKeychainEntry(entry, secret: secret)
+    }
+
+    public func upsertKeychainEntry(_ entry: KeychainEntry, secret: String?) {
+        if let idx = keychainItems.firstIndex(where: { $0.id == entry.id }) {
+            keychainItems[idx] = entry
+            showToast("Updated identity \"\(entry.label)\"")
+        } else {
+            keychainItems.append(entry)
+            showToast("Saved identity \"\(entry.label)\" in TermBase Vault")
+        }
         if let secret, !secret.isEmpty {
-            saveVaultSecret(secret, account: "key:\(entry.id)")
+            if !saveVaultSecret(secret, account: "key:\(entry.id)") {
+                showToast("Warning: Could not encrypt secret into secrets.tbvault")
+            }
         }
         saveVault()
     }
@@ -796,9 +1072,13 @@ public final class TermBaseAppState {
     public func duplicateKeychainEntry(id: String) {
         guard let src = keychainItems.first(where: { $0.id == id }) else { return }
         let copy = KeychainEntry(
+            vaultId: src.vaultId,
             label: "\(src.label) Copy",
             kind: src.kind,
-            defaultUsername: src.defaultUsername
+            defaultUsername: src.defaultUsername,
+            publicKeyFingerprint: src.publicKeyFingerprint,
+            publicKeyOpenSSH: src.publicKeyOpenSSH,
+            hardwareBacked: src.hardwareBacked
         )
         keychainItems.append(copy)
         if let sec = loadVaultSecret(account: "key:\(src.id)"), !sec.isEmpty {
@@ -810,12 +1090,25 @@ public final class TermBaseAppState {
 
     public func deleteKeychainEntry(id: String) {
         keychainItems.removeAll { $0.id == id }
+        for idx in hosts.indices where hosts[idx].keychainItemId == id {
+            hosts[idx].keychainItemId = nil
+        }
         deleteVaultSecret(account: "key:\(id)")
         saveVault()
     }
 
     public func addWorkspace(_ ws: SavedWorkspace) {
-        workspaces.append(ws)
+        upsertWorkspace(ws)
+    }
+
+    public func upsertWorkspace(_ ws: SavedWorkspace) {
+        if let idx = workspaces.firstIndex(where: { $0.id == ws.id }) {
+            workspaces[idx] = ws
+            showToast("Updated workspace \"\(ws.name)\"")
+        } else {
+            workspaces.append(ws)
+            showToast("Saved workspace \"\(ws.name)\"")
+        }
         saveVault()
     }
 
@@ -825,7 +1118,10 @@ public final class TermBaseAppState {
     }
 
     public func openWorkspace(_ ws: SavedWorkspace) {
-        guard let firstId = ws.hostIds.first, let first = hosts.first(where: { $0.id == firstId }) else { return }
+        guard let firstId = ws.hostIds.first, let first = hosts.first(where: { $0.id == firstId }) else {
+            showToast("Workspace hosts no longer exist")
+            return
+        }
         let secondId = ws.hostIds.count > 1 ? ws.hostIds[1] : nil
         let tabID = "ws-\(ws.id)"
         if !openTabs.contains(where: { $0.id == tabID }) {
@@ -835,31 +1131,56 @@ public final class TermBaseAppState {
     }
 
     public func loadKnownHosts() {
-        let khURL = URL(fileURLWithPath: vaultPath).deletingLastPathComponent().appendingPathComponent("known_hosts.json")
-        guard let data = try? Data(contentsOf: khURL),
-              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: String]
-        else {
-            knownHosts = []
-            return
+        let dir = URL(fileURLWithPath: vaultPath).deletingLastPathComponent()
+        var merged: [KnownHostItem] = []
+
+        func parsePinsFile(_ filename: String, proto: String) {
+            let url = dir.appendingPathComponent(filename)
+            guard let data = try? Data(contentsOf: url),
+                  let raw = try? JSONSerialization.jsonObject(with: data)
+            else { return }
+            let dict: [String: String]
+            if let flat = raw as? [String: String] {
+                dict = flat
+            } else if let wrapped = raw as? [String: Any], let pins = wrapped["pins"] as? [String: String] {
+                dict = pins
+            } else {
+                return
+            }
+            for (key, fp) in dict {
+                let parts = key.split(separator: ":")
+                guard parts.count >= 2, let port = UInt16(parts.last ?? "") else { continue }
+                let host = parts.dropLast().joined(separator: ":")
+                merged.append(KnownHostItem(host: host, port: port, fingerprint: fp, protocolKind: proto))
+            }
         }
-        knownHosts = dict.compactMap { key, fp in
-            let parts = key.split(separator: ":")
-            guard parts.count >= 2, let port = UInt16(parts.last ?? "") else { return nil }
-            let host = parts.dropLast().joined(separator: ":")
-            return KnownHostItem(host: host, port: port, fingerprint: fp)
-        }.sorted { $0.id < $1.id }
+
+        parsePinsFile("known_hosts.json", proto: "SSH")
+        parsePinsFile("rdp_known_hosts.json", proto: "RDP")
+        knownHosts = merged.sorted { $0.id < $1.id }
     }
 
     public func removeKnownHost(_ item: KnownHostItem) {
-        let khURL = URL(fileURLWithPath: vaultPath).deletingLastPathComponent().appendingPathComponent("known_hosts.json")
+        let filename = item.protocolKind == "RDP" ? "rdp_known_hosts.json" : "known_hosts.json"
+        let khURL = URL(fileURLWithPath: vaultPath).deletingLastPathComponent().appendingPathComponent(filename)
         guard let data = try? Data(contentsOf: khURL),
-              var dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: String]
+              let raw = try? JSONSerialization.jsonObject(with: data)
         else { return }
-        dict.removeValue(forKey: "\(item.host):\(item.port)")
-        if let out = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]) {
-            try? out.write(to: khURL, options: .atomic)
+        let targetKey = "\(item.host):\(item.port)"
+        if var flat = raw as? [String: String] {
+            flat.removeValue(forKey: targetKey)
+            if let out = try? JSONSerialization.data(withJSONObject: flat, options: [.prettyPrinted]) {
+                try? out.write(to: khURL, options: .atomic)
+            }
+        } else if var wrapped = raw as? [String: Any], var pins = wrapped["pins"] as? [String: String] {
+            pins.removeValue(forKey: targetKey)
+            wrapped["pins"] = pins
+            if let out = try? JSONSerialization.data(withJSONObject: wrapped, options: [.prettyPrinted]) {
+                try? out.write(to: khURL, options: .atomic)
+            }
         }
         loadKnownHosts()
+        showToast("Removed pinned \(item.protocolKind) key for \(item.host):\(item.port)")
     }
 
     // MARK: - Tab & Split Ergonomics
@@ -1638,6 +1959,20 @@ public final class TermBaseAppState {
         newGroupSheetVisible = false
         importSheetVisible = false
         updateSheetVisible = false
+        inspectingHost = nil
+        keychainEditorVisible = false
+        editingKeychainItem = nil
+        inspectingKeychainItem = nil
+        tunnelEditorVisible = false
+        editingTunnel = nil
+        inspectingTunnel = nil
+        snippetEditorVisible = false
+        editingSnippet = nil
+        inspectingSnippet = nil
+        workspaceEditorVisible = false
+        editingWorkspace = nil
+        inspectingWorkspace = nil
+        inspectingKnownHost = nil
     }
 
     public func installStagedUpdateAndQuit(quit: @escaping () -> Void) {

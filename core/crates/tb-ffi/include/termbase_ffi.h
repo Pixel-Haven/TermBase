@@ -65,6 +65,8 @@ char *tb_import_parse_json(const char *format_utf8, const char *content_utf8, co
 char *tb_serial_list_ports_json(void);
 char *tb_ssh_exec_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *command_utf8);
 char *tb_sftp_list_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *remote_path_utf8);
+char *tb_sftp_list_auth_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *remote_path_utf8);
+char *tb_ssh_keygen_ed25519_json(const char *comment_utf8);
 char *tb_sftp_mkdir_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *remote_path_utf8);
 char *tb_sftp_remove_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *remote_path_utf8);
 char *tb_ai_complete_json(const char *provider_utf8, const char *api_key_utf8, const char *base_url_utf8, const char *prompt_utf8, uint8_t env_tier);

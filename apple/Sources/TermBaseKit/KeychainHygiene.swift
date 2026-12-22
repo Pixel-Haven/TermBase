@@ -93,4 +93,60 @@ public enum KeychainHygiene {
         ]
         SecItemDelete(query as CFDictionary)
     }
+
+    /// All legacy Apple Keychain service identifiers ever written by older TermBase builds.
+    public static let legacyServices: [String] = [
+        "app.termbase.host-secrets",
+        "app.termbase.cloud",
+        "app.termbase.ai",
+        "app.termbase.device-keys",
+        "app.termbase.keychain",
+    ]
+
+    /// Immediately exports every legacy TermBase entry from Apple Keychain across `services`,
+    /// passes `(service, account, plaintextValue)` to `migrate`, and deletes the Apple Keychain
+    /// record as soon as `migrate` confirms persistence inside TermBase's own AES-256-GCM vault.
+    @discardableResult
+    public static func migrateAndPurgeLegacyItems(
+        services: [String] = legacyServices,
+        migrate: (_ service: String, _ account: String, _ value: String) -> Bool
+    ) -> Int {
+        var migratedCount = 0
+        for service in services {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecReturnAttributes as String: true,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitAll,
+            ]
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            guard status == errSecSuccess, let raw = result else { continue }
+
+            let rows: [[String: Any]]
+            if let arr = raw as? [[String: Any]] {
+                rows = arr
+            } else if let single = raw as? [String: Any] {
+                rows = [single]
+            } else {
+                continue
+            }
+
+            for row in rows {
+                guard let account = row[kSecAttrAccount as String] as? String,
+                      !account.isEmpty,
+                      let data = row[kSecValueData as String] as? Data,
+                      let value = String(data: data, encoding: .utf8),
+                      !value.isEmpty
+                else { continue }
+
+                if migrate(service, account, value) {
+                    deleteSecret(account: account, service: service)
+                    migratedCount += 1
+                }
+            }
+        }
+        return migratedCount
+    }
 }

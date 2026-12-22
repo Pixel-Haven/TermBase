@@ -635,15 +635,27 @@ private struct TBGroupCard: View {
                 .background(palette.brandEmerald.swiftUIColor.opacity(0.16))
                 .clipShape(Capsule())
             } else if isHovered {
-                TBChromeIconButton(
-                    systemImage: "slider.horizontal.3",
-                    tooltip: "Edit Group Settings",
-                    palette: palette,
-                    width: 26,
-                    height: 24,
-                    iconSize: 11,
-                    action: onEdit
-                )
+                HStack(spacing: 4) {
+                    TBChromeIconButton(
+                        systemImage: "slider.horizontal.3",
+                        tooltip: "Edit Group Settings",
+                        palette: palette,
+                        width: 24,
+                        height: 22,
+                        iconSize: 10.5,
+                        action: onEdit
+                    )
+                    TBChromeIconButton(
+                        systemImage: "trash",
+                        tooltip: "Delete Group",
+                        palette: palette,
+                        accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                        width: 24,
+                        height: 22,
+                        iconSize: 10.5,
+                        action: onDelete
+                    )
+                }
             } else {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10.5, weight: .semibold))
@@ -702,8 +714,11 @@ private struct TBHostGridCard: View {
     let host: SavedHost
     let groupLabel: String?
     let allGroups: [SavedGroup]
+    let isSelected: Bool
     let isConnected: Bool
     let palette: TermBasePalette
+    let onSelect: () -> Void
+    let onDetails: () -> Void
     let onConnect: () -> Void
     let onSftp: () -> Void
     let onEdit: () -> Void
@@ -776,7 +791,7 @@ private struct TBHostGridCard: View {
 
             Rectangle().fill(palette.border.swiftUIColor.opacity(0.65)).frame(height: 1)
 
-            // Bottom Row: Protocol / Group Metadata + Compact Icon-Only Actions with Tooltips
+            // Bottom Row: Protocol / Group Metadata + Explicit Connect / Details / Edit / Duplicate / Delete Actions
             HStack(spacing: 6) {
                 HStack(spacing: 5) {
                     Text(host.protocolKind.rawValue)
@@ -794,25 +809,35 @@ private struct TBHostGridCard: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     TBChromeIconButton(
-                        systemImage: "doc.on.doc",
-                        tooltip: "Duplicate Connection",
+                        systemImage: "info.circle",
+                        tooltip: "View Host Details",
                         palette: palette,
-                        width: 28,
+                        width: 26,
                         height: 26,
                         iconSize: 11,
-                        action: onDuplicate
+                        action: onDetails
                     )
 
                     TBChromeIconButton(
                         systemImage: "slider.horizontal.3",
                         tooltip: "Edit Host Settings",
                         palette: palette,
-                        width: 28,
+                        width: 26,
                         height: 26,
                         iconSize: 11,
                         action: onEdit
+                    )
+
+                    TBChromeIconButton(
+                        systemImage: "doc.on.doc",
+                        tooltip: "Duplicate Connection",
+                        palette: palette,
+                        width: 26,
+                        height: 26,
+                        iconSize: 10.5,
+                        action: onDuplicate
                     )
 
                     if host.protocolKind == .ssh {
@@ -820,21 +845,32 @@ private struct TBHostGridCard: View {
                             systemImage: "folder",
                             tooltip: "Open Dual-Pane SFTP Browser",
                             palette: palette,
-                            width: 28,
+                            width: 26,
                             height: 26,
-                            iconSize: 11,
+                            iconSize: 10.5,
                             action: onSftp
                         )
                     }
 
+                    TBChromeIconButton(
+                        systemImage: "trash",
+                        tooltip: "Delete Connection",
+                        palette: palette,
+                        accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                        width: 26,
+                        height: 26,
+                        iconSize: 10.5,
+                        action: onDelete
+                    )
+
                     TBAccentIconButton(
                         systemImage: isConnected ? "arrow.up.right" : "play.fill",
-                        tooltip: isConnected ? "Focus Active Session (\(host.label))" : "Connect to \(host.label) (Double-click)",
+                        tooltip: isConnected ? "Focus Active Session (\(host.label))" : "Connect to \(host.label)",
                         accent: host.environment == .production
                             ? host.environment.accentHex.swiftUIColor
                             : palette.brandEmerald.swiftUIColor,
                         foreground: (host.environment == .production || palette.brandEmerald.g < 0xB0) ? .white : Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0),
-                        width: 30,
+                        width: 28,
                         height: 26,
                         iconSize: 10.5,
                         action: onConnect
@@ -844,25 +880,28 @@ private struct TBHostGridCard: View {
             }
         }
         .padding(14)
-        .background(isHovered ? palette.hover.swiftUIColor : palette.panel.swiftUIColor)
+        .background(isSelected ? palette.activeTab.swiftUIColor : (isHovered ? palette.hover.swiftUIColor : palette.panel.swiftUIColor))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .stroke(
-                    isConnected
-                        ? palette.brandEmerald.swiftUIColor.opacity(0.42)
-                        : (isHovered ? palette.subtle.swiftUIColor : palette.border.swiftUIColor),
-                    lineWidth: 1
+                    isSelected
+                        ? palette.brandEmerald.swiftUIColor
+                        : (isConnected
+                            ? palette.brandEmerald.swiftUIColor.opacity(0.42)
+                            : (isHovered ? palette.subtle.swiftUIColor : palette.border.swiftUIColor)),
+                    lineWidth: isSelected ? 1.5 : 1
                 )
         )
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        .onTapGesture(count: 2, perform: onConnect)
+        .onTapGesture(perform: onSelect)
         .onDrag {
             NSItemProvider(object: "termbase-host:\(host.id)" as NSString)
         }
         .contextMenu {
             Button("Connect") { onConnect() }
+            Button("View Details…") { onDetails() }
             if host.protocolKind == .ssh {
                 Button("Open SFTP Browser") { onSftp() }
             }
@@ -896,8 +935,11 @@ private struct TBHostDirectoryCard: View {
     let host: SavedHost
     let groupLabel: String
     let allGroups: [SavedGroup]
+    let isSelected: Bool
     let isConnected: Bool
     let palette: TermBasePalette
+    let onSelect: () -> Void
+    let onDetails: () -> Void
     let onConnect: () -> Void
     let onSftp: () -> Void
     let onEdit: () -> Void
@@ -946,7 +988,7 @@ private struct TBHostDirectoryCard: View {
 
             Spacer(minLength: 10)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 HStack(spacing: 4) {
                     Circle()
                         .fill(host.environment.accentHex.swiftUIColor)
@@ -974,13 +1016,13 @@ private struct TBHostDirectoryCard: View {
                 .fixedSize()
 
                 TBChromeIconButton(
-                    systemImage: "doc.on.doc",
-                    tooltip: "Duplicate Connection",
+                    systemImage: "info.circle",
+                    tooltip: "View Host Details",
                     palette: palette,
                     width: 28,
                     height: 26,
-                    iconSize: 11,
-                    action: onDuplicate
+                    iconSize: 11.5,
+                    action: onDetails
                 )
 
                 TBChromeIconButton(
@@ -991,6 +1033,16 @@ private struct TBHostDirectoryCard: View {
                     height: 26,
                     iconSize: 11,
                     action: onEdit
+                )
+
+                TBChromeIconButton(
+                    systemImage: "doc.on.doc",
+                    tooltip: "Duplicate Connection",
+                    palette: palette,
+                    width: 28,
+                    height: 26,
+                    iconSize: 11,
+                    action: onDuplicate
                 )
 
                 if host.protocolKind == .ssh {
@@ -1005,9 +1057,20 @@ private struct TBHostDirectoryCard: View {
                     )
                 }
 
+                TBChromeIconButton(
+                    systemImage: "trash",
+                    tooltip: "Delete Connection",
+                    palette: palette,
+                    accent: EnvironmentTier.production.accentHex.swiftUIColor,
+                    width: 28,
+                    height: 26,
+                    iconSize: 11,
+                    action: onDelete
+                )
+
                 TBAccentIconButton(
                     systemImage: isConnected ? "arrow.up.right" : "play.fill",
-                    tooltip: isConnected ? "Focus Active Session (\(host.label))" : "Connect to \(host.label) (Double-click)",
+                    tooltip: isConnected ? "Focus Active Session (\(host.label))" : "Connect to \(host.label)",
                     accent: host.environment == .production
                         ? host.environment.accentHex.swiftUIColor
                         : palette.brandEmerald.swiftUIColor,
@@ -1021,20 +1084,21 @@ private struct TBHostDirectoryCard: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(isHovered ? palette.hover.swiftUIColor : palette.panel.swiftUIColor)
+        .background(isSelected ? palette.activeTab.swiftUIColor : (isHovered ? palette.hover.swiftUIColor : palette.panel.swiftUIColor))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .stroke(isHovered ? palette.subtle.swiftUIColor : palette.border.swiftUIColor, lineWidth: 1)
+                .stroke(isSelected ? palette.brandEmerald.swiftUIColor : (isHovered ? palette.subtle.swiftUIColor : palette.border.swiftUIColor), lineWidth: isSelected ? 1.5 : 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
-        .onTapGesture(count: 2, perform: onConnect)
+        .onTapGesture(perform: onSelect)
         .onDrag {
             NSItemProvider(object: "termbase-host:\(host.id)" as NSString)
         }
         .contextMenu {
             Button("Connect") { onConnect() }
+            Button("View Details…") { onDetails() }
             if host.protocolKind == .ssh {
                 Button("Open SFTP Browser") { onSftp() }
             }
@@ -1058,6 +1122,100 @@ private struct TBHostDirectoryCard: View {
                     }
                 }
             }
+            Divider()
+            Button("Delete Connection", role: .destructive) { onDelete() }
+        }
+    }
+}
+
+private struct TBSidebarHostRow: View {
+    let host: SavedHost
+    let isSelected: Bool
+    let isConnected: Bool
+    let palette: TermBasePalette
+    let onSelect: () -> Void
+    let onConnect: () -> Void
+    let onDetails: () -> Void
+    let onEdit: () -> Void
+    let onDuplicate: () -> Void
+    let onDelete: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(isConnected ? palette.brandEmerald.swiftUIColor : host.environment.accentHex.swiftUIColor.opacity(0.65))
+                .frame(width: 6, height: 6)
+            Text(host.label)
+                .font(.system(size: 11.5, weight: (isSelected || isConnected) ? .semibold : .regular))
+                .foregroundStyle((isSelected || isConnected) ? palette.text.swiftUIColor : palette.muted.swiftUIColor)
+                .lineLimit(1)
+            Spacer(minLength: 2)
+            if isHovered || isSelected {
+                HStack(spacing: 3) {
+                    Button(action: onDetails) {
+                        Image(systemName: "info.circle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.muted.swiftUIColor)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .help("View Details")
+
+                    Button(action: onEdit) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 10))
+                            .foregroundStyle(palette.muted.swiftUIColor)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .help("Edit Connection")
+
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10))
+                            .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .help("Delete Connection")
+
+                    Button(action: onConnect) {
+                        Image(systemName: isConnected ? "arrow.up.right" : "play.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0))
+                            .frame(width: 19, height: 18)
+                            .background(palette.brandEmerald.swiftUIColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .focusEffectDisabled()
+                    .help(isConnected ? "Focus Active Session" : "Connect to \(host.label)")
+                }
+            } else {
+                Text(host.protocolKind.badgeCode)
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(palette.subtle.swiftUIColor)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isSelected ? palette.activeTab.swiftUIColor : (isHovered ? palette.hover.swiftUIColor.opacity(0.75) : Color.clear))
+        )
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture(perform: onSelect)
+        .contextMenu {
+            Button("Connect") { onConnect() }
+            Button("View Details…") { onDetails() }
+            Button("Edit Connection…") { onEdit() }
+            Button("Duplicate Connection") { onDuplicate() }
             Divider()
             Button("Delete Connection", role: .destructive) { onDelete() }
         }
@@ -1452,8 +1610,38 @@ struct MacWorkspaceRootView: View {
         .sheet(isPresented: $state.newHostSheetVisible) {
             HostEditorSheet(state: state, existing: state.editingHost)
         }
+        .sheet(item: $state.inspectingHost) { host in
+            HostDetailsSheet(state: state, host: host)
+        }
         .sheet(isPresented: $state.newGroupSheetVisible) {
             GroupEditorSheet(state: state, existing: state.editingGroup)
+        }
+        .sheet(isPresented: $state.keychainEditorVisible) {
+            KeychainEditorSheet(state: state, existing: state.editingKeychainItem, initialKind: state.preselectedKeychainKind)
+        }
+        .sheet(item: $state.inspectingKeychainItem) { item in
+            KeychainDetailsSheet(state: state, item: item)
+        }
+        .sheet(isPresented: $state.tunnelEditorVisible) {
+            TunnelEditorSheet(state: state, existing: state.editingTunnel)
+        }
+        .sheet(item: $state.inspectingTunnel) { rule in
+            TunnelDetailsSheet(state: state, rule: rule)
+        }
+        .sheet(isPresented: $state.snippetEditorVisible) {
+            SnippetEditorSheet(state: state, existing: state.editingSnippet)
+        }
+        .sheet(item: $state.inspectingSnippet) { snippet in
+            SnippetDetailsSheet(state: state, snippet: snippet)
+        }
+        .sheet(isPresented: $state.workspaceEditorVisible) {
+            WorkspaceEditorSheet(state: state, existing: state.editingWorkspace)
+        }
+        .sheet(item: $state.inspectingWorkspace) { ws in
+            WorkspaceDetailsSheet(state: state, workspace: ws)
+        }
+        .sheet(item: $state.inspectingKnownHost) { kh in
+            KnownHostDetailsSheet(state: state, item: kh)
         }
         .sheet(isPresented: $state.importSheetVisible) {
             ImportConnectionsSheet(state: state)
@@ -1732,7 +1920,11 @@ struct MacWorkspaceRootView: View {
                                     .lineLimit(1)
                                 Spacer()
                                 if sec == .hosts {
-                                    Text("\(state.hosts.count)")
+                                    Text("\(state.scopedHosts.count)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(p.subtle.swiftUIColor)
+                                } else if sec == .keychain && !state.keychainItems.isEmpty {
+                                    Text("\(state.keychainItems.count)")
                                         .font(.system(size: 10, design: .monospaced))
                                         .foregroundStyle(p.subtle.swiftUIColor)
                                 } else if sec == .portForwarding && state.tunnels.contains(where: { $0.active }) {
@@ -1761,9 +1953,9 @@ struct MacWorkspaceRootView: View {
                         .focusEffectDisabled()
                     }
 
-                    // Quick Connect Hosts right inside the persistent sidebar
+                    // Saved Hosts right inside the persistent sidebar (click selects; explicit Connect / Details / Edit / Delete buttons)
                     HStack {
-                        Text("Quick Connect")
+                        Text("Saved Hosts")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(p.muted.swiftUIColor)
                         Spacer()
@@ -1784,44 +1976,27 @@ struct MacWorkspaceRootView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 3)
 
-                    ForEach(state.hosts.prefix(12)) { host in
-                        let isTabOpen = isHostConnected(host.id)
-                        Button {
-                            state.openHostTab(host)
-                        } label: {
-                            HStack(spacing: 7) {
-                                Circle()
-                                    .fill(isTabOpen ? p.brandEmerald.swiftUIColor : host.environment.accentHex.swiftUIColor.opacity(0.65))
-                                    .frame(width: 6, height: 6)
-                                Text(host.label)
-                                    .font(.system(size: 11.5, weight: isTabOpen ? .semibold : .regular))
-                                    .foregroundStyle(isTabOpen ? p.text.swiftUIColor : p.muted.swiftUIColor)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(host.protocolKind.badgeCode)
-                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(p.subtle.swiftUIColor)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .fill(isTabOpen ? p.hover.swiftUIColor.opacity(0.65) : Color.clear)
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                        .contextMenu {
-                            Button("Connect") { state.openHostTab(host) }
-                            Button("Edit Connection…") {
+                    ForEach(state.scopedHosts.prefix(12)) { host in
+                        TBSidebarHostRow(
+                            host: host,
+                            isSelected: state.selectedHostID == host.id,
+                            isConnected: isHostConnected(host.id),
+                            palette: p,
+                            onSelect: {
+                                state.selectedHostID = host.id
+                                state.activeSection = .hosts
+                                state.activeTabID = "vaults"
+                                state.activeGroupId = state.resolvedGroupId(for: host)
+                            },
+                            onConnect: { state.openHostTab(host) },
+                            onDetails: { state.inspectingHost = host },
+                            onEdit: {
                                 state.editingHost = host
                                 state.newHostSheetVisible = true
-                            }
-                            Button("Duplicate Connection") { state.duplicateHost(host.id) }
-                            Divider()
-                            Button("Delete Connection", role: .destructive) { state.deleteHost(id: host.id) }
-                        }
+                            },
+                            onDuplicate: { state.duplicateHost(host.id) },
+                            onDelete: { state.deleteHost(id: host.id) }
+                        )
                     }
                 }
                 .padding(.horizontal, 8)
@@ -2705,8 +2880,11 @@ struct MacWorkspaceRootView: View {
                                                     host: host,
                                                     groupLabel: isSearching ? state.groupDisplayName(for: host) : nil,
                                                     allGroups: state.groups,
+                                                    isSelected: state.selectedHostID == host.id,
                                                     isConnected: isHostConnected(host.id),
                                                     palette: p,
+                                                    onSelect: { state.selectedHostID = host.id },
+                                                    onDetails: { state.inspectingHost = host },
                                                     onConnect: { state.openHostTab(host) },
                                                     onSftp: { state.openSftpTab(host: host) },
                                                     onEdit: {
@@ -2733,8 +2911,11 @@ struct MacWorkspaceRootView: View {
                                                     host: host,
                                                     groupLabel: state.groupDisplayName(for: host),
                                                     allGroups: state.groups,
+                                                    isSelected: state.selectedHostID == host.id,
                                                     isConnected: isHostConnected(host.id),
                                                     palette: p,
+                                                    onSelect: { state.selectedHostID = host.id },
+                                                    onDetails: { state.inspectingHost = host },
                                                     onConnect: { state.openHostTab(host) },
                                                     onSftp: { state.openSftpTab(host: host) },
                                                     onEdit: {

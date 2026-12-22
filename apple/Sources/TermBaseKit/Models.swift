@@ -548,6 +548,7 @@ public struct KeychainEntry: Identifiable, Hashable, Sendable {
     public var kind: String
     public var defaultUsername: String
     public var publicKeyFingerprint: String
+    public var publicKeyOpenSSH: String
     public var hardwareBacked: Bool
 
     public init(
@@ -557,6 +558,7 @@ public struct KeychainEntry: Identifiable, Hashable, Sendable {
         kind: String = "ed25519",
         defaultUsername: String = "",
         publicKeyFingerprint: String = "",
+        publicKeyOpenSSH: String = "",
         hardwareBacked: Bool = false
     ) {
         self.id = id
@@ -565,6 +567,7 @@ public struct KeychainEntry: Identifiable, Hashable, Sendable {
         self.kind = kind
         self.defaultUsername = defaultUsername
         self.publicKeyFingerprint = publicKeyFingerprint
+        self.publicKeyOpenSSH = publicKeyOpenSSH
         self.hardwareBacked = hardwareBacked
     }
 
@@ -578,6 +581,7 @@ public struct KeychainEntry: Identifiable, Hashable, Sendable {
         ]
         if !defaultUsername.isEmpty { d["default_username"] = defaultUsername }
         if !publicKeyFingerprint.isEmpty { d["public_key_fingerprint"] = publicKeyFingerprint }
+        if !publicKeyOpenSSH.isEmpty { d["public_key_openssh"] = publicKeyOpenSSH }
         return d
     }
 
@@ -590,6 +594,7 @@ public struct KeychainEntry: Identifiable, Hashable, Sendable {
             kind: d["kind"] as? String ?? "ed25519",
             defaultUsername: d["default_username"] as? String ?? "",
             publicKeyFingerprint: d["public_key_fingerprint"] as? String ?? "",
+            publicKeyOpenSSH: d["public_key_openssh"] as? String ?? "",
             hardwareBacked: (d["hardware_backed"] as? Bool) ?? false
         )
     }
@@ -654,12 +659,20 @@ public struct SnippetItem: Identifiable, Hashable, Sendable {
 
 public struct SavedWorkspace: Identifiable, Hashable, Sendable {
     public let id: String
+    public var vaultId: String
     public var name: String
     public var hostIds: [String]
     public var splitAxis: String
 
-    public init(id: String = UUID().uuidString.lowercased(), name: String, hostIds: [String], splitAxis: String = "vertical") {
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        vaultId: String = "personal",
+        name: String,
+        hostIds: [String],
+        splitAxis: String = "vertical"
+    ) {
         self.id = id
+        self.vaultId = vaultId
         self.name = name
         self.hostIds = hostIds
         self.splitAxis = splitAxis
@@ -685,7 +698,7 @@ public struct SavedWorkspace: Identifiable, Hashable, Sendable {
         }
         return [
             "id": id,
-            "vault_id": "personal",
+            "vault_id": vaultId,
             "name": name,
             "root": root,
             "auto_start_tunnel_ids": [] as [String],
@@ -695,7 +708,9 @@ public struct SavedWorkspace: Identifiable, Hashable, Sendable {
     public static func fromRustDict(_ d: [String: Any]) -> SavedWorkspace? {
         guard let id = d["id"] as? String, let name = d["name"] as? String else { return nil }
         var hostIds: [String] = []
+        var axis = "vertical"
         func walk(_ node: [String: Any]) {
+            if let a = node["axis"] as? String, !a.isEmpty { axis = a }
             if let hid = node["host_id"] as? String {
                 hostIds.append(hid)
             }
@@ -705,20 +720,28 @@ public struct SavedWorkspace: Identifiable, Hashable, Sendable {
         if let root = d["root"] as? [String: Any] {
             walk(root)
         }
-        return SavedWorkspace(id: id, name: name, hostIds: hostIds, splitAxis: "vertical")
+        return SavedWorkspace(
+            id: id,
+            vaultId: d["vault_id"] as? String ?? "personal",
+            name: name,
+            hostIds: hostIds,
+            splitAxis: axis
+        )
     }
 }
 
 public struct KnownHostItem: Identifiable, Hashable, Sendable {
-    public var id: String { "\(host):\(port)" }
+    public var id: String { "\(protocolKind):\(host):\(port)" }
     public let host: String
     public let port: UInt16
     public let fingerprint: String
+    public let protocolKind: String
 
-    public init(host: String, port: UInt16, fingerprint: String) {
+    public init(host: String, port: UInt16, fingerprint: String, protocolKind: String = "SSH") {
         self.host = host
         self.port = port
         self.fingerprint = fingerprint
+        self.protocolKind = protocolKind
     }
 }
 

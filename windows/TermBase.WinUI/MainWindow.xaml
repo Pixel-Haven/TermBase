@@ -116,7 +116,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <TextBlock x:Name="OtaStatusText" Text="v0.1.0 (b11)" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
+              <TextBlock x:Name="OtaStatusText" Text="v0.1.0 (b12)" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
               <Button Grid.Column="1" Click="OnCheckUpdatesClick" ToolTipService.ToolTip="Check for Software Updates" Background="Transparent" Foreground="#8E8E8E" Width="24" Height="22" Padding="0">
                 <FontIcon Glyph="&#xE895;" FontSize="11" />
               </Button>
@@ -150,7 +150,7 @@
               <Button Click="OnImportHostsClick" ToolTipService.ToolTip="Import Connections…" Background="#232323" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" Width="30" Height="30" Padding="0" CornerRadius="6">
                 <FontIcon Glyph="&#xE896;" FontSize="12" />
               </Button>
-              <Button Click="OnNewHostClick" ToolTipService.ToolTip="New Host Connection" Background="#22C55E" Foreground="#0D0D0D" Width="32" Height="30" Padding="0" CornerRadius="6">
+              <Button x:Name="PrimaryAddBtn" Click="OnPrimaryAddClick" ToolTipService.ToolTip="Add New Item" Background="#22C55E" Foreground="#0D0D0D" Width="32" Height="30" Padding="0" CornerRadius="6">
                 <FontIcon Glyph="&#xE710;" FontSize="13" />
               </Button>
             </StackPanel>

@@ -325,3 +325,35 @@ import Testing
     #expect(state.filteredHosts.contains(where: { $0.id == "h-personal" }))
     #expect(state.filteredHosts.contains(where: { $0.id == "h-org" }))
 }
+
+@MainActor
+@Test func keychainPromotionDeduplicatesHostSecretsAndGeneratesEd25519Keypair() {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tb-kc-promo-\(UUID().uuidString)", isDirectory: true)
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let vaultFile = dir.appendingPathComponent("vault.json").path
+
+    // Simulate two legacy hosts storing identical direct passwords in secrets.tbvault (no keychain_items yet)
+    let seed = TermBaseAppState(vaultPath: vaultFile)
+    seed.upsertHost(SavedHost(id: "h-orbit", label: "Orbit", username: "mhd@example.com", address: "10.0.0.1", port: 3389, protocolKind: .rdp))
+    seed.upsertHost(SavedHost(id: "h-orion", label: "Orion", username: "mhd@example.com", address: "10.0.0.2", port: 3389, protocolKind: .rdp))
+    _ = NativeSecretVault.set("shared-secret-pw", account: "host:h-orbit:password", namespace: "host-secrets", vaultPath: vaultFile)
+    _ = NativeSecretVault.set("shared-secret-pw", account: "host:h-orion:password", namespace: "host-secrets", vaultPath: vaultFile)
+
+    // Reloading automatically promotes and deduplicates into ONE visible TermBase Keychain identity
+    let loaded = TermBaseAppState(vaultPath: vaultFile)
+    #expect(loaded.keychainItems.count == 1)
+    let kcId = loaded.keychainItems[0].id
+    #expect(loaded.hostsUsingKeychain(id: kcId).count == 2)
+    #expect(loaded.hostPassword(for: "h-orbit") == "shared-secret-pw")
+    #expect(loaded.hostPassword(for: "h-orion") == "shared-secret-pw")
+    #expect(loaded.keychainSecret(for: kcId) == "shared-secret-pw")
+
+    // Pure-Rust Ed25519 keypair generation works via FFI
+    let kp = NativeSSHKeygen.generateEd25519(comment: "ops@pixelhaven")
+    #expect(kp != nil)
+    #expect(kp?.privateKeyPem.contains("BEGIN OPENSSH PRIVATE KEY") == true)
+    #expect(kp?.publicKeyOpenSSH.hasPrefix("ssh-ed25519 ") == true)
+    #expect(kp?.fingerprint.hasPrefix("SHA256:") == true)
+}

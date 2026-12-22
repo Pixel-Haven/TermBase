@@ -14,8 +14,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aws_lc_rs::digest::{self, SHA256};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 pub use russh::ChannelMsg;
 use russh::client::{self, AuthResult, Handle, Handler};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key};
@@ -41,6 +43,111 @@ pub fn validate_target(host: &str, port: u16) -> Result<()> {
 pub fn host_key_fingerprint_sha256(public_key_wire: &[u8]) -> String {
     let sum = digest::digest(&SHA256, public_key_wire);
     format!("SHA256:{}", STANDARD_NO_PAD.encode(sum.as_ref()))
+}
+
+/// Newly generated OpenSSH Ed25519 keypair for TermBase's self-contained Keychain vault.
+#[derive(Debug, Clone)]
+pub struct GeneratedSshKeypair {
+    /// Unencrypted OpenSSH PEM private key (`-----BEGIN OPENSSH PRIVATE KEY-----`).
+    pub private_key_pem: Zeroizing<String>,
+    /// Authorized-keys format public key line (`ssh-ed25519 AAAA... comment`).
+    pub public_key_openssh: String,
+    /// OpenSSH `SHA256:...` fingerprint of the public key wire blob.
+    pub fingerprint_sha256: String,
+}
+
+fn push_ssh_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    let len = u32::try_from(bytes.len()).map_err(|_| {
+        TermBaseError::new(ErrorCode::InvalidInput, "SSH key field exceeds u32 length")
+    })?;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+    Ok(())
+}
+
+/// Generates a fresh CSPRNG Ed25519 SSH keypair in standard OpenSSH PEM format.
+pub fn generate_ed25519_keypair(comment: &str) -> Result<GeneratedSshKeypair> {
+    let rng = SystemRandom::new();
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rng.fill(seed.as_mut()).map_err(|_| {
+        TermBaseError::new(
+            ErrorCode::CryptoError,
+            "CSPRNG failed generating Ed25519 seed",
+        )
+    })?;
+    let pair = Ed25519KeyPair::from_seed_unchecked(seed.as_ref()).map_err(|_| {
+        TermBaseError::new(ErrorCode::CryptoError, "failed to derive Ed25519 keypair")
+    })?;
+    let pub_bytes = pair.public_key().as_ref();
+    if pub_bytes.len() != 32 {
+        return Err(TermBaseError::new(
+            ErrorCode::CryptoError,
+            "unexpected Ed25519 public key length",
+        ));
+    }
+
+    let mut pub_blob = Vec::with_capacity(64);
+    push_ssh_bytes(&mut pub_blob, b"ssh-ed25519")?;
+    push_ssh_bytes(&mut pub_blob, pub_bytes)?;
+
+    let mut check = [0u8; 4];
+    rng.fill(&mut check).map_err(|_| {
+        TermBaseError::new(
+            ErrorCode::CryptoError,
+            "CSPRNG failed generating key checkint",
+        )
+    })?;
+
+    let mut priv_section = Zeroizing::new(Vec::with_capacity(192));
+    priv_section.extend_from_slice(&check);
+    priv_section.extend_from_slice(&check);
+    push_ssh_bytes(&mut priv_section, b"ssh-ed25519")?;
+    push_ssh_bytes(&mut priv_section, pub_bytes)?;
+    let mut secret_64 = Zeroizing::new([0u8; 64]);
+    secret_64[..32].copy_from_slice(seed.as_ref());
+    secret_64[32..].copy_from_slice(pub_bytes);
+    push_ssh_bytes(&mut priv_section, secret_64.as_ref())?;
+    let clean_comment = comment.trim();
+    push_ssh_bytes(&mut priv_section, clean_comment.as_bytes())?;
+    let mut pad_byte: u8 = 1;
+    while priv_section.len() % 8 != 0 {
+        priv_section.push(pad_byte);
+        pad_byte = pad_byte.wrapping_add(1);
+    }
+
+    let mut wire = Zeroizing::new(Vec::with_capacity(288));
+    wire.extend_from_slice(b"openssh-key-v1\0");
+    push_ssh_bytes(&mut wire, b"none")?;
+    push_ssh_bytes(&mut wire, b"none")?;
+    push_ssh_bytes(&mut wire, b"")?;
+    wire.extend_from_slice(&1u32.to_be_bytes());
+    push_ssh_bytes(&mut wire, &pub_blob)?;
+    push_ssh_bytes(&mut wire, &priv_section)?;
+
+    let b64 = Zeroizing::new(STANDARD.encode(wire.as_slice()));
+    let mut pem = String::with_capacity(b64.len() + 96);
+    pem.push_str("-----BEGIN OPENSSH PRIVATE KEY-----\n");
+    for chunk in b64.as_bytes().chunks(70) {
+        if let Ok(line) = std::str::from_utf8(chunk) {
+            pem.push_str(line);
+            pem.push('\n');
+        }
+    }
+    pem.push_str("-----END OPENSSH PRIVATE KEY-----\n");
+
+    let pub_b64 = STANDARD.encode(&pub_blob);
+    let public_key_openssh = if clean_comment.is_empty() {
+        format!("ssh-ed25519 {pub_b64}")
+    } else {
+        format!("ssh-ed25519 {pub_b64} {clean_comment}")
+    };
+    let fingerprint_sha256 = host_key_fingerprint_sha256(&pub_blob);
+
+    Ok(GeneratedSshKeypair {
+        private_key_pem: Zeroizing::new(pem),
+        public_key_openssh,
+        fingerprint_sha256,
+    })
 }
 
 /// Result of verifying a remote SSH server host key against pinned `known_hosts`.
@@ -583,5 +690,16 @@ mod tests {
             .verify("prod-api-01", 22, b"mitm-attacker-key")
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::HostKeyMismatch);
+    }
+
+    #[test]
+    fn generated_ed25519_keypair_decodes_cleanly_in_russh() {
+        let kp = generate_ed25519_keypair("ops@termbase").unwrap();
+        assert!(kp.private_key_pem.contains("BEGIN OPENSSH PRIVATE KEY"));
+        assert!(kp.public_key_openssh.starts_with("ssh-ed25519 "));
+        assert!(kp.public_key_openssh.ends_with(" ops@termbase"));
+        assert!(kp.fingerprint_sha256.starts_with("SHA256:"));
+        let decoded = decode_secret_key(kp.private_key_pem.as_str(), None).unwrap();
+        assert!(decoded.public_key().to_bytes().unwrap().len() >= 32);
     }
 }

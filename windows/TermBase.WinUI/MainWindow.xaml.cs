@@ -19,7 +19,7 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int AppBuildNumber = 11;
+    private const int AppBuildNumber = 12;
     private const string VaultResourceName = "app.termbase.cloud";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
     private string _serverOrigin = "https://api.termbase.app";
@@ -48,6 +48,10 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _rdpTimer;
     private readonly List<JsonElement> _groups = new();
     private readonly List<JsonElement> _hosts = new();
+    private readonly List<JsonElement> _keychainItems = new();
+    private readonly List<JsonElement> _tunnels = new();
+    private readonly List<JsonElement> _snippets = new();
+    private readonly List<JsonElement> _workspaces = new();
     private readonly List<CloudOrgRecord> _orgs = new();
     private readonly List<CloudTeamRecord> _teams = new();
     private readonly List<CloudScopeRecord> _syncScopes = new();
@@ -82,6 +86,8 @@ public sealed partial class MainWindow : Window
             : $" · {_cachedAccountEmail}";
         TerminalStatusText.Text = $"TermBase · SSH, SFTP & RDP Ready{acctSuffix}";
         RebuildVaultSelector();
+        MigrateAllLegacyWindowsVaultSecrets();
+        PromoteDirectHostSecretsIntoKeychain();
         LoadVaultHosts();
         RenderSection();
         _ = CheckForUpdatesAsync(interactive: false);
@@ -497,10 +503,168 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void MigrateAllLegacyWindowsVaultSecrets()
+    {
+        try
+        {
+            var vault = new PasswordVault();
+            var all = vault.RetrieveAll();
+            foreach (var cred in all)
+            {
+                if (!cred.Resource.StartsWith("app.termbase.", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    cred.RetrievePassword();
+                    if (string.IsNullOrEmpty(cred.Password)) continue;
+                    var ns = cred.Resource.Equals("app.termbase.cloud", StringComparison.OrdinalIgnoreCase)
+                        ? "cloud"
+                        : (cred.Resource.Equals("app.termbase.ai", StringComparison.OrdinalIgnoreCase) ? "ai" : "host-secrets");
+                    var acct = cred.Resource.Equals("app.termbase.cloud", StringComparison.OrdinalIgnoreCase)
+                        ? "oauth-access-token"
+                        : cred.UserName;
+                    if (SetVaultSecret(ns, acct, cred.Password))
+                    {
+                        try { vault.Remove(cred); } catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    private void PromoteDirectHostSecretsIntoKeychain()
+    {
+        try
+        {
+            var vaultObj = LoadOrCreateVaultObject();
+            var hostsArr = vaultObj["hosts"] as JsonArray;
+            if (hostsArr is null) return;
+            var kcArr = vaultObj["keychain_items"] as JsonArray ?? new JsonArray();
+            vaultObj["keychain_items"] = kcArr;
+            var changed = false;
+
+            foreach (var hNode in hostsArr)
+            {
+                if (hNode is not JsonObject hObj) continue;
+                var hid = hObj["id"]?.GetValue<string>() ?? "";
+                if (string.IsNullOrWhiteSpace(hid)) continue;
+                var existingKc = hObj["keychain_item_id"]?.GetValue<string>();
+                if (!string.IsNullOrWhiteSpace(existingKc) && kcArr.Any(k => string.Equals(k?["id"]?.GetValue<string>(), existingKc, StringComparison.Ordinal)))
+                    continue;
+
+                var pw = GetVaultSecret("host-secrets", $"host:{hid}:password");
+                var key = string.IsNullOrEmpty(pw) ? GetVaultSecret("host-secrets", $"host:{hid}:key") : null;
+                var secret = !string.IsNullOrEmpty(pw) ? pw : key;
+                if (string.IsNullOrEmpty(secret)) continue;
+
+                var kind = !string.IsNullOrEmpty(pw) ? "password" : (secret.Contains("RSA PRIVATE KEY") ? "rsa" : "ed25519");
+                var huser = hObj["username"]?.GetValue<string>() ?? "";
+                var hlabel = hObj["label"]?.GetValue<string>() ?? "Host";
+                var hvault = hObj["vault_id"]?.GetValue<string>() ?? "personal";
+
+                string? matchedId = null;
+                foreach (var kNode in kcArr)
+                {
+                    if (kNode is not JsonObject kObj) continue;
+                    var kid = kObj["id"]?.GetValue<string>() ?? "";
+                    var kkind = kObj["kind"]?.GetValue<string>() ?? "";
+                    var kuser = kObj["default_username"]?.GetValue<string>() ?? "";
+                    if (string.Equals(kkind, kind, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(kuser, huser, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(GetVaultSecret("host-secrets", $"key:{kid}"), secret, StringComparison.Ordinal))
+                    {
+                        matchedId = kid;
+                        break;
+                    }
+                }
+                if (matchedId is null)
+                {
+                    matchedId = $"kc-{Guid.NewGuid():N}";
+                    if (!SetVaultSecret("host-secrets", $"key:{matchedId}", secret)) continue;
+                    var kLabel = string.IsNullOrWhiteSpace(huser)
+                        ? $"{hlabel} ({(kind == "password" ? "Password" : kind.ToUpperInvariant())})"
+                        : $"{huser} ({(kind == "password" ? "Password" : kind.ToUpperInvariant())})";
+                    var kObj = new JsonObject
+                    {
+                        ["id"] = matchedId,
+                        ["vault_id"] = hvault,
+                        ["label"] = kLabel,
+                        ["kind"] = kind,
+                        ["hardware_backed"] = false
+                    };
+                    if (!string.IsNullOrWhiteSpace(huser)) kObj["default_username"] = huser;
+                    kcArr.Add(kObj);
+                }
+                hObj["keychain_item_id"] = matchedId;
+                if (!string.IsNullOrEmpty(pw)) DeleteVaultSecret("host-secrets", $"host:{hid}:password");
+                else DeleteVaultSecret("host-secrets", $"host:{hid}:key");
+                changed = true;
+            }
+            if (changed)
+            {
+                _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            }
+        }
+        catch { }
+    }
+
+    private string? ResolveHostPassword(string hostId)
+    {
+        var direct = GetVaultSecret("host-secrets", $"host:{hostId}:password");
+        if (!string.IsNullOrEmpty(direct)) return direct;
+        foreach (var h in _hosts)
+        {
+            if (h.TryGetProperty("id", out var idEl) && idEl.GetString() == hostId &&
+                h.TryGetProperty("keychain_item_id", out var kcEl) && kcEl.ValueKind == JsonValueKind.String)
+            {
+                var kcId = kcEl.GetString();
+                if (!string.IsNullOrEmpty(kcId))
+                {
+                    var item = _keychainItems.FirstOrDefault(k => k.TryGetProperty("id", out var ki) && ki.GetString() == kcId);
+                    if (item.ValueKind == JsonValueKind.Object &&
+                        item.TryGetProperty("kind", out var kk) && kk.GetString() == "password")
+                    {
+                        return GetVaultSecret("host-secrets", $"key:{kcId}");
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private string? ResolveHostKeyPem(string hostId)
+    {
+        var direct = GetVaultSecret("host-secrets", $"host:{hostId}:key");
+        if (!string.IsNullOrEmpty(direct)) return direct;
+        foreach (var h in _hosts)
+        {
+            if (h.TryGetProperty("id", out var idEl) && idEl.GetString() == hostId &&
+                h.TryGetProperty("keychain_item_id", out var kcEl) && kcEl.ValueKind == JsonValueKind.String)
+            {
+                var kcId = kcEl.GetString();
+                if (!string.IsNullOrEmpty(kcId))
+                {
+                    var item = _keychainItems.FirstOrDefault(k => k.TryGetProperty("id", out var ki) && ki.GetString() == kcId);
+                    if (item.ValueKind == JsonValueKind.Object &&
+                        item.TryGetProperty("kind", out var kk) && kk.GetString() != "password")
+                    {
+                        return GetVaultSecret("host-secrets", $"key:{kcId}");
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     private void LoadVaultHosts()
     {
         _groups.Clear();
         _hosts.Clear();
+        _keychainItems.Clear();
+        _tunnels.Clear();
+        _snippets.Clear();
+        _workspaces.Clear();
         var raw = NativeBridge.ConsumeString(NativeBridge.StorageLoadJson(null));
         if (string.IsNullOrWhiteSpace(raw)) return;
         try
@@ -508,17 +672,27 @@ public sealed partial class MainWindow : Window
             using var doc = JsonDocument.Parse(raw);
             if (doc.RootElement.TryGetProperty("groups", out var gArr) && gArr.ValueKind == JsonValueKind.Array)
             {
-                foreach (var g in gArr.EnumerateArray())
-                {
-                    _groups.Add(g.Clone());
-                }
+                foreach (var g in gArr.EnumerateArray()) _groups.Add(g.Clone());
             }
             if (doc.RootElement.TryGetProperty("hosts", out var arr) && arr.ValueKind == JsonValueKind.Array)
             {
-                foreach (var item in arr.EnumerateArray())
-                {
-                    _hosts.Add(item.Clone());
-                }
+                foreach (var item in arr.EnumerateArray()) _hosts.Add(item.Clone());
+            }
+            if (doc.RootElement.TryGetProperty("keychain_items", out var kcArr) && kcArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in kcArr.EnumerateArray()) _keychainItems.Add(item.Clone());
+            }
+            if (doc.RootElement.TryGetProperty("tunnels", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in tArr.EnumerateArray()) _tunnels.Add(item.Clone());
+            }
+            if (doc.RootElement.TryGetProperty("snippets", out var sArr) && sArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in sArr.EnumerateArray()) _snippets.Add(item.Clone());
+            }
+            if (doc.RootElement.TryGetProperty("workspaces", out var wArr) && wArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in wArr.EnumerateArray()) _workspaces.Add(item.Clone());
             }
         }
         catch (JsonException)
@@ -848,18 +1022,621 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        var message = _currentSection switch
+        if (_currentSection == "Keychain")
         {
-            "SFTP" => "Dual-pane SFTP file browser for browsing, uploading, and managing files on your SSH servers.",
-            "Port Forwarding" => "Create Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) tunnels to reach private services securely.",
-            "Keychain" => "Reusable SSH keys and passwords encrypted inside TermBase's own AES-256-GCM vault (zero Windows Credential Manager dependency).",
-            "Snippets" => "Reusable command templates ready to run in a single terminal or broadcast across panes.",
-            "Workspaces" => "Saved split-pane terminal layouts restored in one click.",
-            "Known Hosts" => "Verified SSH server key fingerprints pinned automatically on first connection.",
-            _ => ""
+            RenderKeychainSection();
+            return;
+        }
+        if (_currentSection == "Port Forwarding")
+        {
+            RenderTunnelsSection();
+            return;
+        }
+        if (_currentSection == "Snippets")
+        {
+            RenderSnippetsSection();
+            return;
+        }
+        if (_currentSection == "Workspaces")
+        {
+            RenderWorkspacesSection();
+            return;
+        }
+        if (_currentSection == "Known Hosts")
+        {
+            RenderKnownHostsSection();
+            return;
+        }
+        if (_currentSection == "SFTP")
+        {
+            RenderSftpSection();
+            return;
+        }
+    }
+
+    private Button MakeIconActionButton(string glyph, string tooltip, string fgHex = "#E5E5E5", string bgHex = "#1E1E1E", bool accent = false)
+    {
+        var b = new Button
+        {
+            Content = new FontIcon { Glyph = glyph, FontSize = 11 },
+            Background = Solid(bgHex),
+            BorderBrush = accent ? null : Solid("#333333"),
+            BorderThickness = accent ? new Thickness(0) : new Thickness(1),
+            Foreground = Solid(fgHex),
+            Width = accent ? 30 : 28,
+            Height = 26,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(6)
         };
-        MainContentPanel.Children.Add(new TextBlock { Text = _currentSection, Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        MainContentPanel.Children.Add(MakeMutedText(message));
+        ToolTipService.SetToolTip(b, tooltip);
+        return b;
+    }
+
+    private void RenderKeychainSection()
+    {
+        var hdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var tbox = new StackPanel { Spacing = 2 };
+        tbox.Children.Add(new TextBlock { Text = "Keychain Identities", Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        tbox.Children.Add(MakeMutedText("Reusable SSH keys and passwords encrypted inside TermBase's own AES-256-GCM vault (zero Windows Credential Manager dependency)."));
+        Grid.SetColumn(tbox, 0);
+        hdr.Children.Add(tbox);
+        var addBtn = MakeIconActionButton("\uE710", "New Keychain Identity", "#0D0D0D", "#22C55E", accent: true);
+        addBtn.Click += async (_, _) => await ShowKeychainEditorDialogAsync(null);
+        Grid.SetColumn(addBtn, 1);
+        hdr.Children.Add(addBtn);
+        MainContentPanel.Children.Add(hdr);
+
+        if (_keychainItems.Count == 0)
+        {
+            MainContentPanel.Children.Add(MakeMutedText("No Keychain identities yet. Click + to add a Password or Ed25519/RSA SSH Key."));
+            return;
+        }
+
+        foreach (var item in _keychainItems)
+        {
+            var kid = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? "" : "";
+            var label = item.TryGetProperty("label", out var lEl) ? lEl.GetString() ?? "Identity" : "Identity";
+            var kind = item.TryGetProperty("kind", out var kEl) ? kEl.GetString() ?? "password" : "password";
+            var user = item.TryGetProperty("default_username", out var uEl) ? uEl.GetString() ?? "any user" : "any user";
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var meta = new StackPanel { Spacing = 2 };
+            meta.Children.Add(new TextBlock { Text = label, Foreground = Solid("#E5E5E5"), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            meta.Children.Add(MakeMutedText($"{kind.ToUpperInvariant()} · {user} · AES-256-GCM Vault"));
+            Grid.SetColumn(meta, 0);
+            row.Children.Add(meta);
+
+            var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+            var detBtn = MakeIconActionButton("\uE946", "View Details & Reveal Secret");
+            detBtn.Click += async (_, _) => await ShowKeychainDetailsDialogAsync(kid, label, kind, user);
+            var editBtn = MakeIconActionButton("\uE70F", "Edit Identity");
+            editBtn.Click += async (_, _) => await ShowKeychainEditorDialogAsync(item);
+            var delBtn = MakeIconActionButton("\uE74D", "Delete Identity", "#E5484D");
+            delBtn.Click += (_, _) => DeleteKeychainItemById(kid);
+            acts.Children.Add(detBtn);
+            acts.Children.Add(editBtn);
+            acts.Children.Add(delBtn);
+            Grid.SetColumn(acts, 1);
+            row.Children.Add(acts);
+
+            MainContentPanel.Children.Add(new Border
+            {
+                Background = Solid("#232323"),
+                BorderBrush = Solid("#333333"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(14, 10, 14, 10),
+                Child = row
+            });
+        }
+    }
+
+    private async Task ShowKeychainDetailsDialogAsync(string kid, string label, string kind, string user)
+    {
+        var secret = GetVaultSecret("host-secrets", $"key:{kid}") ?? "(empty)";
+        var panel = new StackPanel { Spacing = 8, MinWidth = 420 };
+        panel.Children.Add(MakeMutedText($"Type: {kind.ToUpperInvariant()}  ·  Default User: {user}  ·  AES-256-GCM"));
+        var secBox = new TextBox { Header = "Stored Secret", Text = new string('•', Math.Clamp(secret.Length, 12, 24)), IsReadOnly = true, FontFamily = new FontFamily("Consolas") };
+        var revealChk = new CheckBox { Content = "Reveal secret" };
+        revealChk.Checked += (_, _) => secBox.Text = secret;
+        revealChk.Unchecked += (_, _) => secBox.Text = new string('•', Math.Clamp(secret.Length, 12, 24));
+        panel.Children.Add(secBox);
+        panel.Children.Add(revealChk);
+        var dlg = new ContentDialog { Title = label, Content = panel, CloseButtonText = "Done", XamlRoot = RootGrid.XamlRoot };
+        await dlg.ShowAsync();
+    }
+
+    private async Task ShowKeychainEditorDialogAsync(JsonElement? existing)
+    {
+        var labelBox = new TextBox { Header = "Identity Label", PlaceholderText = "e.g. Production Deploy Key" };
+        var kindCombo = new ComboBox { Header = "Type", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var kinds = new[] { ("password", "Password"), ("ed25519", "Ed25519 SSH Key"), ("rsa", "RSA SSH Key") };
+        foreach (var (_, t) in kinds) kindCombo.Items.Add(t);
+        kindCombo.SelectedIndex = 0;
+        var userBox = new TextBox { Header = "Default Username (optional)", PlaceholderText = "e.g. deploy, Administrator" };
+        var secretBox = new TextBox { Header = "Secret / PEM (AES-256-GCM Vault)", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 100, FontFamily = new FontFamily("Consolas") };
+        string pubOpenSsh = "";
+        string fingerprint = "";
+
+        string? existingId = null;
+        if (existing is JsonElement ex)
+        {
+            existingId = ex.TryGetProperty("id", out var ie) ? ie.GetString() : null;
+            labelBox.Text = ex.TryGetProperty("label", out var le) ? le.GetString() ?? "" : "";
+            userBox.Text = ex.TryGetProperty("default_username", out var ue) ? ue.GetString() ?? "" : "";
+            var ek = ex.TryGetProperty("kind", out var ke) ? ke.GetString() ?? "password" : "password";
+            kindCombo.SelectedIndex = ek == "ed25519" ? 1 : (ek == "rsa" ? 2 : 0);
+            if (!string.IsNullOrEmpty(existingId))
+                secretBox.Text = GetVaultSecret("host-secrets", $"key:{existingId}") ?? "";
+        }
+
+        var genBtn = new Button { Content = "Generate Ed25519 Keypair", Background = Solid("#232323"), BorderBrush = Solid("#333333"), BorderThickness = new Thickness(1), Foreground = Solid("#E5E5E5") };
+        genBtn.Click += (_, _) =>
+        {
+            var raw = NativeBridge.ConsumeString(NativeBridge.SshKeygenEd25519Json(string.IsNullOrWhiteSpace(userBox.Text) ? "termbase-windows" : userBox.Text.Trim()));
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean())
+                    {
+                        kindCombo.SelectedIndex = 1;
+                        secretBox.Text = doc.RootElement.TryGetProperty("private_key_pem", out var pe) ? pe.GetString() ?? "" : "";
+                        pubOpenSsh = doc.RootElement.TryGetProperty("public_key_openssh", out var pu) ? pu.GetString() ?? "" : "";
+                        fingerprint = doc.RootElement.TryGetProperty("fingerprint", out var fp) ? fp.GetString() ?? "" : "";
+                    }
+                }
+                catch { }
+            }
+        };
+
+        var panel = new StackPanel { Spacing = 10, MinWidth = 440 };
+        panel.Children.Add(labelBox);
+        panel.Children.Add(kindCombo);
+        panel.Children.Add(userBox);
+        panel.Children.Add(genBtn);
+        panel.Children.Add(secretBox);
+        var dlg = new ContentDialog
+        {
+            Title = existingId is null ? "New Keychain Identity" : "Edit Keychain Identity",
+            Content = panel,
+            PrimaryButtonText = "Save Identity",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot
+        };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        var lbl = labelBox.Text?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(lbl)) return;
+        var chosenKind = kinds[Math.Clamp(kindCombo.SelectedIndex, 0, kinds.Length - 1)].Item1;
+        var id = existingId ?? $"kc-{Guid.NewGuid():N}";
+        if (!string.IsNullOrEmpty(secretBox.Text))
+            SetVaultSecret("host-secrets", $"key:{id}", secretBox.Text);
+
+        var vaultObj = LoadOrCreateVaultObject();
+        var arr = vaultObj["keychain_items"] as JsonArray ?? new JsonArray();
+        vaultObj["keychain_items"] = arr;
+        for (int i = arr.Count - 1; i >= 0; i--)
+            if (string.Equals(arr[i]?["id"]?.GetValue<string>(), id, StringComparison.Ordinal)) arr.RemoveAt(i);
+        var node = new JsonObject
+        {
+            ["id"] = id,
+            ["vault_id"] = EffectiveWriteVaultScope,
+            ["label"] = lbl,
+            ["kind"] = chosenKind,
+            ["hardware_backed"] = false
+        };
+        if (!string.IsNullOrWhiteSpace(userBox.Text)) node["default_username"] = userBox.Text.Trim();
+        if (!string.IsNullOrWhiteSpace(fingerprint)) node["public_key_fingerprint"] = fingerprint;
+        if (!string.IsNullOrWhiteSpace(pubOpenSsh)) node["public_key_openssh"] = pubOpenSsh;
+        arr.Add(node);
+        _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+        LoadVaultHosts();
+        RenderSection();
+    }
+
+    private void DeleteKeychainItemById(string kid)
+    {
+        var vaultObj = LoadOrCreateVaultObject();
+        if (vaultObj["keychain_items"] is JsonArray arr)
+        {
+            for (int i = arr.Count - 1; i >= 0; i--)
+                if (string.Equals(arr[i]?["id"]?.GetValue<string>(), kid, StringComparison.Ordinal)) arr.RemoveAt(i);
+        }
+        DeleteVaultSecret("host-secrets", $"key:{kid}");
+        _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+        LoadVaultHosts();
+        RenderSection();
+    }
+
+    private void RenderTunnelsSection()
+    {
+        var hdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var tbox = new StackPanel { Spacing = 2 };
+        tbox.Children.Add(new TextBlock { Text = "Port Forwarding Rules", Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        tbox.Children.Add(MakeMutedText("Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) SSH tunnels."));
+        Grid.SetColumn(tbox, 0);
+        hdr.Children.Add(tbox);
+        var addBtn = MakeIconActionButton("\uE710", "New Port Forwarding Rule", "#0D0D0D", "#22C55E", accent: true);
+        addBtn.Click += async (_, _) => await ShowTunnelEditorDialogAsync();
+        Grid.SetColumn(addBtn, 1);
+        hdr.Children.Add(addBtn);
+        MainContentPanel.Children.Add(hdr);
+        if (_tunnels.Count == 0)
+        {
+            MainContentPanel.Children.Add(MakeMutedText("No port forwarding rules yet. Click + to create one."));
+            return;
+        }
+        foreach (var t in _tunnels)
+        {
+            var tid = t.TryGetProperty("id", out var ie) ? ie.GetString() ?? "" : "";
+            var lbl = t.TryGetProperty("label", out var le) ? le.GetString() ?? "Tunnel" : "Tunnel";
+            var bindP = t.TryGetProperty("bind_port", out var bp) ? bp.GetInt32() : 0;
+            var tgtH = t.TryGetProperty("target_host", out var th) ? th.GetString() ?? "SOCKS5" : "SOCKS5";
+            var tgtP = t.TryGetProperty("target_port", out var tp) ? tp.GetInt32() : 0;
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var meta = new StackPanel { Spacing = 2 };
+            meta.Children.Add(new TextBlock { Text = lbl, Foreground = Solid("#E5E5E5"), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            meta.Children.Add(MakeMutedText($"127.0.0.1:{bindP} → {tgtH}:{tgtP}"));
+            Grid.SetColumn(meta, 0);
+            row.Children.Add(meta);
+            var delBtn = MakeIconActionButton("\uE74D", "Delete Rule", "#E5484D");
+            delBtn.Click += (_, _) =>
+            {
+                var v = LoadOrCreateVaultObject();
+                if (v["tunnels"] is JsonArray arr)
+                    for (int i = arr.Count - 1; i >= 0; i--)
+                        if (string.Equals(arr[i]?["id"]?.GetValue<string>(), tid, StringComparison.Ordinal)) arr.RemoveAt(i);
+                _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, v.ToJsonString()));
+                LoadVaultHosts();
+                RenderSection();
+            };
+            Grid.SetColumn(delBtn, 1);
+            row.Children.Add(delBtn);
+            MainContentPanel.Children.Add(new Border { Background = Solid("#232323"), BorderBrush = Solid("#333333"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(14, 10, 14, 10), Child = row });
+        }
+    }
+
+    private async Task ShowTunnelEditorDialogAsync()
+    {
+        var sshHosts = _hosts.Where(h => h.TryGetProperty("protocol", out var p) && p.GetString() == "ssh").ToList();
+        var lblBox = new TextBox { Header = "Rule Label", PlaceholderText = "e.g. Prod Postgres" };
+        var hostCombo = new ComboBox { Header = "SSH Bastion Host", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var h in sshHosts)
+            hostCombo.Items.Add(h.TryGetProperty("label", out var l) ? l.GetString() ?? "SSH" : "SSH");
+        if (hostCombo.Items.Count > 0) hostCombo.SelectedIndex = 0;
+        var bpBox = new TextBox { Header = "Local Bind Port", Text = "5432" };
+        var thBox = new TextBox { Header = "Target Host", Text = "127.0.0.1" };
+        var tpBox = new TextBox { Header = "Target Port", Text = "5432" };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 400 };
+        panel.Children.Add(lblBox);
+        panel.Children.Add(hostCombo);
+        panel.Children.Add(bpBox);
+        panel.Children.Add(thBox);
+        panel.Children.Add(tpBox);
+        var dlg = new ContentDialog { Title = "New Port Forwarding Rule", Content = panel, PrimaryButtonText = "Save Rule", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary, XamlRoot = RootGrid.XamlRoot };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (sshHosts.Count == 0 || string.IsNullOrWhiteSpace(lblBox.Text) || !int.TryParse(bpBox.Text, out var bp)) return;
+        var hEl = sshHosts[Math.Clamp(hostCombo.SelectedIndex, 0, sshHosts.Count - 1)];
+        var hid = hEl.TryGetProperty("id", out var hi) ? hi.GetString() ?? "" : "";
+        var v = LoadOrCreateVaultObject();
+        var arr = v["tunnels"] as JsonArray ?? new JsonArray();
+        v["tunnels"] = arr;
+        arr.Add(new JsonObject
+        {
+            ["id"] = $"tun-{Guid.NewGuid():N}",
+            ["vault_id"] = EffectiveWriteVaultScope,
+            ["host_id"] = hid,
+            ["label"] = lblBox.Text.Trim(),
+            ["direction"] = "local",
+            ["bind_address"] = "127.0.0.1",
+            ["bind_port"] = bp,
+            ["target_host"] = thBox.Text?.Trim() ?? "127.0.0.1",
+            ["target_port"] = int.TryParse(tpBox.Text, out var tp) ? tp : 5432,
+            ["auto_start"] = false
+        });
+        _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, v.ToJsonString()));
+        LoadVaultHosts();
+        RenderSection();
+    }
+
+    private void RenderSnippetsSection()
+    {
+        var hdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var tbox = new StackPanel { Spacing = 2 };
+        tbox.Children.Add(new TextBlock { Text = "Command Snippets", Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        tbox.Children.Add(MakeMutedText("Reusable command templates ready to copy or broadcast across panes."));
+        Grid.SetColumn(tbox, 0);
+        hdr.Children.Add(tbox);
+        var addBtn = MakeIconActionButton("\uE710", "New Command Snippet", "#0D0D0D", "#22C55E", accent: true);
+        addBtn.Click += async (_, _) => await ShowSnippetEditorDialogAsync();
+        Grid.SetColumn(addBtn, 1);
+        hdr.Children.Add(addBtn);
+        MainContentPanel.Children.Add(hdr);
+        if (_snippets.Count == 0)
+        {
+            MainContentPanel.Children.Add(MakeMutedText("No command snippets yet. Click + to save one."));
+            return;
+        }
+        foreach (var s in _snippets)
+        {
+            var sid = s.TryGetProperty("id", out var ie) ? ie.GetString() ?? "" : "";
+            var name = s.TryGetProperty("name", out var ne) ? ne.GetString() ?? "Snippet" : "Snippet";
+            var body = s.TryGetProperty("body", out var be) ? be.GetString() ?? "" : "";
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var meta = new StackPanel { Spacing = 2 };
+            meta.Children.Add(new TextBlock { Text = name, Foreground = Solid("#E5E5E5"), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            meta.Children.Add(MakeMutedText(body));
+            Grid.SetColumn(meta, 0);
+            row.Children.Add(meta);
+            var delBtn = MakeIconActionButton("\uE74D", "Delete Snippet", "#E5484D");
+            delBtn.Click += (_, _) =>
+            {
+                var v = LoadOrCreateVaultObject();
+                if (v["snippets"] is JsonArray arr)
+                    for (int i = arr.Count - 1; i >= 0; i--)
+                        if (string.Equals(arr[i]?["id"]?.GetValue<string>(), sid, StringComparison.Ordinal)) arr.RemoveAt(i);
+                _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, v.ToJsonString()));
+                LoadVaultHosts();
+                RenderSection();
+            };
+            Grid.SetColumn(delBtn, 1);
+            row.Children.Add(delBtn);
+            MainContentPanel.Children.Add(new Border { Background = Solid("#232323"), BorderBrush = Solid("#333333"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(14, 10, 14, 10), Child = row });
+        }
+    }
+
+    private async Task ShowSnippetEditorDialogAsync()
+    {
+        var nameBox = new TextBox { Header = "Snippet Name", PlaceholderText = "e.g. Disk Usage" };
+        var bodyBox = new TextBox { Header = "Command Template", PlaceholderText = "df -h", AcceptsReturn = true, Height = 90, FontFamily = new FontFamily("Consolas") };
+        var panel = new StackPanel { Spacing = 10, MinWidth = 420 };
+        panel.Children.Add(nameBox);
+        panel.Children.Add(bodyBox);
+        var dlg = new ContentDialog { Title = "New Command Snippet", Content = panel, PrimaryButtonText = "Save Snippet", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary, XamlRoot = RootGrid.XamlRoot };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (string.IsNullOrWhiteSpace(nameBox.Text) || string.IsNullOrWhiteSpace(bodyBox.Text)) return;
+        var v = LoadOrCreateVaultObject();
+        var arr = v["snippets"] as JsonArray ?? new JsonArray();
+        v["snippets"] = arr;
+        arr.Add(new JsonObject
+        {
+            ["id"] = $"snip-{Guid.NewGuid():N}",
+            ["vault_id"] = EffectiveWriteVaultScope,
+            ["name"] = nameBox.Text.Trim(),
+            ["folder"] = "Ops",
+            ["body"] = bodyBox.Text.Trim(),
+            ["execute_immediately"] = false,
+            ["tags"] = new JsonArray()
+        });
+        _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, v.ToJsonString()));
+        LoadVaultHosts();
+        RenderSection();
+    }
+
+    private void RenderWorkspacesSection()
+    {
+        var hdr = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+        hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hdr.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var tbox = new StackPanel { Spacing = 2 };
+        tbox.Children.Add(new TextBlock { Text = "Saved Workspaces", Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        tbox.Children.Add(MakeMutedText("Saved multi-pane split layouts launched via their explicit Connect button."));
+        Grid.SetColumn(tbox, 0);
+        hdr.Children.Add(tbox);
+        var addBtn = MakeIconActionButton("\uE710", "New Split Workspace", "#0D0D0D", "#22C55E", accent: true);
+        addBtn.Click += async (_, _) => await ShowWorkspaceEditorDialogAsync();
+        Grid.SetColumn(addBtn, 1);
+        hdr.Children.Add(addBtn);
+        MainContentPanel.Children.Add(hdr);
+        if (_workspaces.Count == 0)
+        {
+            MainContentPanel.Children.Add(MakeMutedText("No saved workspaces yet. Click + to create one."));
+            return;
+        }
+        foreach (var w in _workspaces)
+        {
+            var wid = w.TryGetProperty("id", out var ie) ? ie.GetString() ?? "" : "";
+            var name = w.TryGetProperty("name", out var ne) ? ne.GetString() ?? "Workspace" : "Workspace";
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = name, Foreground = Solid("#E5E5E5"), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+            var delBtn = MakeIconActionButton("\uE74D", "Delete Workspace", "#E5484D");
+            delBtn.Click += (_, _) =>
+            {
+                var v = LoadOrCreateVaultObject();
+                if (v["workspaces"] is JsonArray arr)
+                    for (int i = arr.Count - 1; i >= 0; i--)
+                        if (string.Equals(arr[i]?["id"]?.GetValue<string>(), wid, StringComparison.Ordinal)) arr.RemoveAt(i);
+                _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, v.ToJsonString()));
+                LoadVaultHosts();
+                RenderSection();
+            };
+            Grid.SetColumn(delBtn, 1);
+            row.Children.Add(delBtn);
+            MainContentPanel.Children.Add(new Border { Background = Solid("#232323"), BorderBrush = Solid("#333333"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(14, 10, 14, 10), Child = row });
+        }
+    }
+
+    private async Task ShowWorkspaceEditorDialogAsync()
+    {
+        var nameBox = new TextBox { Header = "Workspace Name", PlaceholderText = "e.g. Prod API + DB" };
+        var hostCombo = new ComboBox { Header = "Primary Host", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var h in _hosts)
+            hostCombo.Items.Add(h.TryGetProperty("label", out var l) ? l.GetString() ?? "Host" : "Host");
+        if (hostCombo.Items.Count > 0) hostCombo.SelectedIndex = 0;
+        var panel = new StackPanel { Spacing = 10, MinWidth = 400 };
+        panel.Children.Add(nameBox);
+        panel.Children.Add(hostCombo);
+        var dlg = new ContentDialog { Title = "New Split Workspace", Content = panel, PrimaryButtonText = "Save Workspace", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary, XamlRoot = RootGrid.XamlRoot };
+        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
+        if (_hosts.Count == 0 || string.IsNullOrWhiteSpace(nameBox.Text)) return;
+        var hEl = _hosts[Math.Clamp(hostCombo.SelectedIndex, 0, _hosts.Count - 1)];
+        var hid = hEl.TryGetProperty("id", out var hi) ? hi.GetString() ?? "" : "";
+        var v = LoadOrCreateVaultObject();
+        var arr = v["workspaces"] as JsonArray ?? new JsonArray();
+        v["workspaces"] = arr;
+        arr.Add(new JsonObject
+        {
+            ["id"] = $"ws-{Guid.NewGuid():N}",
+            ["vault_id"] = EffectiveWriteVaultScope,
+            ["name"] = nameBox.Text.Trim(),
+            ["root"] = new JsonObject { ["node"] = "leaf", ["pane_id"] = "p0", ["host_id"] = hid },
+            ["auto_start_tunnel_ids"] = new JsonArray()
+        });
+        _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, v.ToJsonString()));
+        LoadVaultHosts();
+        RenderSection();
+    }
+
+    private void RenderKnownHostsSection()
+    {
+        MainContentPanel.Children.Add(new TextBlock { Text = "Verified SSH & RDP Host Fingerprints", Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var defaultPath = NativeBridge.ConsumeString(NativeBridge.StorageDefaultPath());
+        var dir = string.IsNullOrEmpty(defaultPath) ? "" : Path.GetDirectoryName(defaultPath) ?? "";
+        var foundAny = false;
+        foreach (var (fname, proto) in new[] { ("known_hosts.json", "SSH"), ("rdp_known_hosts.json", "RDP") })
+        {
+            var full = Path.Combine(dir, fname);
+            if (!File.Exists(full)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(full));
+                var root = doc.RootElement.TryGetProperty("pins", out var pEl) && pEl.ValueKind == JsonValueKind.Object ? pEl : doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+                foreach (var prop in root.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind != JsonValueKind.String) continue;
+                    foundAny = true;
+                    var key = prop.Name;
+                    var fp = prop.Value.GetString() ?? "";
+                    var row = new Grid();
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var meta = new StackPanel { Spacing = 2 };
+                    meta.Children.Add(new TextBlock { Text = $"[{proto}] {key}", Foreground = Solid("#E5E5E5"), FontFamily = new FontFamily("Consolas"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                    meta.Children.Add(MakeMutedText(fp));
+                    Grid.SetColumn(meta, 0);
+                    row.Children.Add(meta);
+                    var delBtn = MakeIconActionButton("\uE74D", "Forget Pinned Key", "#E5484D");
+                    var fileCopy = full;
+                    delBtn.Click += (_, _) =>
+                    {
+                        try
+                        {
+                            var node = JsonNode.Parse(File.ReadAllText(fileCopy))?.AsObject();
+                            if (node?["pins"] is JsonObject pins) pins.Remove(key);
+                            else node?.Remove(key);
+                            if (node is not null) File.WriteAllText(fileCopy, node.ToJsonString());
+                            RenderSection();
+                        }
+                        catch { }
+                    };
+                    Grid.SetColumn(delBtn, 1);
+                    row.Children.Add(delBtn);
+                    MainContentPanel.Children.Add(new Border { Background = Solid("#232323"), BorderBrush = Solid("#333333"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(9), Padding = new Thickness(14, 10, 14, 10), Child = row });
+                }
+            }
+            catch { }
+        }
+        if (!foundAny)
+            MainContentPanel.Children.Add(MakeMutedText("No pinned SSH or RDP host keys yet."));
+    }
+
+    private void RenderSftpSection()
+    {
+        MainContentPanel.Children.Add(new TextBlock { Text = "SFTP File Browser", Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var sshHosts = _hosts.Where(h => h.TryGetProperty("protocol", out var p) && p.GetString() == "ssh").ToList();
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var hostCombo = new ComboBox { Width = 240 };
+        foreach (var h in sshHosts)
+            hostCombo.Items.Add(h.TryGetProperty("label", out var l) ? l.GetString() ?? "SSH" : "SSH");
+        if (hostCombo.Items.Count > 0) hostCombo.SelectedIndex = 0;
+        var pathBox = new TextBox { Text = ".", Width = 200, PlaceholderText = "Remote path" };
+        var status = MakeMutedText(sshHosts.Count == 0 ? "Add an SSH host first to browse files over SFTP." : "Select an SSH host and click Connect.");
+        var entriesPanel = new StackPanel { Spacing = 6 };
+        var listBtn = MakeIconActionButton("\uE768", "Connect & List Remote Directory", "#0D0D0D", "#22C55E", accent: true);
+        listBtn.Click += async (_, _) =>
+        {
+            if (sshHosts.Count == 0) { status.Text = "Add an SSH host first."; return; }
+            var h = sshHosts[Math.Clamp(hostCombo.SelectedIndex, 0, sshHosts.Count - 1)];
+            var hid = h.TryGetProperty("id", out var ie) ? ie.GetString() ?? "" : "";
+            var addr = h.TryGetProperty("address", out var ae) ? ae.GetString() ?? "" : "";
+            var user = h.TryGetProperty("username", out var ue) ? ue.GetString() ?? Environment.UserName : Environment.UserName;
+            var port = h.TryGetProperty("port", out var pe) && pe.TryGetInt32(out var pv) ? (ushort)pv : (ushort)22;
+            var pw = ResolveHostPassword(hid);
+            var pem = ResolveHostKeyPem(hid);
+            var rpath = string.IsNullOrWhiteSpace(pathBox.Text) ? "." : pathBox.Text.Trim();
+            status.Text = $"Listing {addr}:{port} ({rpath})…";
+            var raw = await Task.Run(() => NativeBridge.ConsumeString(NativeBridge.SftpListAuthJson(addr, port, user, pw, pem, rpath)));
+            entriesPanel.Children.Clear();
+            if (string.IsNullOrWhiteSpace(raw)) { status.Text = "Empty SFTP response."; return; }
+            try
+            {
+                using var doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean() &&
+                    doc.RootElement.TryGetProperty("entries", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    var cnt = 0;
+                    foreach (var row in arr.EnumerateArray())
+                    {
+                        cnt++;
+                        var name = row.TryGetProperty("name", out var n) ? n.GetString() ?? "" : "";
+                        var isDir = row.TryGetProperty("is_dir", out var d) && d.GetBoolean();
+                        var sz = row.TryGetProperty("size_bytes", out var s) && s.TryGetInt64(out var sv) ? sv : 0;
+                        entriesPanel.Children.Add(new TextBlock { Text = $"{(isDir ? "📁" : "📄")}  {name}  ({sz} B)", Foreground = Solid("#E5E5E5"), FontFamily = new FontFamily("Consolas"), FontSize = 12 });
+                    }
+                    status.Text = $"{cnt} remote item(s)";
+                }
+                else
+                {
+                    status.Text = doc.RootElement.TryGetProperty("error", out var er) ? er.GetString() ?? "SFTP error" : "SFTP error";
+                }
+            }
+            catch (Exception ex) { status.Text = ex.Message; }
+        };
+        bar.Children.Add(hostCombo);
+        bar.Children.Add(pathBox);
+        bar.Children.Add(listBtn);
+        MainContentPanel.Children.Add(bar);
+        MainContentPanel.Children.Add(status);
+        MainContentPanel.Children.Add(entriesPanel);
+    }
+
+    private async void OnPrimaryAddClick(object sender, RoutedEventArgs e)
+    {
+        switch (_currentSection)
+        {
+            case "Keychain":
+                await ShowKeychainEditorDialogAsync(null);
+                break;
+            case "Port Forwarding":
+                await ShowTunnelEditorDialogAsync();
+                break;
+            case "Snippets":
+                await ShowSnippetEditorDialogAsync();
+                break;
+            case "Workspaces":
+                await ShowWorkspaceEditorDialogAsync();
+                break;
+            default:
+                await ShowHostEditorDialogAsync(null);
+                break;
+        }
     }
 
     private void LaunchHostStatus(string label, string proto, string addr, ushort port, string user)
@@ -878,7 +1655,7 @@ public sealed partial class MainWindow : Window
             MainScrollViewer.Visibility = Visibility.Collapsed;
             RdpHostPanel.Visibility = Visibility.Visible;
             RdpBannerText.Text = $"RDP · {user}@{addr}:{_rdpLastPort} · TLS + NLA · Connecting…";
-            var rdpPass = string.IsNullOrEmpty(_rdpLastHostId) ? null : GetVaultSecret("host-secrets", $"host:{_rdpLastHostId}:password");
+            var rdpPass = string.IsNullOrEmpty(_rdpLastHostId) ? null : ResolveHostPassword(_rdpLastHostId);
             _rdpHandle = NativeBridge.RdpSessionOpen(addr, _rdpLastPort, null, user, rdpPass, 1280, 800, 1, 1);
             if (_rdpHandle != nint.Zero)
             {
@@ -1471,34 +2248,29 @@ public sealed partial class MainWindow : Window
         bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bottom.Children.Add(new TextBlock { Text = proto.ToUpperInvariant(), Foreground = Solid("#8E8E8E"), FontFamily = new FontFamily("Consolas"), FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center });
 
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        var dupBtn = new Button
-        {
-            Content = new FontIcon { Glyph = "\uE8C8", FontSize = 11 },
-            Background = Solid("#1E1E1E"),
-            BorderBrush = Solid("#333333"),
-            BorderThickness = new Thickness(1),
-            Foreground = Solid("#E5E5E5"),
-            Width = 28,
-            Height = 26,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(6)
-        };
-        ToolTipService.SetToolTip(dupBtn, $"Duplicate {label}");
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+        var detBtn = MakeIconActionButton("\uE946", $"View Details ({label})");
+        detBtn.Click += async (_, _) => await ShowHostDetailsDialogAsync(h);
+        actions.Children.Add(detBtn);
+
+        var editBtn = MakeIconActionButton("\uE70F", $"Edit {label}");
+        editBtn.Click += async (_, _) => await ShowHostEditorDialogAsync(h);
+        actions.Children.Add(editBtn);
+
+        var dupBtn = MakeIconActionButton("\uE8C8", $"Duplicate {label}");
         dupBtn.Click += (_, _) => DuplicateHost(hid, null, useSourceGroup: true);
         actions.Children.Add(dupBtn);
 
-        var btn = new Button
-        {
-            Content = new FontIcon { Glyph = "\uE768", FontSize = 11 },
-            Background = Solid(env == "production" ? "#E5484D" : "#22C55E"),
-            Foreground = Solid(env == "production" ? "#FFFFFF" : "#0D0D0D"),
-            Width = 30,
-            Height = 26,
-            Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(6)
-        };
-        ToolTipService.SetToolTip(btn, $"Connect to {label}");
+        var delBtn = MakeIconActionButton("\uE74D", $"Delete {label}", "#E5484D");
+        delBtn.Click += (_, _) => DeleteHostById(hid);
+        actions.Children.Add(delBtn);
+
+        var btn = MakeIconActionButton(
+            "\uE768",
+            $"Connect to {label}",
+            env == "production" ? "#FFFFFF" : "#0D0D0D",
+            env == "production" ? "#E5484D" : "#22C55E",
+            accent: true);
         btn.Click += (_, _) => { _rdpLastHostId = hid; LaunchHostStatus(label, proto, addr, port, user); };
         actions.Children.Add(btn);
         Grid.SetColumn(actions, 1);
@@ -1603,7 +2375,50 @@ public sealed partial class MainWindow : Window
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e) => RenderSection();
 
+    private async Task ShowHostDetailsDialogAsync(JsonElement h)
+    {
+        var hid = h.TryGetProperty("id", out var ie) ? ie.GetString() ?? "" : "";
+        var label = h.TryGetProperty("label", out var le) ? le.GetString() ?? "Host" : "Host";
+        var proto = h.TryGetProperty("protocol", out var pe) ? pe.GetString() ?? "ssh" : "ssh";
+        var addr = h.TryGetProperty("address", out var ae) ? ae.GetString() ?? "" : "";
+        var user = h.TryGetProperty("username", out var ue) ? ue.GetString() ?? Environment.UserName : Environment.UserName;
+        var port = h.TryGetProperty("port", out var pte) && pte.TryGetInt32(out var pv) ? (ushort)pv : (proto == "rdp" ? (ushort)3389 : (ushort)22);
+        var env = h.TryGetProperty("environment", out var ee) ? ee.GetString() ?? "local" : "local";
+        var hasCreds = !string.IsNullOrEmpty(ResolveHostPassword(hid)) || !string.IsNullOrEmpty(ResolveHostKeyPem(hid));
+
+        var panel = new StackPanel { Spacing = 6, MinWidth = 420 };
+        panel.Children.Add(MakeMutedText($"Protocol: {proto.ToUpperInvariant()}"));
+        panel.Children.Add(MakeMutedText($"Endpoint: {user}@{addr}:{port}"));
+        panel.Children.Add(MakeMutedText($"Environment: {env.ToUpperInvariant()}"));
+        panel.Children.Add(MakeMutedText($"Credentials: {(hasCreds ? "Saved in TermBase AES-256-GCM Keychain" : "None / Agent")}"));
+        var dlg = new ContentDialog
+        {
+            Title = label,
+            Content = panel,
+            PrimaryButtonText = "Connect",
+            SecondaryButtonText = "Edit",
+            CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = RootGrid.XamlRoot
+        };
+        var res = await dlg.ShowAsync();
+        if (res == ContentDialogResult.Primary)
+        {
+            _rdpLastHostId = hid;
+            LaunchHostStatus(label, proto, addr, port, user);
+        }
+        else if (res == ContentDialogResult.Secondary)
+        {
+            await ShowHostEditorDialogAsync(h);
+        }
+    }
+
     private async void OnNewHostClick(object sender, RoutedEventArgs e)
+    {
+        await ShowHostEditorDialogAsync(null);
+    }
+
+    private async Task ShowHostEditorDialogAsync(JsonElement? existing)
     {
         var labelBox = new TextBox { Header = "Label", PlaceholderText = "e.g. prod-api-01" };
         var protoCombo = new ComboBox { Header = "Protocol", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -1614,7 +2429,7 @@ public sealed partial class MainWindow : Window
         var addrBox = new TextBox { Header = "Host / IP Address", PlaceholderText = "10.0.1.25 or server.example.com" };
         var portBox = new TextBox { Header = "Port", Text = "22" };
         var userBox = new TextBox { Header = "Username", PlaceholderText = "root or Administrator" };
-        var passBox = new PasswordBox { Header = "Password (TermBase AES-256-GCM Vault)", PlaceholderText = "Optional" };
+        var passBox = new PasswordBox { Header = "Password (TermBase AES-256-GCM Keychain)", PlaceholderText = "Optional" };
         var initialGroup = string.IsNullOrEmpty(_activeGroupId) ? "General" : _activeGroupId;
         var groupBox = new TextBox { Header = "Group", Text = initialGroup };
 
@@ -1622,6 +2437,28 @@ public sealed partial class MainWindow : Window
         var envs = new[] { ("local", "Local"), ("development", "Development"), ("staging", "Staging"), ("production", "Production (Safe Mode Guarded)") };
         foreach (var (_, title) in envs) envCombo.Items.Add(title);
         envCombo.SelectedIndex = 0;
+
+        string? editingId = null;
+        string? existingKcId = null;
+        if (existing is JsonElement ex)
+        {
+            editingId = ex.TryGetProperty("id", out var ie) ? ie.GetString() : null;
+            existingKcId = ex.TryGetProperty("keychain_item_id", out var kce) ? kce.GetString() : null;
+            labelBox.Text = ex.TryGetProperty("label", out var le) ? le.GetString() ?? "" : "";
+            addrBox.Text = ex.TryGetProperty("address", out var ae) ? ae.GetString() ?? "" : "";
+            portBox.Text = ex.TryGetProperty("port", out var pte) && pte.TryGetInt32(out var pv) ? pv.ToString() : "22";
+            userBox.Text = ex.TryGetProperty("username", out var ue) ? ue.GetString() ?? "" : "";
+            groupBox.Text = ex.TryGetProperty("group_id", out var ge) ? ge.GetString() ?? "General" : "General";
+            var ep = ex.TryGetProperty("protocol", out var pe) ? pe.GetString() ?? "ssh" : "ssh";
+            for (int i = 0; i < protos.Length; i++) if (protos[i].Item1 == ep) protoCombo.SelectedIndex = i;
+            var ee = ex.TryGetProperty("environment", out var en) ? en.GetString() ?? "local" : "local";
+            for (int i = 0; i < envs.Length; i++) if (envs[i].Item1 == ee) envCombo.SelectedIndex = i;
+            if (!string.IsNullOrEmpty(editingId))
+            {
+                var curPw = ResolveHostPassword(editingId);
+                if (!string.IsNullOrEmpty(curPw)) passBox.Password = curPw;
+            }
+        }
 
         protoCombo.SelectionChanged += (_, _) =>
         {
@@ -1654,7 +2491,7 @@ public sealed partial class MainWindow : Window
         var scroll = new ScrollViewer { Content = panel, MaxHeight = 460 };
         var dialog = new ContentDialog
         {
-            Title = "New Host Connection",
+            Title = editingId is null ? "New Host Connection" : "Edit Host Connection",
             Content = scroll,
             PrimaryButtonText = "Save Host",
             CloseButtonText = "Cancel",
@@ -1691,7 +2528,9 @@ public sealed partial class MainWindow : Window
             var hostsArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
             vaultObj["hosts"] = hostsArr;
 
-            var newHostId = $"host-{Guid.NewGuid():N}";
+            var newHostId = editingId ?? $"host-{Guid.NewGuid():N}";
+            for (int i = hostsArr.Count - 1; i >= 0; i--)
+                if (string.Equals(hostsArr[i]?["id"]?.GetValue<string>(), newHostId, StringComparison.Ordinal)) hostsArr.RemoveAt(i);
             var hostNode = new JsonObject
             {
                 ["id"] = newHostId,
@@ -1708,9 +2547,11 @@ public sealed partial class MainWindow : Window
                 ["agent_forwarding"] = false,
                 ["tags"] = new JsonArray()
             };
+            if (!string.IsNullOrEmpty(existingKcId)) hostNode["keychain_item_id"] = existingKcId;
             if (!string.IsNullOrEmpty(passBox.Password))
             {
                 SetVaultSecret("host-secrets", $"host:{newHostId}:password", passBox.Password);
+                hostNode.Remove("keychain_item_id");
             }
             if (!string.IsNullOrWhiteSpace(preHookBox.Text)) hostNode["pre_connect_hook"] = preHookBox.Text.Trim();
             if (!string.IsNullOrWhiteSpace(postHookBox.Text)) hostNode["post_disconnect_hook"] = postHookBox.Text.Trim();
@@ -1728,6 +2569,7 @@ public sealed partial class MainWindow : Window
 
             hostsArr.Add(hostNode);
             _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            PromoteDirectHostSecretsIntoKeychain();
             LoadVaultHosts();
             _currentSection = "Hosts";
             RenderSection();

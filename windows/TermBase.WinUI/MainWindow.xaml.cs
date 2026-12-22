@@ -39,17 +39,17 @@ public sealed partial class MainWindow : Window
         if (!string.IsNullOrEmpty(_cachedAccountEmail))
         {
             SidebarAccountTitle.Text = _cachedAccountEmail;
-            SyncBadgeText.Text = "E2EE Synced (tb1)";
+            SyncBadgeText.Text = "Synced · Encrypted";
         }
         else if (_accessToken is not null)
         {
             SidebarAccountTitle.Text = "Signed In";
-            SyncBadgeText.Text = "E2EE Synced (tb1)";
+            SyncBadgeText.Text = "Synced · Encrypted";
         }
         var acctSuffix = string.IsNullOrEmpty(_cachedAccountEmail)
-            ? (_accessToken is not null ? " · Signed in (tb1)" : "")
+            ? (_accessToken is not null ? " · Signed in" : "")
             : $" · {_cachedAccountEmail}";
-        TerminalStatusText.Text = $"TermBase WinUI 3 · Zero-Copy Terminal ABI v{abi} · Pure-Neutral Charcoal · SSH + RDP{acctSuffix}";
+        TerminalStatusText.Text = $"TermBase · SSH, SFTP & RDP Ready{acctSuffix}";
         LoadVaultHosts();
         RenderSection();
     }
@@ -160,17 +160,17 @@ public sealed partial class MainWindow : Window
 
         var message = _currentSection switch
         {
-            "SFTP" => "Dual-pane SFTP v3/v4 browser wired to tb_sftp_list_json / tb_sftp_mkdir_json / tb_sftp_remove_json.",
-            "Port Forwarding" => "Live Local (-L) and Dynamic SOCKS5 (-D) tunnels wired to tb_tunnel_start / tb_tunnel_stats_json / tb_tunnel_free.",
-            "Keychain" => "Secrets stored exclusively in Windows Credential Manager (DPAPI); metadata synced via Suite tb1 envelopes.",
-            "Snippets" => "Reusable parameterized command templates shared across MultiExec split-pane broadcasts.",
-            "Workspaces" => "Saved multi-pane split layouts restored in one click.",
-            "Known Hosts" => "Strict TOFU SHA-256 host key fingerprints verified by Rust tb-ssh.",
+            "SFTP" => "Dual-pane SFTP file browser for browsing, uploading, and managing files on your SSH servers.",
+            "Port Forwarding" => "Create Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) tunnels to reach private services securely.",
+            "Keychain" => "Reusable SSH keys and credentials encrypted locally in Windows Credential Manager.",
+            "Snippets" => "Reusable command templates ready to run in a single terminal or broadcast across panes.",
+            "Workspaces" => "Saved split-pane terminal layouts restored in one click.",
+            "Known Hosts" => "Verified SSH server key fingerprints pinned automatically on first connection.",
             "Org & Team Vaults" => !string.IsNullOrEmpty(_cachedAccountEmail)
-                ? $"Signed in as {_cachedAccountEmail} ({_serverOrigin}) · Suite tb1 Organizations, nested Teams & Invitations active."
+                ? $"Signed in as {_cachedAccountEmail} ({_serverOrigin}) · Encrypted Organization & Team vaults active."
                 : (_accessToken is not null
-                    ? $"Signed in ({_serverOrigin}) · Syncing Organization & Team vaults via tb_cloud_*."
-                    : "Sign in via OAuth2 PKCE S256 (Google or Email/Password) to manage Organizations, nested Teams, and incoming Invitations via tb_cloud_*."),
+                    ? $"Signed in ({_serverOrigin}) · Encrypted Organization & Team vaults active."
+                    : "Sign in with Google or Email/Passkey to share end-to-end encrypted vaults across your organizations and teams."),
             _ => ""
         };
         MainContentPanel.Children.Add(new TextBlock { Text = _currentSection, Foreground = Solid("#E5E5E5"), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
@@ -536,12 +536,109 @@ public sealed partial class MainWindow : Window
         TerminalStatusText.Text = raw ?? "AI request failed";
     }
 
-    private void OnOpenAccountClick(object sender, RoutedEventArgs e)
+    private async void OnOpenAccountClick(object sender, RoutedEventArgs e)
     {
-        _currentSection = "Org & Team Vaults";
-        var providers = NativeBridge.ConsumeString(NativeBridge.CloudAuthProvidersJson(_serverOrigin));
-        TerminalStatusText.Text = providers is not null ? $"Auth providers ({_serverOrigin}): {providers}" : $"Could not reach {_serverOrigin}";
-        RenderSection();
+        var panel = new StackPanel { Spacing = 12, MinWidth = 380 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrEmpty(_cachedAccountEmail)
+                ? "Sync encrypted hosts, SSH keys, and team vaults across all your devices."
+                : $"Signed in as {_cachedAccountEmail} · Synced & end-to-end encrypted.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Solid("#8E8E8E"),
+            FontSize = 12.5
+        });
+
+        var googleBtn = new Button
+        {
+            Content = "Continue with Google",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Height = 38,
+            Background = Solid("#F5F5F5"),
+            Foreground = Solid("#111111"),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            CornerRadius = new CornerRadius(8)
+        };
+        googleBtn.Click += async (_, _) =>
+        {
+            var url = $"{_serverOrigin.TrimEnd('/')}/oauth/authorize?response_type=code&client_id=termbase-windows&redirect_uri=app.termbase%3A%2F%2Foauth%2Fcallback&scope=openid+email+offline_access+app&provider=google";
+            if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+                await Windows.System.Launcher.LaunchUriAsync(uri);
+        };
+
+        var emailBtn = new Button
+        {
+            Content = "Continue with Email or Passkey  →",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Height = 38,
+            Background = Solid("#1E1E1E"),
+            BorderBrush = Solid("#333333"),
+            Foreground = Solid("#F5F5F5"),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            CornerRadius = new CornerRadius(8)
+        };
+        emailBtn.Click += async (_, _) =>
+        {
+            var portal = _serverOrigin.Contains("api.termbase.app", StringComparison.OrdinalIgnoreCase)
+                ? "https://account.termbase.app"
+                : _serverOrigin.TrimEnd('/');
+            if (Uri.TryCreate(portal, UriKind.Absolute, out var uri))
+                await Windows.System.Launcher.LaunchUriAsync(uri);
+        };
+
+        var signUpLink = new HyperlinkButton
+        {
+            Content = "New to TermBase? Create a free account",
+            NavigateUri = new Uri("https://account.termbase.app/?mode=register"),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            FontSize = 12
+        };
+
+        var originBox = new TextBox
+        {
+            PlaceholderText = "https://termbase.company.internal",
+            Text = _serverOrigin
+        };
+        var applyOriginBtn = new Button
+        {
+            Content = "Connect",
+            Background = Solid("#22C55E"),
+            Foreground = Solid("#0D0D0D"),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        };
+        applyOriginBtn.Click += (_, _) =>
+        {
+            var candidate = originBox.Text?.Trim().TrimEnd('/') ?? "";
+            if (candidate.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || candidate.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase))
+            {
+                _serverOrigin = candidate;
+                TerminalStatusText.Text = $"Connected server: {_serverOrigin}";
+            }
+        };
+        var shPanel = new StackPanel { Spacing = 8 };
+        shPanel.Children.Add(originBox);
+        shPanel.Children.Add(applyOriginBtn);
+        var selfHostExpander = new Expander
+        {
+            Header = "Self-hosted server",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = shPanel
+        };
+
+        panel.Children.Add(googleBtn);
+        panel.Children.Add(emailBtn);
+        panel.Children.Add(signUpLink);
+        panel.Children.Add(selfHostExpander);
+        panel.Children.Add(MakeMutedText("End-to-end encrypted · Built by Pixel Haven"));
+
+        var dialog = new ContentDialog
+        {
+            Title = string.IsNullOrEmpty(_cachedAccountEmail) ? "Sign in to TermBase" : "TermBase Account",
+            Content = panel,
+            CloseButtonText = "Done",
+            XamlRoot = RootGrid.XamlRoot
+        };
+        await dialog.ShowAsync();
     }
 
     private void OnCheckUpdatesClick(object sender, RoutedEventArgs e)

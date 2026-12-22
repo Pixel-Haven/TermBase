@@ -92,7 +92,7 @@
             <Border Background="#1E1E1E" BorderBrush="#333333" BorderThickness="1" CornerRadius="7" Padding="8">
               <StackPanel Spacing="6">
                 <TextBlock x:Name="SidebarAccountTitle" Text="Not signed in" Foreground="#E5E5E5" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="SyncBadgeText" Text="Local (0600)" Foreground="#8E8E8E" FontFamily="Consolas" FontSize="10" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="SyncBadgeText" Text="Local Vault" Foreground="#8E8E8E" FontSize="10.5" TextTrimming="CharacterEllipsis" />
                 <Grid ColumnSpacing="6">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -108,7 +108,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <TextBlock x:Name="OtaStatusText" Text="v0.1.0 · Ed25519" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
+              <TextBlock x:Name="OtaStatusText" Text="v0.1.0" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
               <Button Grid.Column="1" Content="Updates" Click="OnCheckUpdatesClick" Background="Transparent" Foreground="#8E8E8E" FontSize="10" Padding="4,2" />
             </Grid>
           </StackPanel>

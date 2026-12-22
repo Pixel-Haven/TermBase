@@ -47,7 +47,7 @@ public final class TermBaseAppState {
     public var pendingSafeModeChallenge: SafeModeChallengeInfo?
     public var pendingSafeModeAction: (@MainActor () -> Void)?
     public var otaState: OtaUpdateState = .idle
-    public var syncStatusText: String = "Local (0600)"
+    public var syncStatusText: String = "Local Vault"
     public var showCloseWindowConfirm: Bool = false
     public var statusToast: String?
 
@@ -233,7 +233,7 @@ public final class TermBaseAppState {
         ]
         if NativeStorage.saveJSON(doc, path: vaultPath) {
             if accessToken == nil {
-                syncStatusText = "Local (0600)"
+                syncStatusText = "Local Vault"
             }
         } else {
             showToast("Failed to persist vault.json")
@@ -784,7 +784,7 @@ public final class TermBaseAppState {
         activeVaultScope = "personal"
         activeVaultName = "Personal Vault"
         activeVaultRole = .owner
-        syncStatusText = "Local (0600)"
+        syncStatusText = "Local Vault"
         clearCachedCloudProfile()
         KeychainHygiene.deleteSecret(account: "oauth-access-token", service: "app.termbase.cloud")
     }

@@ -477,35 +477,42 @@ fn launch_gtk_app() -> ExitCode {
             let st = state.borrow();
             st.account_email
                 .clone()
-                .unwrap_or_else(|| "Not signed in · Local (0600)".to_owned())
+                .unwrap_or_else(|| "Not signed in".to_owned())
         };
         let user_lbl = gtk4::Label::new(Some(&user_status_text));
         user_lbl.set_xalign(0.0);
+        let user_sub_lbl = gtk4::Label::new(Some(if state.borrow().account_email.is_some() {
+            "Synced · End-to-end encrypted"
+        } else {
+            "Local Vault"
+        }));
+        user_sub_lbl.add_css_class("tb-muted");
+        user_sub_lbl.set_xalign(0.0);
         user_card.append(&user_lbl);
+        user_card.append(&user_sub_lbl);
         let auth_btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let sign_in_btn = gtk4::Button::with_label("Sign In");
+        sign_in_btn.add_css_class("tb-btn-primary");
         sign_in_btn.set_hexpand(true);
-        let sign_up_btn = gtk4::LinkButton::with_label("https://account.termbase.app/?mode=register", "Sign Up");
+        let sign_up_btn = gtk4::LinkButton::with_label(
+            "https://account.termbase.app/?mode=register",
+            "Sign Up",
+        );
+        sign_up_btn.add_css_class("tb-btn-neutral");
         sign_up_btn.set_hexpand(true);
-        {
-            let st_stack = stack.clone();
-            sign_in_btn.connect_clicked(move |_| {
-                st_stack.set_visible_child_name(SidebarSection::OrgsAndTeams.label());
-            });
-        }
         auth_btn_row.append(&sign_in_btn);
         auth_btn_row.append(&sign_up_btn);
         user_card.append(&auth_btn_row);
         sidebar.append(&user_card);
 
-        let ota_status = gtk4::Label::new(Some(&format!("v{CORE_VERSION} · Ed25519")));
+        let ota_status = gtk4::Label::new(Some(&format!("v{CORE_VERSION}")));
         ota_status.add_css_class("tb-muted");
         let ota_btn = gtk4::Button::with_label("Check for Updates");
         ota_btn.add_css_class("tb-nav-btn");
         {
             let ota_lbl = ota_status.clone();
             ota_btn.connect_clicked(move |_| {
-                ota_lbl.set_text("Checking signed manifest…");
+                ota_lbl.set_text("Checking for updates…");
             });
         }
         sidebar.append(&ota_btn);
@@ -702,6 +709,102 @@ fn launch_gtk_app() -> ExitCode {
             .default_height(760)
             .content(&root)
             .build();
+
+        // Wire 2026 Account & Cloud Sync modal (Google + Email/Passkey OAuth + collapsed Self-Hosted server)
+        {
+            let state_acct = Rc::clone(&state);
+            let win_acct = window.clone();
+            let status_lbl = ota_status.clone();
+            sign_in_btn.connect_clicked(move |_| {
+                let dialog = adw::AlertDialog::new(Some("Sign in to TermBase"), None);
+                dialog.add_response("close", "Close");
+                dialog.set_close_response("close");
+
+                let box_v = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+                box_v.set_width_request(360);
+
+                let subtitle = gtk4::Label::new(Some(
+                    "Sync encrypted hosts, SSH keys, and team vaults across all your devices.",
+                ));
+                subtitle.add_css_class("tb-auth-sub");
+                subtitle.set_wrap(true);
+                box_v.append(&subtitle);
+
+                let google_btn = gtk4::Button::with_label("Continue with Google");
+                google_btn.add_css_class("tb-btn-google");
+                {
+                    let st = Rc::clone(&state_acct);
+                    let lbl = status_lbl.clone();
+                    google_btn.connect_clicked(move |_| {
+                        if let Ok(req) = st.borrow().start_pkce(Some("google")) {
+                            let _ = std::process::Command::new("xdg-open")
+                                .arg(&req.authorize_url)
+                                .spawn();
+                            lbl.set_text("Opened Google sign-in in browser");
+                        }
+                    });
+                }
+                box_v.append(&google_btn);
+
+                let or_lbl = gtk4::Label::new(Some("or"));
+                or_lbl.add_css_class("tb-muted");
+                box_v.append(&or_lbl);
+
+                let email_btn = gtk4::Button::with_label("Continue with Email or Passkey →");
+                email_btn.add_css_class("tb-btn-neutral");
+                {
+                    let st = Rc::clone(&state_acct);
+                    let lbl = status_lbl.clone();
+                    email_btn.connect_clicked(move |_| {
+                        if let Ok(req) = st.borrow().start_pkce(None) {
+                            let _ = std::process::Command::new("xdg-open")
+                                .arg(&req.authorize_url)
+                                .spawn();
+                            lbl.set_text("Opened email / passkey sign-in in browser");
+                        }
+                    });
+                }
+                box_v.append(&email_btn);
+
+                let register_link = gtk4::LinkButton::with_label(
+                    "https://account.termbase.app/?mode=register",
+                    "New to TermBase? Create a free account",
+                );
+                box_v.append(&register_link);
+
+                let expander = gtk4::Expander::new(Some("Self-hosted server"));
+                let sh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                let origin_entry = gtk4::Entry::new();
+                origin_entry.set_hexpand(true);
+                origin_entry.set_placeholder_text(Some("https://termbase.company.internal"));
+                origin_entry.set_text(&state_acct.borrow().server_origin);
+                let connect_btn = gtk4::Button::with_label("Connect");
+                connect_btn.add_css_class("tb-btn-primary");
+                {
+                    let st = Rc::clone(&state_acct);
+                    let entry = origin_entry.clone();
+                    let lbl = status_lbl.clone();
+                    connect_btn.connect_clicked(move |_| {
+                        let url = entry.text().trim().trim_end_matches('/').to_owned();
+                        if url.starts_with("https://") || url.starts_with("http://127.0.0.1") {
+                            st.borrow_mut().server_origin = url.clone();
+                            lbl.set_text(&format!("Server: {url}"));
+                        }
+                    });
+                }
+                sh_row.append(&origin_entry);
+                sh_row.append(&connect_btn);
+                expander.set_child(Some(&sh_row));
+                box_v.append(&expander);
+
+                let enc_lbl = gtk4::Label::new(Some("End-to-end encrypted · Built by Pixel Haven"));
+                enc_lbl.add_css_class("tb-muted");
+                box_v.append(&enc_lbl);
+
+                dialog.set_extra_child(Some(&box_v));
+                dialog.present(Some(&win_acct));
+            });
+        }
 
         // Wire Import… button (auto-detects Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, .rdp)
         {

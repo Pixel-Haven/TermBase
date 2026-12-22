@@ -21,14 +21,13 @@ struct SftpBrowserPanel: View {
         let sshHosts = state.hosts.filter { $0.protocolKind == .ssh }
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Picker("Remote Host", selection: $selectedHostId) {
-                    Text("Choose SSH host…").tag("")
+                let selectedHostTitle = sshHosts.first(where: { $0.id == selectedHostId }).map { "\($0.label) (\($0.address))" } ?? "Choose SSH host…"
+                TBSelectMenu(title: selectedHostTitle, icon: "server.rack", palette: p, width: 240) {
+                    Button("Choose SSH host…") { selectedHostId = "" }
                     ForEach(sshHosts) { h in
-                        Text("\(h.label) (\(h.address))").tag(h.id)
+                        Button("\(h.label) (\(h.address))") { selectedHostId = h.id }
                     }
                 }
-                .labelsHidden()
-                .frame(width: 240)
 
                 TextField("Remote path", text: $remotePath)
                     .textFieldStyle(.plain)
@@ -269,17 +268,14 @@ struct PortForwardingPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 tbInputField("Rule label", text: $label, width: 140, palette: p)
-                Picker("", selection: $hostId) {
-                    Text("Bastion…").tag("")
-                    ForEach(sshHosts) { h in Text(h.label).tag(h.id) }
+                let bastionLabel = sshHosts.first(where: { $0.id == hostId })?.label ?? "Bastion…"
+                TBSelectMenu(title: bastionLabel, icon: "server.rack", palette: p, width: 150) {
+                    Button("Bastion…") { hostId = "" }
+                    ForEach(sshHosts) { h in Button(h.label) { hostId = h.id } }
                 }
-                .labelsHidden()
-                .frame(width: 140)
-                Picker("", selection: $direction) {
-                    ForEach(TunnelDirectionKind.allCases, id: \.self) { d in Text(d.rawValue).tag(d) }
+                TBSelectMenu(title: direction.rawValue, icon: "arrow.left.arrow.right", palette: p, width: 132) {
+                    ForEach(TunnelDirectionKind.allCases, id: \.self) { d in Button(d.rawValue) { direction = d } }
                 }
-                .labelsHidden()
-                .frame(width: 112)
                 tbInputField("Bind", text: $bindPort, width: 68, mono: true, palette: p)
                 if direction != .dynamicSocks5 {
                     tbInputField("Target host", text: $targetHost, width: 130, mono: true, palette: p)
@@ -376,13 +372,12 @@ struct KeychainPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 tbInputField("Identity label", text: $label, width: 170, palette: p)
-                Picker("", selection: $kind) {
-                    Text("Ed25519").tag("ed25519")
-                    Text("RSA").tag("rsa")
-                    Text("Password").tag("password")
+                let kindTitle = kind == "ed25519" ? "Ed25519" : (kind == "rsa" ? "RSA" : "Password")
+                TBSelectMenu(title: kindTitle, icon: "key", palette: p, width: 116) {
+                    Button("Ed25519") { kind = "ed25519" }
+                    Button("RSA") { kind = "rsa" }
+                    Button("Password") { kind = "password" }
                 }
-                .labelsHidden()
-                .frame(width: 104)
                 tbInputField("Default user", text: $username, width: 120, mono: true, palette: p)
                 SecureField("Secret / PEM (macOS Keychain)", text: $secret)
                     .textFieldStyle(.plain)
@@ -408,7 +403,7 @@ struct KeychainPanel: View {
                 tbEmptyState(
                     icon: "key.fill",
                     title: "No Keychain identities yet",
-                    message: "Store reusable SSH keys and passwords securely in macOS Keychain (ThisDeviceOnly) and assign them to any host.",
+                    message: "Store reusable SSH keys and passwords securely in your macOS Keychain and assign them to any host.",
                     palette: p
                 )
             } else {
@@ -532,17 +527,15 @@ struct WorkspacesPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 tbInputField("Workspace name", text: $name, width: 180, palette: p)
-                Picker("Primary", selection: $primaryId) {
-                    ForEach(state.hosts) { h in Text(h.label).tag(h.id) }
+                let primaryTitle = state.hosts.first(where: { $0.id == primaryId })?.label ?? "Primary host…"
+                let secondaryTitle = state.hosts.first(where: { $0.id == secondaryId })?.label ?? "Single Pane"
+                TBSelectMenu(title: primaryTitle, icon: "rectangle.lefthalf.filled", palette: p, width: 170) {
+                    ForEach(state.hosts) { h in Button(h.label) { primaryId = h.id } }
                 }
-                .labelsHidden()
-                .frame(width: 170)
-                Picker("Split", selection: $secondaryId) {
-                    Text("Single Pane").tag("")
-                    ForEach(state.hosts) { h in Text(h.label).tag(h.id) }
+                TBSelectMenu(title: secondaryTitle, icon: "rectangle.righthalf.filled", palette: p, width: 170) {
+                    Button("Single Pane") { secondaryId = "" }
+                    ForEach(state.hosts) { h in Button(h.label) { secondaryId = h.id } }
                 }
-                .labelsHidden()
-                .frame(width: 170)
                 Button("Save Layout") {
                     guard !name.isEmpty, !primaryId.isEmpty else { return }
                     let ids = secondaryId.isEmpty ? [primaryId] : [primaryId, secondaryId]
@@ -610,7 +603,7 @@ struct KnownHostsPanel: View {
         let p = state.palette
         VStack(spacing: 0) {
             HStack {
-                Text("Pinned TOFU SHA-256 Host Fingerprints")
+                Text("Verified SSH Host Fingerprints")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
                 Button("Refresh") { state.loadKnownHosts() }
@@ -669,7 +662,7 @@ struct OrgsAndTeamsPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Organizations & Nested Team Vaults")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("Share zero-knowledge Suite tb1 vaults with role-based access across teams.")
+                    Text("Share end-to-end encrypted vaults with role-based access across teams.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(p.muted.swiftUIColor)
                 }

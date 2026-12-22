@@ -119,6 +119,39 @@ headerbar, .tb-tab-strip {{
 .tb-muted {{
     color: {muted};
 }}
+.tb-btn-primary {{
+    background-color: {brand};
+    color: #0D0D0D;
+    border: 1px solid {brand};
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-weight: 700;
+}}
+.tb-btn-google {{
+    background-color: #F5F5F5;
+    color: #111111;
+    border: 1px solid #D4D4D4;
+    border-radius: 8px;
+    padding: 8px 14px;
+    font-weight: 600;
+}}
+.tb-btn-neutral {{
+    background-color: {canvas};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-weight: 600;
+}}
+.tb-auth-title {{
+    font-size: 18px;
+    font-weight: 700;
+    color: {text};
+}}
+.tb-auth-sub {{
+    font-size: 12px;
+    color: {muted};
+}}
 ",
         canvas = p.canvas,
         text = p.text,

@@ -1,10 +1,10 @@
 {
   "version": "0.1.0",
   "latest_version": "0.1.0",
-  "build_number": 5,
-  "commit": "a241fe9",
-  "built_at": "2026-12-22T09:51:45Z",
-  "release_notes": "TermBase v0.1.0 (build 5): end-to-end Ed25519-signed OTA updater with in-app atomic swap & relaunch, pre-connect/post-disconnect hook runner with force-quit watchdog, 2026 pure-neutral UI across macOS/Linux/Windows/iOS, Apple-notarized macOS app, and official Pixel Haven branding.",
+  "build_number": 6,
+  "commit": "5431e38",
+  "built_at": "2026-12-22T10:45:16Z",
+  "release_notes": "TermBase v0.1.0 (build 6): fixed RDP CredSSP/SPNEGO, Microsoft Account (MicrosoftAccount\\) auth, full error diagnostics & DeactivateAll reactivation; added Termius-style Groups & Host Cards grid across macOS, Linux, Windows, and iOS; fixed sidebar footer layout & RDP port formatting.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
     {
@@ -36,9 +36,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 11111785,
-      "size_human": "10.6 MB",
-      "sha256": "2552fbe8ec92e825aa949864f4970ba243e3083847e9481a3ff748f4b46057cd"
+      "size_bytes": 11375486,
+      "size_human": "10.8 MB",
+      "sha256": "91dc390b99045f6eb58dd8ff317120970c071f2bfbddc268478595664ef69b2e"
     },
     {
       "filename": "TermBase-0.1.0-macos-arm64.zip",
@@ -47,9 +47,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon OTA Archive (.zip)",
-      "size_bytes": 9875243,
-      "size_human": "9.4 MB",
-      "sha256": "fdd83fb2d563e56d8407d1e8560be6ec44d7c64367e0a0342214c34292c219bc"
+      "size_bytes": 10092143,
+      "size_human": "9.6 MB",
+      "sha256": "3ca1dfbbee173eb3ee9ef9d7214758f7dde06b975a58214e3cabe23634afc737"
     },
     {
       "filename": "TermBase-0.1.0-windows-x86_64.zip",
@@ -91,9 +91,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 4882446,
+      "size_bytes": 4882205,
       "size_human": "4.7 MB",
-      "sha256": "dcae1302d96cc82d5e256647f7c7e808d98884f3be6439c964c668fe71ca2661"
+      "sha256": "a3e121f63a5fd393449b32fcd0abc4a64c3ddd67fcf927cb8494cf988063e026"
     },
     {
       "filename": "termbase-cli-0.1.0-windows-x86_64.zip",

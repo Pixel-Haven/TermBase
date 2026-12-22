@@ -397,71 +397,34 @@ jobs:
           security list-keychain -d user -s "${KEYCHAIN}" login.keychain-db
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KC_PASS}" "${KEYCHAIN}"
           rm -f "${RUNNER_TEMP}/cert.p12"
-      - name: Build macOS .app, .dmg, .zip and CLI
+      - name: Build, sign, and notarize macOS .app, .dmg, .zip and CLI
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ASC_KEY_P8_B64: ${{ secrets.APPLE_ASC_KEY_P8_B64 }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
           set -euo pipefail
-          MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p tb-ffi -p tb-cli
-          MACOSX_DEPLOYMENT_TARGET=14.0 swift build --package-path apple -c release --product TermBaseMac
+          chmod +x apple/scripts/bundle-macos-app.sh apple/scripts/package_macos_dmg.sh
+          mkdir -p dist-macos
 
-          APP_BUNDLE="apple/dist/TermBase.app"
-          rm -rf "${APP_BUNDLE}"
-          mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources" dist-macos
-          cp apple/.build/release/TermBaseMac "${APP_BUNDLE}/Contents/MacOS/TermBase"
-          cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleDevelopmentRegion</key><string>en</string>
-            <key>CFBundleExecutable</key><string>TermBase</string>
-            <key>CFBundleIdentifier</key><string>app.termbase.macos</string>
-            <key>CFBundleName</key><string>TermBase</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-            <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
-            <key>LSMinimumSystemVersion</key><string>14.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-            <key>CFBundleURLTypes</key>
-            <array><dict>
-              <key>CFBundleURLName</key><string>TermBase OAuth</string>
-              <key>CFBundleURLSchemes</key><array><string>app.termbase</string></array>
-            </dict></array>
-          </dict>
-          </plist>
-          PLIST
-
-          DEV_ID_HASH="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
-          if [ -n "${DEV_ID_HASH}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
-            ENT="${RUNNER_TEMP}/TermBase.entitlements"
-            printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>com.apple.security.hardened-runtime</key><true/><key>keychain-access-groups</key><array><string>%s.app.termbase.shared</string></array></dict></plist>\n' "${APPLE_TEAM_ID}" > "${ENT}"
-            DREQ="=designated => identifier \"app.termbase.macos\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \"${APPLE_TEAM_ID}\""
-            codesign --force --options runtime --timestamp --entitlements "${ENT}" --requirements "${DREQ}" --sign "${DEV_ID_HASH}" "${APP_BUNDLE}"
-          else
-            codesign --force --deep --sign "-" --identifier app.termbase.macos "${APP_BUNDLE}"
+          ASC_KEY_FILE=""
+          if [ -n "${APPLE_ASC_KEY_P8_B64:-}" ] && [ -n "${APPLE_ASC_KEY_ID:-}" ] && [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
+            ASC_KEY_FILE="${RUNNER_TEMP}/AuthKey_${APPLE_ASC_KEY_ID}.p8"
+            echo "${APPLE_ASC_KEY_P8_B64}" | base64 --decode > "${ASC_KEY_FILE}"
+            chmod 600 "${ASC_KEY_FILE}"
+            export APPLE_ASC_KEY_PATH="${ASC_KEY_FILE}"
           fi
+          trap 'rm -f "${ASC_KEY_FILE}"' EXIT
 
-          ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "dist-macos/TermBase-${VERSION}-macos-arm64.zip"
-          DMG_STAGE="$(mktemp -d)"
-          ditto "${APP_BUNDLE}" "${DMG_STAGE}/TermBase.app"
-          ln -s /Applications "${DMG_STAGE}/Applications"
-          hdiutil create -volname "TermBase ${VERSION}" -srcfolder "${DMG_STAGE}" -ov -format UDZO "dist-macos/TermBase-${VERSION}-macos-arm64.dmg" >/dev/null
-          if [ -n "${DEV_ID_HASH}" ]; then
-            codesign --force --timestamp --sign "${DEV_ID_HASH}" "dist-macos/TermBase-${VERSION}-macos-arm64.dmg"
-          fi
-
-          CLI_STAGE="$(mktemp -d)"
-          CLI_DIR="${CLI_STAGE}/termbase-cli-${VERSION}-macos-arm64"
-          mkdir -p "${CLI_DIR}"
-          cp target/release/termbase "${CLI_DIR}/termbase"
-          if [ -n "${DEV_ID_HASH}" ]; then
-            codesign --force --options runtime --timestamp --sign "${DEV_ID_HASH}" --identifier app.termbase.cli "${CLI_DIR}/termbase"
-          fi
-          cp LICENSE "${CLI_DIR}/LICENSE"
-          tar -C "${CLI_STAGE}" -czf "dist-macos/termbase-cli-${VERSION}-macos-arm64.tar.gz" "termbase-cli-${VERSION}-macos-arm64"
+          TERMBASE_VERSION="${VERSION}" \
+          TERMBASE_BUILD_NUMBER="${BUILD_NUMBER}" \
+          DIST_DIR="${PWD}/dist-macos" \
+          ./apple/scripts/package_macos_dmg.sh
       - name: Upload macOS archives to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

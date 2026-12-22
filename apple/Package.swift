@@ -3,11 +3,11 @@ import Foundation
 import PackageDescription
 
 let repoRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-let rustReleaseLib = repoRoot.appendingPathComponent("target/release").path
-let rustDebugLib = repoRoot.appendingPathComponent("target/debug").path
-let rustLibDir = FileManager.default.fileExists(atPath: rustReleaseLib + "/libtb_ffi.a")
-    ? rustReleaseLib
-    : rustDebugLib
+let rustReleaseArchive = repoRoot.appendingPathComponent("target/release/libtb_ffi.a").path
+let rustDebugArchive = repoRoot.appendingPathComponent("target/debug/libtb_ffi.a").path
+let rustArchivePath = FileManager.default.fileExists(atPath: rustReleaseArchive)
+    ? rustReleaseArchive
+    : rustDebugArchive
 
 let package = Package(
     name: "TermBase",
@@ -30,8 +30,10 @@ let package = Package(
             dependencies: ["CTermBaseFFI"],
             path: "Sources/TermBaseKit",
             linkerSettings: [
-                .unsafeFlags(["-L\(rustLibDir)", "-ltb_ffi"]),
+                .unsafeFlags([rustArchivePath]),
                 .linkedLibrary("z"),
+                .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
             ]
         ),
         .target(

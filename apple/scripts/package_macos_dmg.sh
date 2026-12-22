@@ -1,75 +1,106 @@
 #!/usr/bin/env bash
-# TermBase macOS Standalone Developer ID Signing, Designated Requirement Pinning & DMG Bundler
-# Ensures OTA updates never trigger repeated macOS Keychain access prompts (AGENTS.md §6).
+# TermBase macOS Standalone Developer ID Signing, Notarization, Stapling & DMG/ZIP Packager
 set -euo pipefail
 
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_NAME="TermBase"
-BUNDLE_ID="app.termbase.macos"
-VERSION="${VERSION:-1.0.0}"
-TEAM_ID="${APPLE_TEAM_ID:?Set APPLE_TEAM_ID (e.g. XXXXXXXXXX)}"
-SIGNING_IDENTITY="${APPLE_DEVELOPER_ID:?Set APPLE_DEVELOPER_ID (Developer ID Application: ...)}"
-DIST_DIR="${DIST_DIR:-apple/dist}"
-APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
+VERSION="${TERMBASE_VERSION:-${VERSION:-0.1.0}}"
+BUILD_NUMBER="${TERMBASE_BUILD_NUMBER:-${BUILD_NUMBER:-1}}"
+DIST_DIR="${DIST_DIR:-${ROOT_DIR}/apple/dist}"
+APP_BUNDLE="${ROOT_DIR}/apple/dist/${APP_NAME}.app"
+ZIP_PATH="${DIST_DIR}/${APP_NAME}-${VERSION}-macos-arm64.zip"
 DMG_PATH="${DIST_DIR}/${APP_NAME}-${VERSION}-macos-arm64.dmg"
+CLI_TAR_PATH="${DIST_DIR}/termbase-cli-${VERSION}-macos-arm64.tar.gz"
+REQUIRE_NOTARIZATION="${REQUIRE_NOTARIZATION:-0}"
 
-echo "==> 1. Building Release Rust tb-ffi static library"
-cargo build --release -p tb-ffi
+mkdir -p "${DIST_DIR}"
 
-echo "==> 2. Building Release TermBaseMac Swift executable"
-swift build --package-path apple -c release --product TermBaseMac
+if [[ -n "${APPLE_DEVELOPER_ID:-}" && -z "${CODESIGN_IDENTITY:-}" ]]; then
+  export CODESIGN_IDENTITY="${APPLE_DEVELOPER_ID}"
+fi
+export TERMBASE_VERSION="${VERSION}"
+export TERMBASE_BUILD_NUMBER="${BUILD_NUMBER}"
 
-echo "==> 3. Assembling ${APP_BUNDLE}"
-rm -rf "${APP_BUNDLE}" "${DMG_PATH}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
-cp apple/.build/release/TermBaseMac "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+"${ROOT_DIR}/apple/scripts/bundle-macos-app.sh"
+(cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p tb-cli)
 
-cat > "${APP_BUNDLE}/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleExecutable</key><string>${APP_NAME}</string>
-  <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
-  <key>CFBundleName</key><string>${APP_NAME}</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleVersion</key><string>${VERSION}</string>
-  <key>LSMinimumSystemVersion</key><string>14.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-PLIST
+DEV_ID_HASH="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*)[[:space:]]*\([0-9A-F]\{40\}\)[[:space:]]*"Developer ID Application:.*$/\1/p' | head -n 1 || true)"
 
-ENTITLEMENTS="${DIST_DIR}/TermBase.entitlements"
-cat > "${ENTITLEMENTS}" <<ENT
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>com.apple.security.hardened-runtime</key><true/>
-  <key>keychain-access-groups</key>
-  <array>
-    <string>${TEAM_ID}.app.termbase.shared</string>
-  </array>
-</dict>
-</plist>
-ENT
+NOTARY_ARGS=()
+if [[ -n "${TERMBASE_NOTARY_PROFILE:-}" ]]; then
+  NOTARY_ARGS=(--keychain-profile "${TERMBASE_NOTARY_PROFILE}")
+elif [[ -n "${APPLE_ASC_KEY_PATH:-}" && -n "${APPLE_ASC_KEY_ID:-}" && -n "${APPLE_ASC_ISSUER_ID:-}" ]]; then
+  NOTARY_ARGS=(--key "${APPLE_ASC_KEY_PATH}" --key-id "${APPLE_ASC_KEY_ID}" --issuer "${APPLE_ASC_ISSUER_ID}")
+elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" && -n "${APPLE_TEAM_ID:-}" ]]; then
+  NOTARY_ARGS=(--apple-id "${APPLE_ID}" --password "${APPLE_APP_PASSWORD}" --team-id "${APPLE_TEAM_ID}")
+elif [[ -n "${DEV_ID_HASH}" ]]; then
+  for candidate in pixelhaven-notary termbase-notary qrybase-notary; do
+    if xcrun notarytool history --keychain-profile "${candidate}" >/dev/null 2>&1; then
+      NOTARY_ARGS=(--keychain-profile "${candidate}")
+      break
+    fi
+  done
+fi
 
-DESIGNATED_REQ="=designated => identifier \"${BUNDLE_ID}\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.13] /* exists */ and certificate leaf[subject.OU] = \"${TEAM_ID}\""
+if [[ "${REQUIRE_NOTARIZATION}" == "1" && ${#NOTARY_ARGS[@]} -eq 0 ]]; then
+  echo "ERROR: REQUIRE_NOTARIZATION=1 set, but no notarytool credentials/profile were found." >&2
+  exit 1
+fi
 
-echo "==> 4. Signing with Developer ID + pinned designated requirement & Keychain access group"
-codesign --force --options runtime --timestamp \
-  --entitlements "${ENTITLEMENTS}" \
-  --requirements "${DESIGNATED_REQ}" \
-  --sign "${SIGNING_IDENTITY}" \
-  "${APP_BUNDLE}"
+STAGE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/termbase-dmg-XXXXXX")"
+trap 'rm -rf "${STAGE_DIR}"' EXIT
 
-echo "==> 5. Verifying signature and designated requirement"
-codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
-codesign -d -r- "${APP_BUNDLE}"
+# 1. Create initial .zip for notarization (and OTA distribution)
+rm -f "${ZIP_PATH}"
+ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
 
-echo "==> 6. Creating signed DMG at ${DMG_PATH}"
-hdiutil create -volname "${APP_NAME}" -srcfolder "${APP_BUNDLE}" -ov -format UDZO "${DMG_PATH}"
-codesign --force --timestamp --sign "${SIGNING_IDENTITY}" "${DMG_PATH}"
-shasum -a 256 "${DMG_PATH}"
+if [[ -n "${DEV_ID_HASH}" && ${#NOTARY_ARGS[@]} -gt 0 ]]; then
+  echo "==> Submitting ${APP_NAME}.app (.zip) to Apple notarization..."
+  xcrun notarytool submit "${ZIP_PATH}" "${NOTARY_ARGS[@]}" --wait
+  xcrun stapler staple "${APP_BUNDLE}"
+  xcrun stapler validate "${APP_BUNDLE}"
+  # Re-zip the stapled .app so OTA/zip downloads carry the offline stapled ticket
+  rm -f "${ZIP_PATH}"
+  ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+  spctl --assess --type execute --verbose=2 "${APP_BUNDLE}"
+fi
+
+# 2. Build .dmg from the (stapled) .app with /Applications drag-install symlink
+DMG_STAGE="${STAGE_DIR}/dmg"
+mkdir -p "${DMG_STAGE}"
+ditto "${APP_BUNDLE}" "${DMG_STAGE}/${APP_NAME}.app"
+ln -s /Applications "${DMG_STAGE}/Applications"
+rm -f "${DMG_PATH}"
+hdiutil create -volname "${APP_NAME} ${VERSION}" \
+  -srcfolder "${DMG_STAGE}" \
+  -ov -format UDZO \
+  "${DMG_PATH}" >/dev/null
+
+if [[ -n "${DEV_ID_HASH}" ]]; then
+  codesign --force --timestamp --sign "${DEV_ID_HASH}" "${DMG_PATH}"
+  if [[ ${#NOTARY_ARGS[@]} -gt 0 ]]; then
+    echo "==> Submitting ${DMG_PATH} to Apple notarization..."
+    xcrun notarytool submit "${DMG_PATH}" "${NOTARY_ARGS[@]}" --wait
+    xcrun stapler staple "${DMG_PATH}"
+    xcrun stapler validate "${DMG_PATH}"
+  fi
+fi
+
+# 3. Package standalone macOS CLI tarball (signed + notarized when configured)
+CLI_STAGE="${STAGE_DIR}/termbase-cli-${VERSION}-macos-arm64"
+mkdir -p "${CLI_STAGE}"
+cp "${ROOT_DIR}/target/release/termbase" "${CLI_STAGE}/termbase"
+chmod +x "${CLI_STAGE}/termbase"
+if [[ -n "${DEV_ID_HASH}" ]]; then
+  codesign --force --options runtime --timestamp --sign "${DEV_ID_HASH}" --identifier app.termbase.cli "${CLI_STAGE}/termbase"
+  if [[ ${#NOTARY_ARGS[@]} -gt 0 ]]; then
+    CLI_ZIP="${STAGE_DIR}/termbase-cli.zip"
+    ditto -c -k --keepParent "${CLI_STAGE}/termbase" "${CLI_ZIP}"
+    echo "==> Submitting standalone termbase CLI to Apple notarization..."
+    xcrun notarytool submit "${CLI_ZIP}" "${NOTARY_ARGS[@]}" --wait
+  fi
+fi
+cp "${ROOT_DIR}/LICENSE" "${CLI_STAGE}/LICENSE"
+tar -C "${STAGE_DIR}" -czf "${CLI_TAR_PATH}" "termbase-cli-${VERSION}-macos-arm64"
+
+shasum -a 256 "${DMG_PATH}" "${ZIP_PATH}" "${CLI_TAR_PATH}"

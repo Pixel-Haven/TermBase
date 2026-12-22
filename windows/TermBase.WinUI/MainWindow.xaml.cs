@@ -36,6 +36,16 @@ public sealed partial class MainWindow : Window
         _rdpTimer.Tick += OnRdpFrameTick;
         Closed += (_, _) => CloseActiveRdp();
         var abi = NativeBridge.AbiVersion();
+        if (!string.IsNullOrEmpty(_cachedAccountEmail))
+        {
+            SidebarAccountTitle.Text = _cachedAccountEmail;
+            SyncBadgeText.Text = "E2EE Synced (tb1)";
+        }
+        else if (_accessToken is not null)
+        {
+            SidebarAccountTitle.Text = "Signed In";
+            SyncBadgeText.Text = "E2EE Synced (tb1)";
+        }
         var acctSuffix = string.IsNullOrEmpty(_cachedAccountEmail)
             ? (_accessToken is not null ? " · Signed in (tb1)" : "")
             : $" · {_cachedAccountEmail}";
@@ -278,6 +288,22 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void OnToggleSidebarClick(object sender, RoutedEventArgs e)
+    {
+        var visible = SidebarPane.Visibility == Visibility.Visible;
+        SidebarPane.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
+        SidebarColumn.Width = visible ? new GridLength(0) : new GridLength(228);
+    }
+
+    private void OnVaultScopeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (VaultScopeSelector?.SelectedItem is ComboBoxItem item && item.Tag as string == "manage")
+        {
+            _currentSection = "Org & Team Vaults";
+            RenderSection();
+        }
+    }
+
     private void OnVaultsTabClick(object sender, RoutedEventArgs e)
     {
         _currentSection = "Hosts";
@@ -335,12 +361,12 @@ public sealed partial class MainWindow : Window
         var pathBox = new TextBox
         {
             Header = "Export File Path (optional)",
-            PlaceholderText = @"C:\path\to\termius.json, putty.reg, sessions.mxtsessions, confCons.xml, config.yaml, or .rdp"
+            PlaceholderText = @"C:\path\to\putty.reg, sessions.mxtsessions, confCons.xml, config.yaml, or .rdp"
         };
         var pasteBox = new TextBox
         {
             Header = "Or Paste Export Contents",
-            PlaceholderText = "Paste Termius JSON/CSV, PuTTY .reg, MobaXterm .mxtsessions, OpenSSH config, Tabby YAML, SecureCRT XML, Royal TSX, mRemoteNG, Electerm, iTerm2, or .rdp…",
+            PlaceholderText = "Paste OpenSSH config, PuTTY .reg, MobaXterm .mxtsessions, Tabby config.yaml, SecureCRT XML, Royal TSX, mRemoteNG, Electerm, iTerm2, .rdp, or CSV/JSON…",
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             Height = 140
@@ -349,7 +375,7 @@ public sealed partial class MainWindow : Window
         var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
         panel.Children.Add(new TextBlock
         {
-            Text = "Import hosts, groups, and tunnels from Termius, PuTTY, MobaXterm, OpenSSH, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, or Microsoft .rdp.",
+            Text = "Import hosts, groups, and tunnels from clients with verified native exports: OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, Microsoft .rdp, or CSV/JSON.",
             TextWrapping = TextWrapping.Wrap,
             Foreground = Solid("#8E8E8E"),
             FontSize = 12

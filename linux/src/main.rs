@@ -73,53 +73,18 @@ fn launch_gtk_app() -> ExitCode {
             );
         }
 
-        // Top Horizontal Tab Strip
+        // Top Horizontal Tab Strip (sidebar toggle + Vaults + tabs, clean icon-first right actions)
         let tab_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         tab_bar.add_css_class("tb-tab-strip");
+        let sidebar_toggle_btn = gtk4::Button::from_icon_name("sidebar-show-symbolic");
+        sidebar_toggle_btn.set_tooltip_text(Some("Toggle Side Panel (Ctrl+B)"));
+        sidebar_toggle_btn.add_css_class("tb-tab");
+        tab_bar.append(&sidebar_toggle_btn);
+
         let vaults_tab_btn = gtk4::Button::with_label("Vaults");
         vaults_tab_btn.add_css_class("tb-tab");
         vaults_tab_btn.add_css_class("tb-tab-active");
         tab_bar.append(&vaults_tab_btn);
-
-        // Official Pixel Haven attribution pill (https://pixelhaven.mv/)
-        let ph_logo = gtk4::DrawingArea::new();
-        ph_logo.set_content_width(14);
-        ph_logo.set_content_height(14);
-        ph_logo.set_draw_func(|_, cr, w, h| {
-            let s = f64::from(w.min(h)) / 148.0;
-            let ox = (f64::from(w) - 148.0 * s) / 2.0 - 26.0 * s;
-            let oy = (f64::from(h) - 148.0 * s) / 2.0 - 26.0 * s;
-            let draw_rect = |x: f64, y: f64, rw: f64, rh: f64, r: f64, g: f64, b: f64| {
-                cr.set_source_rgb(r, g, b);
-                cr.rectangle(ox + x * s, oy + y * s, rw * s, rh * s);
-                let _ = cr.fill();
-            };
-            let draw_tri = |p1: (f64, f64), p2: (f64, f64), p3: (f64, f64), r: f64, g: f64, b: f64| {
-                cr.set_source_rgb(r, g, b);
-                cr.move_to(ox + p1.0 * s, oy + p1.1 * s);
-                cr.line_to(ox + p2.0 * s, oy + p2.1 * s);
-                cr.line_to(ox + p3.0 * s, oy + p3.1 * s);
-                cr.close_path();
-                let _ = cr.fill();
-            };
-            draw_rect(86.7, 46.8, 26.65, 26.65, 1.0, 0.2, 0.4);
-            draw_tri((86.7, 46.8), (86.7, 73.45), (60.05, 73.45), 1.0, 0.4, 0.388);
-            draw_rect(60.05, 73.45, 26.65, 26.65, 1.0, 0.6, 0.408);
-            draw_rect(33.4, 100.1, 26.65, 26.65, 1.0, 0.796, 0.188);
-            draw_rect(140.0, 73.45, 26.65, 26.65, 0.196, 0.8, 0.996);
-            draw_rect(113.35, 100.1, 26.65, 26.65, 0.176, 0.843, 0.808);
-            draw_rect(86.7, 126.75, 26.65, 26.65, 0.129, 0.667, 0.322);
-            draw_tri((113.35, 126.75), (140.0, 126.75), (113.35, 153.4), 0.122, 0.718, 0.624);
-        });
-        let ph_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 5);
-        ph_box.append(&ph_logo);
-        ph_box.append(&gtk4::Label::new(Some("by Pixel Haven")));
-        let ph_btn = gtk4::LinkButton::builder()
-            .uri("https://pixelhaven.mv/")
-            .child(&ph_box)
-            .build();
-        ph_btn.add_css_class("tb-tab");
-        tab_bar.append(&ph_btn);
 
         let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
@@ -129,18 +94,8 @@ fn launch_gtk_app() -> ExitCode {
         theme_btn.add_css_class("tb-tab");
         let palette_btn = gtk4::Button::with_label("Ctrl+K");
         palette_btn.add_css_class("tb-tab");
-        let initial_account_label = {
-            let st = state.borrow();
-            st.account_email
-                .clone()
-                .or_else(|| st.access_token.as_ref().map(|_| "Account".to_owned()))
-                .unwrap_or_else(|| "Sign In".to_owned())
-        };
-        let account_btn = gtk4::Button::with_label(&initial_account_label);
-        account_btn.add_css_class("tb-tab");
-        tab_bar.append(&theme_btn);
         tab_bar.append(&palette_btn);
-        tab_bar.append(&account_btn);
+        tab_bar.append(&theme_btn);
 
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&tab_bar));
@@ -469,14 +424,19 @@ fn launch_gtk_app() -> ExitCode {
         };
         render_hosts("");
 
-        // Left Sidebar Rail (216px pure neutral)
+        // Left Sidebar Rail (228px pure neutral, ON by default, Team/Org Switcher + User/Login/SignUp pinned at bottom)
         let sidebar = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         sidebar.add_css_class("tb-sidebar");
-        sidebar.set_width_request(216);
-        let vault_title = gtk4::Label::new(Some("Personal Vault"));
-        vault_title.set_xalign(0.0);
-        vault_title.set_margin_bottom(8);
-        sidebar.append(&vault_title);
+        sidebar.set_width_request(228);
+
+        let brand_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let brand_title = gtk4::Label::new(Some("TermBase"));
+        brand_title.set_xalign(0.0);
+        brand_row.append(&brand_title);
+        let ph_link = gtk4::LinkButton::with_label("https://pixelhaven.mv/", "by Pixel Haven");
+        ph_link.add_css_class("tb-muted");
+        brand_row.append(&ph_link);
+        sidebar.append(&brand_row);
 
         for section in SidebarSection::ALL {
             let btn = gtk4::Button::with_label(section.label());
@@ -496,6 +456,48 @@ fn launch_gtk_app() -> ExitCode {
         sb_spacer.set_vexpand(true);
         sidebar.append(&sb_spacer);
 
+        // Always-displayed bottom Team/Org Vault Switcher
+        let vault_switcher = gtk4::DropDown::from_strings(&["Personal Vault", "Organizations & Teams…"]);
+        vault_switcher.set_margin_top(6);
+        {
+            let st_stack = stack.clone();
+            vault_switcher.connect_selected_notify(move |dd| {
+                if dd.selected() == 1 {
+                    st_stack.set_visible_child_name(SidebarSection::OrgsAndTeams.label());
+                }
+            });
+        }
+        sidebar.append(&vault_switcher);
+
+        // Always-displayed bottom User / Sign In / Sign Up Panel
+        let user_card = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        user_card.add_css_class("tb-card");
+        user_card.set_margin_top(6);
+        let user_status_text = {
+            let st = state.borrow();
+            st.account_email
+                .clone()
+                .unwrap_or_else(|| "Not signed in · Local (0600)".to_owned())
+        };
+        let user_lbl = gtk4::Label::new(Some(&user_status_text));
+        user_lbl.set_xalign(0.0);
+        user_card.append(&user_lbl);
+        let auth_btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let sign_in_btn = gtk4::Button::with_label("Sign In");
+        sign_in_btn.set_hexpand(true);
+        let sign_up_btn = gtk4::LinkButton::with_label("https://account.termbase.app/?mode=register", "Sign Up");
+        sign_up_btn.set_hexpand(true);
+        {
+            let st_stack = stack.clone();
+            sign_in_btn.connect_clicked(move |_| {
+                st_stack.set_visible_child_name(SidebarSection::OrgsAndTeams.label());
+            });
+        }
+        auth_btn_row.append(&sign_in_btn);
+        auth_btn_row.append(&sign_up_btn);
+        user_card.append(&auth_btn_row);
+        sidebar.append(&user_card);
+
         let ota_status = gtk4::Label::new(Some(&format!("v{CORE_VERSION} · Ed25519")));
         ota_status.add_css_class("tb-muted");
         let ota_btn = gtk4::Button::with_label("Check for Updates");
@@ -509,13 +511,24 @@ fn launch_gtk_app() -> ExitCode {
         sidebar.append(&ota_btn);
         sidebar.append(&ota_status);
 
-        // Wire live local PTY session on Terminal tab
-        let pty = Rc::new(LocalPtySession::spawn(None, 120, 36).ok());
+        // Wire sidebar toggle button (starts visible = true)
+        {
+            let sb = sidebar.clone();
+            sidebar_toggle_btn.connect_clicked(move |_| {
+                sb.set_visible(!sb.is_visible());
+            });
+        }
+
+        // Wire live local PTY session on Terminal tab with clean auto-close on shell exit
+        let pty: Rc<RefCell<Option<LocalPtySession>>> =
+            Rc::new(RefCell::new(LocalPtySession::spawn(None, 120, 36).ok()));
         {
             let term_buf = term_view.buffer();
             let pty_r = Rc::clone(&pty);
+            let st_stack = stack.clone();
             gtk4::glib::timeout_add_local(std::time::Duration::from_millis(24), move || {
-                if let Some(session) = pty_r.as_ref() {
+                let mut should_close = false;
+                if let Some(session) = pty_r.borrow().as_ref() {
                     let mut buf = [0u8; 4096];
                     if let Ok(n) = session.read_nonblocking(&mut buf)
                         && n > 0
@@ -524,6 +537,18 @@ fn launch_gtk_app() -> ExitCode {
                         let mut end = term_buf.end_iter();
                         term_buf.insert(&mut end, &text);
                     }
+                    if session.is_closed() {
+                        should_close = true;
+                    }
+                }
+                if should_close {
+                    *pty_r.borrow_mut() = None;
+                    term_buf.set_text("");
+                    if st_stack.visible_child_name().as_deref() == Some("Terminal") {
+                        st_stack.set_visible_child_name("Hosts");
+                    }
+                    // Respawn ready for the next Local Shell open
+                    *pty_r.borrow_mut() = LocalPtySession::spawn(None, 120, 36).ok();
                 }
                 gtk4::glib::ControlFlow::Continue
             });
@@ -540,7 +565,7 @@ fn launch_gtk_app() -> ExitCode {
                     &text,
                     EnvironmentTier::Production,
                     SafeModeLevel::Guarded,
-                ) && let Some(session) = pty_w.as_ref()
+                ) && let Some(session) = pty_w.borrow().as_ref()
                 {
                     let line = format!("{text}\n");
                     let _ = session.write_all(line.as_bytes());
@@ -686,7 +711,7 @@ fn launch_gtk_app() -> ExitCode {
             let status_lbl = ota_status.clone();
             import_btn.connect_clicked(move |_| {
                 let dialog = gtk4::FileDialog::builder()
-                    .title("Import Connections (Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, RDP)")
+                    .title("Import Connections (OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, RDP, CSV/JSON)")
                     .build();
                 let st_c = Rc::clone(&state_imp);
                 let render_c = render.clone();
@@ -754,7 +779,7 @@ mod tests {
         let (fmt, added_h, _) = wb
             .import_from_str("auto", termius_json, Some("termius.json"))
             .unwrap();
-        assert_eq!(fmt, "Termius (JSON)");
+        assert_eq!(fmt, "JSON Host List (Generic / termius-export)");
         assert_eq!(added_h, 1);
         let (_, dup_h, _) = wb
             .import_from_str("auto", termius_json, Some("termius.json"))

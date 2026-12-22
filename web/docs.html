@@ -58,19 +58,19 @@
         <li><strong>Import &amp; CLI:</strong> Import standard Windows <code>.rdp</code> files with <code>termbase import rdp host.rdp --save</code> and verify reachability via <code>termbase rdp probe win-app.internal --port 3389</code>.</li>
       </ul>
 
-      <h2 id="import">Import from Termius &amp; Popular Competitors</h2>
-      <p>Migrate existing hosts, groups, jump chains, protocols (SSH, RDP, Telnet, Mosh, Serial), and port-forwarding rules in one click via <strong>Import…</strong> (<code>⌘⇧I</code> on macOS) or the CLI with automatic format detection:</p>
+      <h2 id="import">Import from Verified SSH &amp; RDP Clients</h2>
+      <p>Migrate existing hosts, groups, jump chains, protocols (SSH, RDP, Telnet, Mosh, Serial), and port-forwarding rules in one click via <strong>Import…</strong> (<code>⌘⇧I</code> on macOS) or the CLI with automatic format detection. Every client listed below provides verified native export or standard config files:</p>
       <ul>
-        <li><strong>Termius:</strong> JSON exports (<code>termius-json</code> — hosts, groups, tags, jump hosts, notes, port forwardings) and RFC 4180 CSV exports (<code>termius-csv</code>).</li>
-        <li><strong>OpenSSH &amp; iTerm2:</strong> <code>~/.ssh/config</code> (<code>ProxyJump</code>, <code>ForwardAgent</code>, Local/Remote/Dynamic forwards) and iTerm2 Dynamic Profiles JSON (<code>iterm2</code>).</li>
+        <li><strong>OpenSSH &amp; iTerm2:</strong> <code>~/.ssh/config</code> (<code>ProxyJump</code>, <code>ForwardAgent</code>, Local/Remote/Dynamic forwards) and iTerm2 Profiles JSON (<code>iterm2</code>).</li>
         <li><strong>Windows &amp; Enterprise Clients:</strong> PuTTY Windows <code>.reg</code> exports &amp; Unix <code>~/.putty/sessions/*</code> (<code>putty</code>), MobaXterm <code>.mxtsessions</code> (<code>mobaxterm</code>), SecureCRT <code>SecureCRT.xml</code> / <code>.ini</code> (<code>securecrt</code>), Royal TSX / TS <code>.rtsx</code> &amp; JSON (<code>royaltsx</code>), mRemoteNG <code>confCons.xml</code> (<code>mremoteng</code>), and Microsoft <code>.rdp</code> files (<code>rdp</code>).</li>
         <li><strong>Cross-Platform Clients:</strong> Tabby <code>config.yaml</code> / JSON (<code>tabby</code>) and Electerm <code>electerm-bookmarks.json</code> (<code>electerm</code>).</li>
+        <li><strong>Generic CSV &amp; JSON:</strong> Import standard CSV spreadsheets (<code>csv</code>) or JSON host lists (<code>json</code> — including community <code>termius-export</code> JSON; note that Termius itself does not offer a built-in GUI export button).</li>
       </ul>
-      <pre class="code-box mono"># List all 12+ supported formats and auto-discovered local configs:
+      <pre class="code-box mono"># List all verified formats and auto-discovered local configs:
 termbase import list
 
-# Auto-detect and import any competitor export into your 0600 vault:
-termbase import auto ~/Downloads/termius-export.json --save
+# Auto-detect and import any supported config/export into your 0600 vault:
+termbase import auto ~/.ssh/config --save
 termbase import putty ~/.putty/sessions --save
 termbase import mobaxterm ~/Documents/team.mxtsessions --save</pre>
 

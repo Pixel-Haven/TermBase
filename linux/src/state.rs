@@ -348,7 +348,7 @@ impl LinuxWorkbenchState {
     pub fn start_pkce(&self, provider: Option<&str>) -> tb_core::Result<PkceRequest> {
         PkceRequest::generate(
             &self.server_origin,
-            "termbase-desktop",
+            "termbase-linux",
             "app.termbase://oauth/callback",
             provider,
         )

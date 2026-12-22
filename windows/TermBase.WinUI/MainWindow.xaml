@@ -18,58 +18,101 @@
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
+          <Button Content="☰" Click="OnToggleSidebarClick" ToolTipService.ToolTip="Toggle Side Panel (Ctrl+B)" Background="#1D1D1D" Foreground="#E5E5E5" FontSize="12" Padding="8,4" />
           <Button Content="Vaults" Click="OnVaultsTabClick" Background="#2D2D2D" Foreground="#E5E5E5" FontSize="12" Padding="10,4" />
-          <HyperlinkButton NavigateUri="https://pixelhaven.mv/" Padding="8,2" VerticalAlignment="Center" Background="#1E1E1E" BorderBrush="#333333" BorderThickness="1" CornerRadius="999">
-            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-              <Viewbox Width="13" Height="13">
-                <Canvas Width="148" Height="148">
-                  <Rectangle Canvas.Left="60.7" Canvas.Top="20.8" Width="26.65" Height="26.65" Fill="#FF3366" />
-                  <Polygon Points="60.7,20.8 60.7,47.45 34.05,47.45" Fill="#FF6663" />
-                  <Rectangle Canvas.Left="34.05" Canvas.Top="47.45" Width="26.65" Height="26.65" Fill="#FF9968" />
-                  <Rectangle Canvas.Left="7.4" Canvas.Top="74.1" Width="26.65" Height="26.65" Fill="#FFCB30" />
-                  <Rectangle Canvas.Left="114.0" Canvas.Top="47.45" Width="26.65" Height="26.65" Fill="#32CCFE" />
-                  <Rectangle Canvas.Left="87.35" Canvas.Top="74.1" Width="26.65" Height="26.65" Fill="#2DD7CE" />
-                  <Rectangle Canvas.Left="60.7" Canvas.Top="100.75" Width="26.65" Height="26.65" Fill="#21AA52" />
-                  <Polygon Points="87.35,100.75 114.0,100.75 87.35,127.4" Fill="#1FB79F" />
-                </Canvas>
-              </Viewbox>
-              <TextBlock Text="by Pixel Haven" Foreground="#E5E5E5" FontSize="11" />
-            </StackPanel>
-          </HyperlinkButton>
-          <TextBlock x:Name="ActiveTabTitle" Text="Personal Vault" Foreground="#8E8E8E" VerticalAlignment="Center" FontSize="12" Margin="6,0,0,0" />
+          <TextBlock x:Name="ActiveTabTitle" Text="Hosts" Foreground="#8E8E8E" VerticalAlignment="Center" FontSize="12" Margin="6,0,0,0" />
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Spacing="8">
+          <Button Content="AI" Click="OnOpenAiClick" Background="#1D1D1D" Foreground="#A78BFA" FontSize="11" Padding="8,3" />
           <Button Content="Ctrl+K" Click="OnOpenPaletteClick" Background="#1D1D1D" Foreground="#E5E5E5" FontSize="11" Padding="8,3" />
-          <Button Content="AI" Click="OnOpenAiClick" Background="#1D1D1D" Foreground="#22C55E" FontSize="11" Padding="8,3" />
-          <Button Content="Account" Click="OnOpenAccountClick" Background="#1D1D1D" Foreground="#E5E5E5" FontSize="11" Padding="8,3" />
-          <TextBlock x:Name="SyncBadgeText" Text="Local (0600)" Foreground="#22C55E" VerticalAlignment="Center" FontFamily="Consolas" FontSize="11" />
         </StackPanel>
       </Grid>
     </Border>
 
-    <!-- Main Workbench Body -->
+    <!-- Main Workbench Body (Persistent Side Panel ON by default) -->
     <Grid Grid.Row="1">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="216" />
+        <ColumnDefinition x:Name="SidebarColumn" Width="228" />
         <ColumnDefinition Width="*" />
       </Grid.ColumnDefinitions>
 
       <!-- Left Sidebar Rail (#222222) -->
-      <Border Grid.Column="0" Background="#222222" BorderBrush="#333333" BorderThickness="0,0,1,0" Padding="10">
-        <StackPanel Spacing="4">
-          <TextBlock Text="PERSONAL VAULT" Foreground="#8E8E8E" FontSize="10" FontWeight="SemiBold" Margin="6,2,0,8" />
-          <Button Content="Hosts" Tag="Hosts" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="#2D2D2D" Foreground="#E5E5E5" />
-          <Button Content="SFTP" Tag="SFTP" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
-          <Button Content="Port Forwarding" Tag="Port Forwarding" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
-          <Button Content="Keychain" Tag="Keychain" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
-          <Button Content="Snippets" Tag="Snippets" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
-          <Button Content="Workspaces" Tag="Workspaces" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
-          <Button Content="Known Hosts" Tag="Known Hosts" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
-          <Button Content="Org &amp; Team Vaults" Tag="Org &amp; Team Vaults" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
-          <Border Height="1" Background="#333333" Margin="0,12,0,8" />
-          <Button Content="Check for Updates" Click="OnCheckUpdatesClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#E5E5E5" />
-          <TextBlock x:Name="OtaStatusText" Text="v0.1.0 · Ed25519" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" Margin="6,2,0,0" TextWrapping="Wrap" />
-        </StackPanel>
+      <Border x:Name="SidebarPane" Grid.Column="0" Background="#222222" BorderBrush="#333333" BorderThickness="0,0,1,0" Padding="10">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+          </Grid.RowDefinitions>
+
+          <!-- Brand Header -->
+          <StackPanel Grid.Row="0" Spacing="4" Margin="2,0,2,10">
+            <TextBlock Text="TermBase" Foreground="#E5E5E5" FontSize="14" FontWeight="Bold" />
+            <HyperlinkButton NavigateUri="https://pixelhaven.mv/" Padding="0" Background="Transparent">
+              <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                <Viewbox Width="11" Height="11">
+                  <Canvas Width="148" Height="148">
+                    <Rectangle Canvas.Left="60.7" Canvas.Top="20.8" Width="26.65" Height="26.65" Fill="#FF3366" />
+                    <Polygon Points="60.7,20.8 60.7,47.45 34.05,47.45" Fill="#FF6663" />
+                    <Rectangle Canvas.Left="34.05" Canvas.Top="47.45" Width="26.65" Height="26.65" Fill="#FF9968" />
+                    <Rectangle Canvas.Left="7.4" Canvas.Top="74.1" Width="26.65" Height="26.65" Fill="#FFCB30" />
+                    <Rectangle Canvas.Left="114.0" Canvas.Top="47.45" Width="26.65" Height="26.65" Fill="#32CCFE" />
+                    <Rectangle Canvas.Left="87.35" Canvas.Top="74.1" Width="26.65" Height="26.65" Fill="#2DD7CE" />
+                    <Rectangle Canvas.Left="60.7" Canvas.Top="100.75" Width="26.65" Height="26.65" Fill="#21AA52" />
+                    <Polygon Points="87.35,100.75 114.0,100.75 87.35,127.4" Fill="#1FB79F" />
+                  </Canvas>
+                </Viewbox>
+                <TextBlock Text="by Pixel Haven" Foreground="#8E8E8E" FontSize="10.5" />
+              </StackPanel>
+            </HyperlinkButton>
+            <Border Height="1" Background="#333333" Margin="0,6,0,0" />
+          </StackPanel>
+
+          <!-- Navigation -->
+          <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="3">
+              <Button Content="Hosts" Tag="Hosts" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="#2D2D2D" Foreground="#E5E5E5" />
+              <Button Content="SFTP" Tag="SFTP" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
+              <Button Content="Port Forwarding" Tag="Port Forwarding" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
+              <Button Content="Keychain" Tag="Keychain" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
+              <Button Content="Snippets" Tag="Snippets" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
+              <Button Content="Workspaces" Tag="Workspaces" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
+              <Button Content="Known Hosts" Tag="Known Hosts" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
+              <Button Content="Org &amp; Team Vaults" Tag="Org &amp; Team Vaults" Click="OnNavClick" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Background="Transparent" Foreground="#8E8E8E" />
+            </StackPanel>
+          </ScrollViewer>
+
+          <!-- Always-Displayed Bottom Footer: Team/Org Switcher + User / Sign In / Sign Up -->
+          <StackPanel Grid.Row="2" Spacing="7" Margin="0,8,0,0">
+            <Border Height="1" Background="#333333" />
+            <ComboBox x:Name="VaultScopeSelector" HorizontalAlignment="Stretch" SelectedIndex="0" Background="#1E1E1E" BorderBrush="#333333" SelectionChanged="OnVaultScopeChanged">
+              <ComboBoxItem Content="Personal Vault" Tag="personal" />
+              <ComboBoxItem Content="Manage Orgs &amp; Teams…" Tag="manage" />
+            </ComboBox>
+            <Border Background="#1E1E1E" BorderBrush="#333333" BorderThickness="1" CornerRadius="7" Padding="8">
+              <StackPanel Spacing="6">
+                <TextBlock x:Name="SidebarAccountTitle" Text="Not signed in" Foreground="#E5E5E5" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="SyncBadgeText" Text="Local (0600)" Foreground="#8E8E8E" FontFamily="Consolas" FontSize="10" TextTrimming="CharacterEllipsis" />
+                <Grid ColumnSpacing="6">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <Button Grid.Column="0" Content="Sign In" Click="OnOpenAccountClick" HorizontalAlignment="Stretch" Background="#22C55E" Foreground="#0D0D0D" FontWeight="SemiBold" FontSize="11.5" Padding="6,4" />
+                  <HyperlinkButton Grid.Column="1" Content="Sign Up" NavigateUri="https://account.termbase.app/?mode=register" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Background="#222222" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" FontSize="11.5" Padding="6,4" />
+                </Grid>
+              </StackPanel>
+            </Border>
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <TextBlock x:Name="OtaStatusText" Text="v0.1.0 · Ed25519" Foreground="#8E8E8E" FontSize="10" FontFamily="Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
+              <Button Grid.Column="1" Content="Updates" Click="OnCheckUpdatesClick" Background="Transparent" Foreground="#8E8E8E" FontSize="10" Padding="4,2" />
+            </Grid>
+          </StackPanel>
+        </Grid>
       </Border>
 
       <!-- Content Area -->

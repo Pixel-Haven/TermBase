@@ -53,6 +53,58 @@ public enum ConnectionProtocol: String, CaseIterable, Codable, Sendable {
         default: return 0
         }
     }
+
+    public var displayName: String {
+        switch self {
+        case .ssh: return "SSHv2 Terminal"
+        case .rdp: return "Remote Desktop (RDP)"
+        case .mosh: return "Mosh (Mobile Shell)"
+        case .telnet: return "Telnet"
+        case .serial: return "Serial Console"
+        case .localPty: return "Local Shell (PTY)"
+        case .awsSsm: return "AWS SSM Session"
+        case .kubectlExec: return "Kubernetes Exec"
+        }
+    }
+
+    public var badgeCode: String {
+        switch self {
+        case .ssh: return "SH"
+        case .rdp: return "RD"
+        case .mosh: return "MO"
+        case .telnet: return "TL"
+        case .serial: return "SR"
+        case .localPty: return ">_"
+        case .awsSsm: return "SM"
+        case .kubectlExec: return "K8"
+        }
+    }
+
+    public var badgeColorHex: UInt32 {
+        switch self {
+        case .ssh: return 0x16A34A
+        case .rdp: return 0x0284C7
+        case .mosh: return 0x7C3AED
+        case .telnet: return 0xD97706
+        case .serial: return 0xB45309
+        case .localPty: return 0x3F3F46
+        case .awsSsm: return 0xEA580C
+        case .kubectlExec: return 0x2563EB
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .ssh: return "terminal"
+        case .rdp: return "display"
+        case .mosh: return "bolt.horizontal"
+        case .telnet: return "network"
+        case .serial: return "cable.connector"
+        case .localPty: return "apple.terminal"
+        case .awsSsm: return "cloud"
+        case .kubectlExec: return "shippingbox"
+        }
+    }
 }
 
 public struct RdpHostConfig: Hashable, Codable, Sendable {
@@ -152,6 +204,10 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
     public var tags: [String]
     public var favorite: Bool
     public var notes: String
+    public var agentForwarding: Bool
+    public var keepaliveSeconds: UInt16
+    public var preConnectHook: String
+    public var postDisconnectHook: String
     public var rdpConfig: RdpHostConfig?
 
     public init(
@@ -171,6 +227,10 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
         tags: [String] = [],
         favorite: Bool = false,
         notes: String = "",
+        agentForwarding: Bool = false,
+        keepaliveSeconds: UInt16 = 30,
+        preConnectHook: String = "",
+        postDisconnectHook: String = "",
         rdpConfig: RdpHostConfig? = nil
     ) {
         self.id = id
@@ -189,6 +249,10 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
         self.tags = tags
         self.favorite = favorite
         self.notes = notes
+        self.agentForwarding = agentForwarding
+        self.keepaliveSeconds = keepaliveSeconds
+        self.preConnectHook = preConnectHook
+        self.postDisconnectHook = postDisconnectHook
         self.rdpConfig = rdpConfig
     }
 
@@ -209,7 +273,8 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
             "environment": environment.rawValue,
             "safe_mode": sm,
             "jump_chain": [] as [[String: Any]],
-            "agent_forwarding": false,
+            "agent_forwarding": agentForwarding,
+            "keepalive_seconds": Int(keepaliveSeconds),
             "tags": tags,
             "favorite": favorite,
         ]
@@ -218,6 +283,12 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
         if !username.isEmpty { d["username"] = username }
         if let keychainItemId, !keychainItemId.isEmpty { d["keychain_item_id"] = keychainItemId }
         if !notes.isEmpty { d["notes"] = notes }
+        if !preConnectHook.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            d["pre_connect_hook"] = ["command": preConnectHook, "timeout_seconds": 30]
+        }
+        if !postDisconnectHook.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            d["post_disconnect_hook"] = ["command": postDisconnectHook, "timeout_seconds": 30]
+        }
         if let rdpConfig { d["rdp"] = rdpConfig.toRustDict() }
         return d
     }
@@ -243,6 +314,10 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
         let jumps = (d["jump_chain"] as? [[String: Any]]) ?? []
         let jumpSummary = jumps.first.flatMap { $0["hostname"] as? String }.map { "via \($0)" }
             ?? (proto == .localPty ? "Unix openpty" : "Direct")
+        let preHook = (d["pre_connect_hook"] as? [String: Any])?["command"] as? String
+            ?? (d["pre_connect_hook"] as? String) ?? ""
+        let postHook = (d["post_disconnect_hook"] as? [String: Any])?["command"] as? String
+            ?? (d["post_disconnect_hook"] as? String) ?? ""
         return SavedHost(
             id: id,
             vaultId: d["vault_id"] as? String ?? "personal",
@@ -260,6 +335,10 @@ public struct SavedHost: Identifiable, Hashable, Sendable {
             tags: (d["tags"] as? [String]) ?? [],
             favorite: (d["favorite"] as? Bool) ?? false,
             notes: (d["notes"] as? String) ?? "",
+            agentForwarding: (d["agent_forwarding"] as? Bool) ?? false,
+            keepaliveSeconds: UInt16(clamping: (d["keepalive_seconds"] as? Int) ?? 30),
+            preConnectHook: preHook,
+            postDisconnectHook: postHook,
             rdpConfig: (d["rdp"] as? [String: Any]).map(RdpHostConfig.fromRustDict)
         )
     }

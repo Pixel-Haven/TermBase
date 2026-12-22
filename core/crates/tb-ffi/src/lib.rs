@@ -1812,6 +1812,20 @@ pub unsafe extern "C" fn tb_pty_resize(handle: *mut TbPtyHandle, cols: u16, rows
     }
 }
 
+/// Returns non-zero once the local PTY shell has exited or reached EOF.
+///
+/// # Safety
+/// `handle` must be null or a valid pointer returned by [`tb_pty_spawn`].
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_pty_is_closed(handle: *mut TbPtyHandle) -> u8 {
+    if handle.is_null() {
+        return 1;
+    }
+    let h = unsafe { &*handle };
+    u8::from(h.inner.is_closed())
+}
+
 /// Closes and frees a local PTY handle cleanly.
 ///
 /// # Safety
@@ -1864,9 +1878,10 @@ mod tests {
             assert!(!fmts_ptr.is_null());
             let fmts_json = CStr::from_ptr(fmts_ptr).to_str().unwrap().to_owned();
             tb_string_free(fmts_ptr);
-            assert!(fmts_json.contains("\"termius-json\""));
+            assert!(fmts_json.contains("\"ssh-config\""));
             assert!(fmts_json.contains("\"putty\""));
             assert!(fmts_json.contains("\"mobaxterm\""));
+            assert!(fmts_json.contains("\"json\""));
 
             let fmt = CString::new("auto").unwrap();
             let body = CString::new(

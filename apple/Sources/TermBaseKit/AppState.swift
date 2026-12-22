@@ -9,7 +9,7 @@ import LocalAuthentication
 @Observable
 public final class TermBaseAppState {
     public nonisolated static let appVersion = "0.1.0"
-    public nonisolated static let oauthClientId = "termbase-desktop"
+    public nonisolated static let oauthClientId = "termbase-macos"
     public nonisolated static let oauthRedirectURI = "app.termbase://oauth/callback"
 
     public var themeMode: TermBaseThemeMode = .dark {
@@ -26,7 +26,18 @@ public final class TermBaseAppState {
     public var searchQuery: String = ""
     public var selectedHostID: String = ""
     public var activeTabID: String = "vaults"
-    public var broadcastEnabled: Bool = false
+    public var sidebarVisible: Bool = true {
+        didSet {
+            UserDefaults.standard.set(sidebarVisible, forKey: "termbase.sidebarVisible")
+        }
+    }
+    public var showCommandBar: Bool = false
+    public var broadcastEnabled: Bool = false {
+        didSet {
+            if broadcastEnabled { showCommandBar = true }
+        }
+    }
+    private var localShellCounter: Int = 0
     public var aiComposerVisible: Bool = false
     public var commandPaletteVisible: Bool = false
     public var accountModalVisible: Bool = false
@@ -88,6 +99,9 @@ public final class TermBaseAppState {
            let parsedTheme = TermBaseThemeMode(rawValue: savedTheme)
         {
             self.themeMode = parsedTheme
+        }
+        if UserDefaults.standard.object(forKey: "termbase.sidebarVisible") != nil {
+            self.sidebarVisible = UserDefaults.standard.bool(forKey: "termbase.sidebarVisible")
         }
         if let savedOrigin = UserDefaults.standard.string(forKey: "termbase.serverOrigin"),
            savedOrigin.hasPrefix("https://")
@@ -460,11 +474,49 @@ public final class TermBaseAppState {
     // MARK: - Tab & Split Ergonomics
 
     public func openHostTab(_ host: SavedHost) {
+        if host.protocolKind == .localPty {
+            openLocalShellTab(from: host)
+            return
+        }
         let tabID = "term-\(host.id)"
         if !openTabs.contains(where: { $0.id == tabID }) {
             openTabs.append(OpenTab(id: tabID, title: host.label, kind: .terminal(hostID: host.id), environment: host.environment))
         }
         activeTabID = tabID
+    }
+
+    public func openLocalShellTab(from existingHost: SavedHost? = nil) {
+        let localHost = existingHost
+            ?? hosts.first(where: { $0.protocolKind == .localPty })
+            ?? SavedHost(
+                id: "local-pty-default",
+                label: "Local Shell",
+                username: NSUserName(),
+                address: "localhost",
+                port: 0,
+                protocolKind: .localPty,
+                environment: .local,
+                safeMode: .off,
+                groupName: "Local",
+                jumpSummary: "Unix openpty"
+            )
+        if !hosts.contains(where: { $0.id == localHost.id }) {
+            hosts.insert(localHost, at: 0)
+        }
+        localShellCounter += 1
+        let tabID = "term-local-\(localShellCounter)-\(UUID().uuidString.prefix(6).lowercased())"
+        let openLocalCount = openTabs.filter { tab in
+            if case let .terminal(hid) = tab.kind { return hid == localHost.id }
+            return false
+        }.count
+        let title = openLocalCount == 0 ? localHost.label : "\(localHost.label) \(openLocalCount + 1)"
+        openTabs.append(OpenTab(id: tabID, title: title, kind: .terminal(hostID: localHost.id), environment: localHost.environment))
+        activeTabID = tabID
+    }
+
+    public func closeSplitPane(tabID: String) {
+        guard let idx = openTabs.firstIndex(where: { $0.id == tabID }) else { return }
+        openTabs[idx].splitHostID = nil
     }
 
     public func openSftpTab(host: SavedHost? = nil) {

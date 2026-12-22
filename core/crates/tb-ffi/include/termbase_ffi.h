@@ -105,6 +105,7 @@ TbPtyHandle *tb_pty_spawn(const char *shell_utf8, uint16_t cols, uint16_t rows);
 ptrdiff_t tb_pty_read(TbPtyHandle *handle, uint8_t *out_buf, size_t cap);
 int32_t tb_pty_write(TbPtyHandle *handle, const uint8_t *data, size_t len);
 int32_t tb_pty_resize(TbPtyHandle *handle, uint16_t cols, uint16_t rows);
+uint8_t tb_pty_is_closed(TbPtyHandle *handle);
 void tb_pty_free(TbPtyHandle *handle);
 #endif
 

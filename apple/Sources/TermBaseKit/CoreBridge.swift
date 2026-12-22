@@ -131,6 +131,10 @@ public final class NativeLocalPTY: @unchecked Sendable {
     public func resize(cols: UInt16, rows: UInt16) {
         _ = tb_pty_resize(handle, cols, rows)
     }
+
+    public var isClosed: Bool {
+        tb_pty_is_closed(handle) != 0
+    }
 }
 
 /// Live interactive SSHv2 PTY shell handle pumped asynchronously by Rust `tb-ssh`.

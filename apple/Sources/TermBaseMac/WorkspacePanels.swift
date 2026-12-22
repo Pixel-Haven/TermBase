@@ -20,29 +20,50 @@ struct SftpBrowserPanel: View {
         let p = state.palette
         let sshHosts = state.hosts.filter { $0.protocolKind == .ssh }
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Picker("Remote Host", selection: $selectedHostId) {
                     Text("Choose SSH host…").tag("")
                     ForEach(sshHosts) { h in
                         Text("\(h.label) (\(h.address))").tag(h.id)
                     }
                 }
-                .frame(width: 260)
+                .labelsHidden()
+                .frame(width: 240)
+
                 TextField("Remote path", text: $remotePath)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
                     .font(.system(size: 12, design: .monospaced))
-                    .frame(width: 200)
+                    .padding(.horizontal, 8)
+                    .frame(width: 180, height: 28)
+                    .background(p.canvas.swiftUIColor)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+
                 Button(loading ? "Loading…" : "List Remote") { loadRemote() }
+                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
                     .disabled(selectedHostId.isEmpty || loading)
-                TextField("New dir", text: $newFolderName)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 120)
-                Button("mkdir") { createRemoteDir() }
+
+                TextField("New folder", text: $newFolderName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .frame(width: 120, height: 28)
+                    .background(p.canvas.swiftUIColor)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                Button("New Folder") { createRemoteDir() }
+                    .buttonStyle(TBOutlineButtonStyle(palette: p))
                     .disabled(selectedHostId.isEmpty || newFolderName.isEmpty)
+
                 Spacer()
-                Text(statusText).font(.system(size: 11)).foregroundStyle(p.muted.swiftUIColor)
+                Text(statusText)
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                    .lineLimit(1)
             }
-            .padding(10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
 
@@ -50,58 +71,121 @@ struct SftpBrowserPanel: View {
                 // Local Pane
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text("LOCAL · \(localPath)")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        Image(systemName: "laptopcomputer")
+                            .font(.system(size: 11))
                             .foregroundStyle(p.muted.swiftUIColor)
+                        Text(localPath)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(p.text.swiftUIColor)
+                            .lineLimit(1)
                         Spacer()
-                        Button("Up") {
+                        Button {
                             localPath = URL(fileURLWithPath: localPath).deletingLastPathComponent().path
                             loadLocal()
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .buttonStyle(TBOutlineButtonStyle(palette: p))
+                        .help("Parent folder")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(p.panel.swiftUIColor)
+                    .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
+
+                    ScrollView {
+                        LazyVStack(spacing: 1) {
+                            ForEach(Array(localEntries.enumerated()), id: \.offset) { idx, name in
+                                HStack(spacing: 8) {
+                                    Image(systemName: "doc")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                    Text(name)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(p.text.swiftUIColor)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(idx.isMultiple(of: 2) ? p.canvas.swiftUIColor : p.zebra.swiftUIColor)
+                            }
                         }
                     }
-                    .padding(8)
-                    .background(p.panel.swiftUIColor)
-                    List(localEntries, id: \.self) { name in
-                        Text(name)
-                            .font(.system(size: 12, design: .monospaced))
-                            .listRowBackground(p.canvas.swiftUIColor)
-                    }
-                    .scrollContentBackground(.hidden)
                 }
                 .background(p.canvas.swiftUIColor)
 
                 // Remote Pane
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text("REMOTE SFTP · \(remotePath)")
+                        Image(systemName: "server.rack")
+                            .font(.system(size: 11))
+                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                        Text("Remote · \(remotePath)")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundStyle(p.brandEmerald.swiftUIColor)
+                            .lineLimit(1)
                         Spacer()
                     }
-                    .padding(8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                     .background(p.panel.swiftUIColor)
-                    List(remoteEntries) { entry in
-                        HStack {
-                            Image(systemName: entry.isDir ? "folder.fill" : "doc")
-                                .foregroundStyle(entry.isDir ? p.brandEmerald.swiftUIColor : p.muted.swiftUIColor)
-                            Text(entry.name)
-                                .font(.system(size: 12, design: .monospaced))
-                            Spacer()
-                            Text(entry.mode).font(.system(size: 10, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
-                            Text("\(entry.size) B").font(.system(size: 10, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
-                            if !entry.isDir {
-                                Button("rm") { removeRemote(entry) }.font(.system(size: 10))
+                    .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
+
+                    if remoteEntries.isEmpty {
+                        tbEmptyState(
+                            icon: "folder.badge.gearshape",
+                            title: "No remote directory loaded",
+                            message: sshHosts.isEmpty
+                                ? "Add an SSH host first to browse and transfer files over SFTP."
+                                : "Pick an SSH host above and click List Remote to browse files.",
+                            palette: p
+                        )
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 1) {
+                                ForEach(Array(remoteEntries.enumerated()), id: \.element.id) { idx, entry in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: entry.isDir ? "folder.fill" : "doc")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(entry.isDir ? p.brandEmerald.swiftUIColor : p.muted.swiftUIColor)
+                                        Text(entry.name)
+                                            .font(.system(size: 12, design: .monospaced))
+                                            .foregroundStyle(p.text.swiftUIColor)
+                                        Spacer()
+                                        Text(entry.mode)
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(p.muted.swiftUIColor)
+                                        Text("\(entry.size) B")
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(p.muted.swiftUIColor)
+                                            .frame(width: 72, alignment: .trailing)
+                                        if !entry.isDir {
+                                            Button {
+                                                removeRemote(entry)
+                                            } label: {
+                                                Image(systemName: "trash")
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 5)
+                                    .background(idx.isMultiple(of: 2) ? p.canvas.swiftUIColor : p.zebra.swiftUIColor)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 2) {
+                                        if entry.isDir {
+                                            remotePath = entry.path
+                                            loadRemote()
+                                        }
+                                    }
+                                }
                             }
                         }
-                        .onTapGesture(count: 2) {
-                            if entry.isDir {
-                                remotePath = entry.path
-                                loadRemote()
-                            }
-                        }
-                        .listRowBackground(p.canvas.swiftUIColor)
                     }
-                    .scrollContentBackground(.hidden)
                 }
                 .background(p.canvas.swiftUIColor)
             }
@@ -184,18 +268,22 @@ struct PortForwardingPanel: View {
         let sshHosts = state.hosts.filter { $0.protocolKind == .ssh }
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                TextField("Rule label", text: $label).textFieldStyle(.roundedBorder).frame(width: 140)
+                tbInputField("Rule label", text: $label, width: 140, palette: p)
                 Picker("", selection: $hostId) {
                     Text("Bastion…").tag("")
                     ForEach(sshHosts) { h in Text(h.label).tag(h.id) }
-                }.frame(width: 140)
+                }
+                .labelsHidden()
+                .frame(width: 140)
                 Picker("", selection: $direction) {
                     ForEach(TunnelDirectionKind.allCases, id: \.self) { d in Text(d.rawValue).tag(d) }
-                }.frame(width: 110)
-                TextField("Bind", text: $bindPort).textFieldStyle(.roundedBorder).frame(width: 68)
+                }
+                .labelsHidden()
+                .frame(width: 112)
+                tbInputField("Bind", text: $bindPort, width: 68, mono: true, palette: p)
                 if direction != .dynamicSocks5 {
-                    TextField("Target host", text: $targetHost).textFieldStyle(.roundedBorder).frame(width: 130)
-                    TextField("Port", text: $targetPort).textFieldStyle(.roundedBorder).frame(width: 68)
+                    tbInputField("Target host", text: $targetHost, width: 130, mono: true, palette: p)
+                    tbInputField("Port", text: $targetPort, width: 68, mono: true, palette: p)
                 }
                 Button("Add Rule") {
                     guard !label.isEmpty, !hostId.isEmpty, let bp = UInt16(bindPort) else { return }
@@ -203,37 +291,66 @@ struct PortForwardingPanel: View {
                     state.addTunnel(PortForwardRule(hostId: hostId, label: label, direction: direction, bindPort: bp, targetHost: targetHost, targetPort: UInt16(targetPort) ?? 0, environment: env))
                     label = ""
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(p.brandEmerald.swiftUIColor)
+                .buttonStyle(TBPrimaryEmeraldButtonStyle())
                 Spacer()
             }
-            .padding(10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
 
             if state.tunnels.isEmpty {
-                emptyPlaceholder("No Port Forwarding rules yet. Create a Local (-L) or Dynamic SOCKS5 (-D) rule above.")
+                tbEmptyState(
+                    icon: "point.3.connected.trianglepath.dotted",
+                    title: "No port forwarding rules yet",
+                    message: "Create a Local (-L), Remote (-R), or Dynamic SOCKS5 (-D) tunnel above to forward private services securely over SSH.",
+                    palette: p
+                )
             } else {
-                List(state.tunnels) { rule in
-                    HStack {
-                        Circle().fill(rule.active ? p.brandEmerald.swiftUIColor : p.subtle.swiftUIColor).frame(width: 8, height: 8)
-                        VStack(alignment: .leading) {
-                            Text(rule.label).font(.system(size: 13, weight: .semibold))
-                            Text("\(rule.direction.rawValue) · \(rule.bindEndpoint) → \(rule.targetEndpoint)")
-                                .font(.system(size: 11, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
-                            if let err = rule.lastError {
-                                Text(err).font(.system(size: 10)).foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(state.tunnels) { rule in
+                            HStack(spacing: 12) {
+                                Circle()
+                                    .fill(rule.active ? p.brandEmerald.swiftUIColor : p.subtle.swiftUIColor)
+                                    .frame(width: 8, height: 8)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(rule.label)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(p.text.swiftUIColor)
+                                    Text("\(rule.direction.rawValue) · \(rule.bindEndpoint) → \(rule.targetEndpoint)")
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                    if let err = rule.lastError {
+                                        Text(err)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                    }
+                                }
+                                Spacer()
+                                Text("RX \(rule.bytesRx)B · TX \(rule.bytesTx)B · \(rule.activeConnections) conn")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(p.muted.swiftUIColor)
+                                Button(rule.active ? "Stop" : "Start") { state.toggleTunnel(id: rule.id) }
+                                    .buttonStyle(rule.active ? AnyButtonStyle(TBOutlineButtonStyle(palette: p)) : AnyButtonStyle(TBPrimaryEmeraldButtonStyle()))
+                                Button {
+                                    state.deleteTunnel(id: rule.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                }
+                                .buttonStyle(TBOutlineButtonStyle(palette: p))
                             }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
-                        Spacer()
-                        Text("RX \(rule.bytesRx)B · TX \(rule.bytesTx)B · \(rule.activeConnections) conn")
-                            .font(.system(size: 10, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
-                        Button(rule.active ? "Stop" : "Start") { state.toggleTunnel(id: rule.id) }
-                        Button("Delete", role: .destructive) { state.deleteTunnel(id: rule.id) }
                     }
-                    .listRowBackground(p.canvas.swiftUIColor)
+                    .padding(14)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
         .background(p.canvas.swiftUIColor)
@@ -258,42 +375,80 @@ struct KeychainPanel: View {
         let p = state.palette
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                TextField("Identity label", text: $label).textFieldStyle(.roundedBorder).frame(width: 170)
+                tbInputField("Identity label", text: $label, width: 170, palette: p)
                 Picker("", selection: $kind) {
                     Text("Ed25519").tag("ed25519")
                     Text("RSA").tag("rsa")
                     Text("Password").tag("password")
-                }.frame(width: 110)
-                TextField("Default user", text: $username).textFieldStyle(.roundedBorder).frame(width: 120)
-                SecureField("Secret / PEM (OS Keychain)", text: $secret).textFieldStyle(.roundedBorder)
+                }
+                .labelsHidden()
+                .frame(width: 104)
+                tbInputField("Default user", text: $username, width: 120, mono: true, palette: p)
+                SecureField("Secret / PEM (macOS Keychain)", text: $secret)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .background(p.canvas.swiftUIColor)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border.swiftUIColor, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 Button("Add Key") {
                     guard !label.isEmpty else { return }
                     state.addKeychainEntry(KeychainEntry(label: label, kind: kind, defaultUsername: username), secret: secret)
                     label = ""; username = ""; secret = ""
                 }
-                .buttonStyle(.borderedProminent).tint(p.brandEmerald.swiftUIColor)
+                .buttonStyle(TBPrimaryEmeraldButtonStyle())
             }
-            .padding(10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
 
             if state.keychainItems.isEmpty {
-                emptyPlaceholder("No Keychain items yet. Secrets are stored exclusively in macOS Keychain (ThisDeviceOnly).")
+                tbEmptyState(
+                    icon: "key.fill",
+                    title: "No Keychain identities yet",
+                    message: "Store reusable SSH keys and passwords securely in macOS Keychain (ThisDeviceOnly) and assign them to any host.",
+                    palette: p
+                )
             } else {
-                List(state.keychainItems) { item in
-                    HStack {
-                        Image(systemName: "key.fill").foregroundStyle(p.brandEmerald.swiftUIColor)
-                        VStack(alignment: .leading) {
-                            Text(item.label).font(.system(size: 13, weight: .semibold))
-                            Text("\(item.kind.uppercased()) · \(item.defaultUsername.isEmpty ? "any user" : item.defaultUsername)")
-                                .font(.system(size: 11, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(state.keychainItems) { item in
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .fill(p.brandEmerald.swiftUIColor.opacity(0.14))
+                                        .frame(width: 30, height: 30)
+                                    Image(systemName: "key.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(p.brandEmerald.swiftUIColor)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.label).font(.system(size: 13, weight: .semibold))
+                                    Text("\(item.kind.uppercased()) · \(item.defaultUsername.isEmpty ? "any user" : item.defaultUsername)")
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                }
+                                Spacer()
+                                Button {
+                                    state.deleteKeychainEntry(id: item.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                }
+                                .buttonStyle(TBOutlineButtonStyle(palette: p))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
-                        Spacer()
-                        Button("Delete", role: .destructive) { state.deleteKeychainEntry(id: item.id) }
                     }
-                    .listRowBackground(p.canvas.swiftUIColor)
+                    .padding(14)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
         .background(p.canvas.swiftUIColor)
@@ -309,34 +464,57 @@ struct SnippetsPanel: View {
         let p = state.palette
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                TextField("Snippet name", text: $name).textFieldStyle(.roundedBorder).frame(width: 180)
-                TextField("Command template…", text: $bodyText).textFieldStyle(.roundedBorder).font(.system(size: 12, design: .monospaced))
+                tbInputField("Snippet name", text: $name, width: 180, palette: p)
+                tbInputField("Command template…", text: $bodyText, mono: true, palette: p)
                 Button("Save Snippet") {
                     guard !name.isEmpty, !bodyText.isEmpty else { return }
                     state.addSnippet(SnippetItem(name: name, body: bodyText))
                     name = ""; bodyText = ""
                 }
-                .buttonStyle(.borderedProminent).tint(p.brandEmerald.swiftUIColor)
+                .buttonStyle(TBPrimaryEmeraldButtonStyle())
             }
-            .padding(10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
 
             if state.snippets.isEmpty {
-                emptyPlaceholder("No Snippets saved yet. Add reusable shell commands above.")
+                tbEmptyState(
+                    icon: "text.insert",
+                    title: "No command snippets yet",
+                    message: "Save reusable shell commands above to run across single terminals or MultiExec split-pane broadcasts.",
+                    palette: p
+                )
             } else {
-                List(state.snippets) { s in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(s.name).font(.system(size: 13, weight: .semibold))
-                            Text(s.body).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(state.snippets) { s in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(s.name).font(.system(size: 13, weight: .semibold))
+                                    Text(s.body)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                }
+                                Spacer()
+                                Button {
+                                    state.deleteSnippet(id: s.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                }
+                                .buttonStyle(TBOutlineButtonStyle(palette: p))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
-                        Spacer()
-                        Button("Delete", role: .destructive) { state.deleteSnippet(id: s.id) }
                     }
-                    .listRowBackground(p.canvas.swiftUIColor)
+                    .padding(14)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
         .background(p.canvas.swiftUIColor)
@@ -353,43 +531,71 @@ struct WorkspacesPanel: View {
         let p = state.palette
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                TextField("Workspace name", text: $name).textFieldStyle(.roundedBorder).frame(width: 180)
+                tbInputField("Workspace name", text: $name, width: 180, palette: p)
                 Picker("Primary", selection: $primaryId) {
                     ForEach(state.hosts) { h in Text(h.label).tag(h.id) }
-                }.frame(width: 180)
+                }
+                .labelsHidden()
+                .frame(width: 170)
                 Picker("Split", selection: $secondaryId) {
                     Text("Single Pane").tag("")
                     ForEach(state.hosts) { h in Text(h.label).tag(h.id) }
-                }.frame(width: 180)
+                }
+                .labelsHidden()
+                .frame(width: 170)
                 Button("Save Layout") {
                     guard !name.isEmpty, !primaryId.isEmpty else { return }
                     let ids = secondaryId.isEmpty ? [primaryId] : [primaryId, secondaryId]
                     state.addWorkspace(SavedWorkspace(name: name, hostIds: ids))
                     name = ""
                 }
-                .buttonStyle(.borderedProminent).tint(p.brandEmerald.swiftUIColor)
+                .buttonStyle(TBPrimaryEmeraldButtonStyle())
                 Spacer()
             }
-            .padding(10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
 
             if state.workspaces.isEmpty {
-                emptyPlaceholder("No saved Workspaces yet. Pair two hosts into a reusable split-pane layout.")
+                tbEmptyState(
+                    icon: "rectangle.split.2x2",
+                    title: "No saved workspaces yet",
+                    message: "Pair two hosts into a reusable split-pane workspace and launch them together in one click.",
+                    palette: p
+                )
             } else {
-                List(state.workspaces) { ws in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(ws.name).font(.system(size: 13, weight: .semibold))
-                            Text("\(ws.hostIds.count) pane(s)").font(.system(size: 11)).foregroundStyle(p.muted.swiftUIColor)
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(state.workspaces) { ws in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(ws.name).font(.system(size: 13, weight: .semibold))
+                                    Text("\(ws.hostIds.count) pane(s)")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                }
+                                Spacer()
+                                Button("Launch") { state.openWorkspace(ws) }
+                                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                                Button {
+                                    state.deleteWorkspace(id: ws.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
+                                }
+                                .buttonStyle(TBOutlineButtonStyle(palette: p))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
-                        Spacer()
-                        Button("Launch") { state.openWorkspace(ws) }
-                        Button("Delete", role: .destructive) { state.deleteWorkspace(id: ws.id) }
                     }
-                    .listRowBackground(p.canvas.swiftUIColor)
+                    .padding(14)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
         .background(p.canvas.swiftUIColor)
@@ -404,29 +610,49 @@ struct KnownHostsPanel: View {
         let p = state.palette
         VStack(spacing: 0) {
             HStack {
-                Text("Pinned TOFU SHA-256 Host Fingerprints").font(.system(size: 12, weight: .semibold))
+                Text("Pinned TOFU SHA-256 Host Fingerprints")
+                    .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
                 Button("Refresh") { state.loadKnownHosts() }
+                    .buttonStyle(TBOutlineButtonStyle(palette: p))
             }
-            .padding(10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .background(p.toolbar.swiftUIColor)
             .overlay(Rectangle().frame(height: 1).foregroundStyle(p.border.swiftUIColor), alignment: .bottom)
 
             if state.knownHosts.isEmpty {
-                emptyPlaceholder("No SSH host keys pinned yet. Keys are recorded automatically on first SSH connect.")
+                tbEmptyState(
+                    icon: "checkmark.shield",
+                    title: "No pinned SSH host keys yet",
+                    message: "Host SHA-256 fingerprints are pinned automatically under ~/.config/termbase/known_hosts.json on your first SSH connection.",
+                    palette: p
+                )
             } else {
-                List(state.knownHosts) { item in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text("\(item.host):\(item.port)").font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            Text(item.fingerprint).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(state.knownHosts) { item in
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(item.host):\(item.port)")
+                                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                    Text(item.fingerprint)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                }
+                                Spacer()
+                                Button("Forget", role: .destructive) { state.removeKnownHost(item) }
+                                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
-                        Spacer()
-                        Button("Forget", role: .destructive) { state.removeKnownHost(item) }
                     }
-                    .listRowBackground(p.canvas.swiftUIColor)
+                    .padding(14)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
         .background(p.canvas.swiftUIColor)
@@ -440,42 +666,62 @@ struct OrgsAndTeamsPanel: View {
         let p = state.palette
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("Organizations, Nested Teams & Incoming Invitations")
-                    .font(.system(size: 14, weight: .semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Organizations & Nested Team Vaults")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Share zero-knowledge Suite tb1 vaults with role-based access across teams.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
                 Spacer()
                 Button(!state.isSignedIn ? "Sign In…" : "Refresh") {
                     if !state.isSignedIn { state.accountModalVisible = true }
                     else { state.refreshCloudAccount() }
                 }
+                .buttonStyle(TBOutlineButtonStyle(palette: p))
             }
 
             if !state.isSignedIn {
-                emptyPlaceholder("Sign in with Google or Email/Password to access Organization Vaults, nested Teams, and incoming invitations.")
+                tbEmptyState(
+                    icon: "person.3.fill",
+                    title: "Sign in to unlock Organization & Team Vaults",
+                    message: "Use the Sign In / Sign Up panel at the bottom of the sidebar to connect with Google or Email/Password.",
+                    palette: p
+                )
             } else {
                 if !state.incomingInvitations.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("INCOMING INVITATIONS").font(.system(size: 10, weight: .semibold)).foregroundStyle(p.muted.swiftUIColor)
+                        Text("Incoming Invitations")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
                         ForEach(state.incomingInvitations) { inv in
                             HStack {
-                                VStack(alignment: .leading) {
-                                    Text("\(inv.targetName) (\(inv.kind.uppercased()) · \(inv.role))").font(.system(size: 13, weight: .semibold))
-                                    Text(inv.email).font(.system(size: 11, design: .monospaced)).foregroundStyle(p.muted.swiftUIColor)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(inv.targetName) (\(inv.kind.uppercased()) · \(inv.role))")
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text(inv.email)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(p.muted.swiftUIColor)
                                 }
                                 Spacer()
                                 Button("Decline") { state.declineInvitation(inv) }
+                                    .buttonStyle(TBOutlineButtonStyle(palette: p))
                                 Button("Accept") { state.acceptInvitation(inv) }
-                                    .buttonStyle(.borderedProminent).tint(p.brandEmerald.swiftUIColor)
+                                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
                             }
-                            .padding(10)
-                            .background(p.toolbar.swiftUIColor)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .padding(12)
+                            .background(p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.brandEmerald.swiftUIColor.opacity(0.4), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                     }
                 }
 
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("ORGANIZATIONS").font(.system(size: 10, weight: .semibold)).foregroundStyle(p.muted.swiftUIColor)
+                        Text("Organizations")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
                         ForEach(state.orgs) { org in
                             Button {
                                 state.selectOrg(org.id)
@@ -483,36 +729,47 @@ struct OrgsAndTeamsPanel: View {
                                 HStack {
                                     Text(org.name).font(.system(size: 13, weight: state.selectedOrgId == org.id ? .semibold : .regular))
                                     Spacer()
-                                    Text(org.role.uppercased()).font(.system(size: 10)).foregroundStyle(p.brandEmerald.swiftUIColor)
+                                    Text(org.role.uppercased()).font(.system(size: 10, weight: .bold)).foregroundStyle(p.brandEmerald.swiftUIColor)
                                 }
-                                .padding(8)
-                                .background(state.selectedOrgId == org.id ? p.activeTab.swiftUIColor : p.toolbar.swiftUIColor)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                .padding(10)
+                                .background(state.selectedOrgId == org.id ? p.activeTab.swiftUIColor : p.panel.swiftUIColor)
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(.plain)
                         }
                         if state.orgs.isEmpty {
-                            Text("No organizations yet.").font(.system(size: 12)).foregroundStyle(p.muted.swiftUIColor)
+                            Text("No organizations yet.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.muted.swiftUIColor)
                         }
                     }
-                    .frame(width: 240)
+                    .frame(width: 250)
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("NESTED TEAMS").font(.system(size: 10, weight: .semibold)).foregroundStyle(p.muted.swiftUIColor)
+                        Text("Nested Teams")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
                         ForEach(flattenedTeams(state.orgTeams), id: \.team.id) { item in
                             HStack(spacing: 6) {
-                                Text(item.team.name)
-                                    .font(.system(size: 12))
+                                Image(systemName: "person.3")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(p.brandEmerald.swiftUIColor)
                                     .padding(.leading, CGFloat(item.depth * 18))
+                                Text(item.team.name)
+                                    .font(.system(size: 12.5))
                                 Spacer()
                             }
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 8)
                             .padding(.horizontal, 10)
-                            .background(p.toolbar.swiftUIColor)
-                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .background(p.panel.swiftUIColor)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
                         }
                         if state.orgTeams.isEmpty {
-                            Text("No teams in this organization yet.").font(.system(size: 12)).foregroundStyle(p.muted.swiftUIColor)
+                            Text("No teams in this organization yet.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.muted.swiftUIColor)
                         }
                     }
                     Spacer()
@@ -525,7 +782,7 @@ struct OrgsAndTeamsPanel: View {
     }
 
     private func flattenedTeams(_ teams: [CloudTeamSummary]) -> [(team: CloudTeamSummary, depth: Int)] {
-        var result: [(CloudTeamSummary, Int)] = []
+        var result: [(team: CloudTeamSummary, depth: Int)] = []
         func visit(parent: String?, depth: Int) {
             for t in teams where t.parentTeamId == parent {
                 result.append((t, depth))
@@ -537,17 +794,49 @@ struct OrgsAndTeamsPanel: View {
     }
 }
 
+// MARK: - Shared Helpers
+
+private struct AnyButtonStyle: ButtonStyle {
+    private let builder: (Configuration) -> AnyView
+    init<S: ButtonStyle>(_ style: S) {
+        self.builder = { AnyView(style.makeBody(configuration: $0)) }
+    }
+    func makeBody(configuration: Configuration) -> some View {
+        builder(configuration)
+    }
+}
+
 @MainActor
-private func emptyPlaceholder(_ message: String) -> some View {
-    VStack {
+private func tbInputField(_ placeholder: String, text: Binding<String>, width: CGFloat? = nil, mono: Bool = false, palette: TermBasePalette) -> some View {
+    TextField(placeholder, text: text)
+        .textFieldStyle(.plain)
+        .font(mono ? .system(size: 12, design: .monospaced) : .system(size: 12))
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .frame(width: width)
+        .background(palette.canvas.swiftUIColor)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(palette.border.swiftUIColor, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+}
+
+@MainActor
+private func tbEmptyState(icon: String, title: String, message: String, palette: TermBasePalette) -> some View {
+    VStack(spacing: 10) {
         Spacer()
+        Image(systemName: icon)
+            .font(.system(size: 28))
+            .foregroundStyle(palette.subtle.swiftUIColor)
+        Text(title)
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(palette.text.swiftUIColor)
         Text(message)
             .font(.system(size: 12))
-            .foregroundStyle(Color(white: 0.56))
+            .foregroundStyle(palette.muted.swiftUIColor)
             .multilineTextAlignment(.center)
-            .padding(24)
+            .frame(maxWidth: 400)
         Spacer()
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .padding(24)
 }
 #endif

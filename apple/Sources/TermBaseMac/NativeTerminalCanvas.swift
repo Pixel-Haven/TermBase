@@ -60,36 +60,62 @@ final class LiveTerminalBackend: @unchecked Sendable {
         ssh?.resize(cols: cols, rows: rows)
     }
 
+    var isLocalPtyClosed: Bool {
+        pty?.isClosed ?? false
+    }
+
     var remoteStatus: (closed: Bool, fingerprint: String?, error: String?)? {
         ssh?.status()
     }
 }
 
 /// Native CoreText/AppKit zero-copy ANSI-256 / 24-bit Truecolor terminal renderer
-/// with cursor block, drag selection, `⌘C`/`⌘V`, arrow/control keys, and dynamic resize.
+/// with auto-focus, cursor block, drag selection, `⌘C`/`⌘V`, arrow/control keys,
+/// dynamic resize, and automatic session-exit notification.
 final class NativeTerminalNSView: NSView {
     private let backend: LiveTerminalBackend
-    private let themeMode: TermBaseThemeMode
+    private var themeMode: TermBaseThemeMode
     private var pollTask: Task<Void, Never>?
     private var lastCols: UInt16 = 0
     private var lastRows: UInt16 = 0
     private var selStart: (row: Int, col: Int)?
     private var selEnd: (row: Int, col: Int)?
     private var reportedClosed = false
-    private let monoFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-    private let monoBold = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .bold)
+    private let monoFont = NSFont.monospacedSystemFont(ofSize: 13.0, weight: .regular)
+    private let monoBold = NSFont.monospacedSystemFont(ofSize: 13.0, weight: .bold)
     private let charWidth: CGFloat
-    private let lineHeight: CGFloat = 17.5
+    private let lineHeight: CGFloat = 18.5
+    private let padX: CGFloat = 12.0
+    private let padY: CGFloat = 10.0
 
     var onFingerprint: ((String) -> Void)?
+    var onDimensionsChanged: ((UInt16, UInt16) -> Void)?
+    /// Fired once when the underlying PTY or SSH session closes.
+    /// `error` is `nil` for clean exit (`exit` / `Ctrl+D` / remote EOF) so the host tab auto-closes.
+    var onSessionClosed: ((String?) -> Void)?
 
     init(backend: LiveTerminalBackend, themeMode: TermBaseThemeMode) {
         self.backend = backend
         self.themeMode = themeMode
         let sample = ("M" as NSString).size(withAttributes: [.font: monoFont])
-        self.charWidth = max(7.2, ceil(sample.width))
+        self.charWidth = max(7.5, ceil(sample.width))
         super.init(frame: .zero)
         wantsLayer = true
+        applyCanvasBackground()
+        startPolling()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func updateTheme(_ mode: TermBaseThemeMode) {
+        guard themeMode != mode else { return }
+        themeMode = mode
+        applyCanvasBackground()
+        needsDisplay = true
+    }
+
+    private func applyCanvasBackground() {
         let bg = TermBasePalette.forMode(themeMode).canvas
         layer?.backgroundColor = NSColor(
             red: CGFloat(bg.r) / 255.0,
@@ -97,11 +123,7 @@ final class NativeTerminalNSView: NSView {
             blue: CGFloat(bg.b) / 255.0,
             alpha: 1.0
         ).cgColor
-        startPolling()
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
@@ -113,10 +135,16 @@ final class NativeTerminalNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil && pollTask == nil {
+        if window != nil && pollTask == nil && !reportedClosed {
             startPolling()
         }
         syncResizeIfNeeded()
+        if let win = window {
+            DispatchQueue.main.async { [weak self, weak win] in
+                guard let self, let win else { return }
+                win.makeFirstResponder(self)
+            }
+        }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -125,14 +153,15 @@ final class NativeTerminalNSView: NSView {
     }
 
     private func syncResizeIfNeeded() {
-        let usableW = max(20, bounds.width - 16)
-        let usableH = max(20, bounds.height - 12)
+        let usableW = max(20, bounds.width - padX * 2)
+        let usableH = max(20, bounds.height - padY * 2)
         let cols = UInt16(max(20, min(400, Int(usableW / charWidth))))
         let rows = UInt16(max(6, min(160, Int(usableH / lineHeight))))
         if cols != lastCols || rows != lastRows {
             lastCols = cols
             lastRows = rows
             backend.resize(cols: cols, rows: rows)
+            onDimensionsChanged?(cols, rows)
             needsDisplay = true
         }
     }
@@ -140,11 +169,21 @@ final class NativeTerminalNSView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { true }
 
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return true
+    }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let pt = convert(event.locationInWindow, from: nil)
-        let col = max(0, Int((pt.x - 8) / charWidth))
-        let row = max(0, Int((pt.y - 6) / lineHeight))
+        let col = max(0, Int((pt.x - padX) / charWidth))
+        let row = max(0, Int((pt.y - padY) / lineHeight))
         selStart = (row, col)
         selEnd = (row, col)
         needsDisplay = true
@@ -152,8 +191,8 @@ final class NativeTerminalNSView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
-        let col = max(0, Int((pt.x - 8) / charWidth))
-        let row = max(0, Int((pt.y - 6) / lineHeight))
+        let col = max(0, Int((pt.x - padX) / charWidth))
+        let row = max(0, Int((pt.y - padY) / lineHeight))
         selEnd = (row, col)
         needsDisplay = true
     }
@@ -181,7 +220,8 @@ final class NativeTerminalNSView: NSView {
         guard let (start, end) = normalizedSelection(), start != end else { return nil }
         let lines = backend.buffer.visibleLines()
         var out: [String] = []
-        for r in start.0 ... min(end.0, lines.count - 1) {
+        for r in start.0 ... min(end.0, max(0, lines.count - 1)) {
+            guard r < lines.count else { continue }
             let line = lines[r]
             let sIdx = (r == start.0) ? min(start.1, line.count) : 0
             let eIdx = (r == end.0) ? min(end.1, line.count) : line.count
@@ -217,7 +257,10 @@ final class NativeTerminalNSView: NSView {
         case 53:  backend.write("\u{001B}"); return   // Esc
         case 48:  backend.write("\t"); return         // Tab
         case 51:  backend.write("\u{007F}"); return   // Backspace
-        case 36:  backend.write("\r"); return         // Return
+        case 117: backend.write("\u{001B}[3~"); return // Forward Delete
+        case 115: backend.write("\u{001B}[H"); return  // Home
+        case 119: backend.write("\u{001B}[F"); return  // End
+        case 36:  backend.write("\r"); return          // Return
         default: break
         }
         if mods.contains(.control), let c = event.charactersIgnoringModifiers?.lowercased().utf8.first, c >= 97 && c <= 122 {
@@ -238,19 +281,20 @@ final class NativeTerminalNSView: NSView {
         ctx.fill(bounds)
 
         let sel = normalizedSelection()
+        let isFocused = (window?.firstResponder === self)
 
         backend.buffer.withZeroCopyFrame { cells, cols, rows, curCol, curRow, _ in
             let cCount = Int(cols)
             let rCount = Int(rows)
             for r in 0 ..< rCount {
-                let y = 6.0 + CGFloat(r) * lineHeight
+                let y = padY + CGFloat(r) * lineHeight
                 if y > bounds.height { break }
                 let rowStart = r * cCount
 
                 // Draw cell backgrounds & selection highlight
                 for c in 0 ..< cCount {
                     let cell = cells[rowStart + c]
-                    let x = 8.0 + CGFloat(c) * charWidth
+                    let x = padX + CGFloat(c) * charWidth
                     let isSel: Bool = {
                         guard let (s, e) = sel, s != e else { return false }
                         if r < s.0 || r > e.0 { return false }
@@ -260,8 +304,15 @@ final class NativeTerminalNSView: NSView {
                     }()
                     let isCursor = (r == Int(curRow) && c == Int(curCol))
                     if isCursor {
-                        ctx.setFillColor(NSColor(red: 0x22 / 255.0, green: 0xC5 / 255.0, blue: 0x5E / 255.0, alpha: 0.8).cgColor)
-                        ctx.fill(CGRect(x: x, y: y, width: charWidth, height: lineHeight - 1))
+                        let cursorRect = CGRect(x: x, y: y + 1, width: isFocused ? charWidth : charWidth, height: lineHeight - 2)
+                        if isFocused {
+                            ctx.setFillColor(NSColor(red: 0x22 / 255.0, green: 0xC5 / 255.0, blue: 0x5E / 255.0, alpha: 0.85).cgColor)
+                            ctx.fill(cursorRect)
+                        } else {
+                            ctx.setStrokeColor(NSColor(red: 0x22 / 255.0, green: 0xC5 / 255.0, blue: 0x5E / 255.0, alpha: 0.65).cgColor)
+                            ctx.setLineWidth(1.0)
+                            ctx.stroke(cursorRect.insetBy(dx: 0.5, dy: 0.5))
+                        }
                     } else if isSel {
                         ctx.setFillColor(NSColor(white: themeMode == .dark ? 0.35 : 0.78, alpha: 0.65).cgColor)
                         ctx.fill(CGRect(x: x, y: y, width: charWidth, height: lineHeight))
@@ -299,7 +350,7 @@ final class NativeTerminalNSView: NSView {
                             .font: bold ? monoBold : monoFont,
                             .foregroundColor: fgColor,
                         ]
-                        (trimmed as NSString).draw(at: NSPoint(x: 8.0 + CGFloat(runStart) * charWidth, y: y), withAttributes: attrs)
+                        (trimmed as NSString).draw(at: NSPoint(x: padX + CGFloat(runStart) * charWidth, y: y), withAttributes: attrs)
                     }
                     runStart = runEnd
                 }
@@ -347,16 +398,35 @@ final class NativeTerminalNSView: NSView {
                     self.backend.buffer.feed(chunk)
                     self.needsDisplay = true
                 }
+                if self.backend.pty != nil && self.backend.isLocalPtyClosed && !self.reportedClosed {
+                    // Drain any final bytes before auto-closing the exited shell pane/tab
+                    let tail = self.backend.readChunk()
+                    if !tail.isEmpty {
+                        self.backend.buffer.feed(tail)
+                    }
+                    self.reportedClosed = true
+                    self.pollTask?.cancel()
+                    self.pollTask = nil
+                    self.onSessionClosed?(nil)
+                    return
+                }
                 if let st = self.backend.remoteStatus {
                     if let fp = st.fingerprint {
                         self.onFingerprint?(fp)
                     }
                     if st.closed && !self.reportedClosed {
                         self.reportedClosed = true
-                        let msg = st.error.map { "\r\n\u{001B}[38;2;229;72;77m[SSH closed: \($0)]\u{001B}[0m\r\n" }
-                            ?? "\r\n\u{001B}[38;2;142;142;142m[SSH session closed]\u{001B}[0m\r\n"
-                        self.backend.buffer.feed(msg)
-                        self.needsDisplay = true
+                        self.pollTask?.cancel()
+                        self.pollTask = nil
+                        if let err = st.error, !err.isEmpty {
+                            self.backend.buffer.feed("\r\n\u{001B}[38;2;229;72;77m[SSH closed: \(err)]\u{001B}[0m\r\n")
+                            self.needsDisplay = true
+                            self.onSessionClosed?(err)
+                        } else {
+                            // Clean remote exit (`exit` / `logout` / Ctrl+D) — auto-close cleanly
+                            self.onSessionClosed?(nil)
+                        }
+                        return
                     }
                 }
                 try? await Task.sleep(for: .milliseconds(16))
@@ -369,15 +439,22 @@ struct NativeTerminalCanvas: NSViewRepresentable {
     let backend: LiveTerminalBackend
     let themeMode: TermBaseThemeMode
     var onFingerprint: ((String) -> Void)?
+    var onDimensionsChanged: ((UInt16, UInt16) -> Void)?
+    var onSessionClosed: ((String?) -> Void)?
 
     func makeNSView(context: Context) -> NativeTerminalNSView {
         let view = NativeTerminalNSView(backend: backend, themeMode: themeMode)
         view.onFingerprint = onFingerprint
+        view.onDimensionsChanged = onDimensionsChanged
+        view.onSessionClosed = onSessionClosed
         return view
     }
 
     func updateNSView(_ nsView: NativeTerminalNSView, context: Context) {
+        nsView.updateTheme(themeMode)
         nsView.onFingerprint = onFingerprint
+        nsView.onDimensionsChanged = onDimensionsChanged
+        nsView.onSessionClosed = onSessionClosed
         nsView.needsDisplay = true
     }
 }

@@ -26,6 +26,7 @@ var PublicClientIDs = []string{
 	"termbase-ios",
 	"termbase-linux",
 	"termbase-windows",
+	"termbase-desktop",
 	"termbase-cli",
 	"termbase-web",
 }
@@ -86,9 +87,9 @@ func IsValidRedirectURI(raw string, allowedOrigins ...string) bool {
 	}
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
-	case "app.termbase":
+	case "app.termbase", "termbase":
 		// Accept both RFC 8252 single-slash (`app.termbase:/oauth/callback`)
-		// and double-slash (`app.termbase://oauth/callback`).
+		// and double-slash (`app.termbase://oauth/callback` or `termbase://oauth/callback`).
 		if u.Host == "" && u.Path == "/oauth/callback" {
 			return true
 		}

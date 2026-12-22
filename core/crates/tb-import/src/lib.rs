@@ -80,27 +80,27 @@ impl ImportSourceFormat {
     pub const fn display_name(self) -> &'static str {
         match self {
             Self::Auto => "Auto-Detect",
-            Self::TermiusJson => "Termius (JSON)",
-            Self::TermiusCsv => "Termius (CSV)",
+            Self::TermiusJson => "JSON Host List (Generic / termius-export)",
+            Self::TermiusCsv => "CSV Host List (RFC 4180)",
             Self::OpenSshConfig => "OpenSSH (~/.ssh/config)",
-            Self::PuttySessions => "PuTTY (.reg / INI)",
+            Self::PuttySessions => "PuTTY (.reg / ~/.putty/sessions)",
             Self::MobaXterm => "MobaXterm (.mxtsessions)",
-            Self::Tabby => "Tabby (YAML / JSON)",
+            Self::Tabby => "Tabby (config.yaml)",
             Self::SecureCrt => "SecureCRT (XML / INI)",
-            Self::RoyalTsx => "Royal TSX / TS (.rtsx / JSON)",
+            Self::RoyalTsx => "Royal TSX / TS (.rtsx / XML / JSON)",
             Self::MRemoteNg => "mRemoteNG (confCons.xml)",
             Self::Electerm => "Electerm (JSON)",
-            Self::ITerm2 => "iTerm2 (Dynamic Profiles)",
+            Self::ITerm2 => "iTerm2 (Exported Profiles JSON)",
             Self::MicrosoftRdp => "Microsoft Remote Desktop (.rdp)",
         }
     }
 
-    /// Parses a CLI or FFI slug (including common aliases like `termius`, `ssh`, `moba`).
+    /// Parses a CLI or FFI slug (including common aliases like `json`, `csv`, `ssh`, `moba`).
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug.trim().to_ascii_lowercase().as_str() {
             "auto" | "" => Some(Self::Auto),
-            "termius" | "termius-json" => Some(Self::TermiusJson),
-            "termius-csv" | "csv" => Some(Self::TermiusCsv),
+            "json" | "generic-json" | "termius" | "termius-json" => Some(Self::TermiusJson),
+            "csv" | "generic-csv" | "termius-csv" => Some(Self::TermiusCsv),
             "ssh" | "ssh-config" | "openssh" | "openssh-config" => Some(Self::OpenSshConfig),
             "putty" | "putty-sessions" | "putty-reg" => Some(Self::PuttySessions),
             "moba" | "mobaxterm" | "mxtsessions" => Some(Self::MobaXterm),
@@ -160,7 +160,7 @@ pub struct ImportSummary {
     pub warnings: Vec<String>,
 }
 
-/// Returns the ordered catalog of all supported competitor importers for UI & CLI display.
+/// Returns the ordered catalog of verified external importers (only clients with real native exports or config files).
 pub fn supported_importers() -> Vec<ImporterDescriptor> {
     vec![
         ImporterDescriptor {
@@ -168,30 +168,14 @@ pub fn supported_importers() -> Vec<ImporterDescriptor> {
             name: "Auto-Detect".to_owned(),
             category: "Recommended".to_owned(),
             extensions: vec![
-                "json", "csv", "config", "reg", "mxtsessions", "yaml", "yml", "xml", "rtsx", "ini",
+                "config", "reg", "mxtsessions", "yaml", "yml", "xml", "rtsx", "ini", "json", "csv",
                 "rdp",
             ]
             .into_iter()
             .map(str::to_owned)
             .collect(),
-            description: "Automatically detects any supported competitor export from file extension and contents.".to_owned(),
-            export_hint: "Drop or paste any export file from Termius, PuTTY, MobaXterm, OpenSSH, Tabby, SecureCRT, Royal TSX, mRemoteNG, Electerm, iTerm2, or RDP.".to_owned(),
-        },
-        ImporterDescriptor {
-            id: "termius-json".to_owned(),
-            name: "Termius (JSON)".to_owned(),
-            category: "Popular SSH Clients".to_owned(),
-            extensions: vec!["json".to_owned()],
-            description: "Imports Termius hosts, groups, tags, jump chains, notes, and port-forwarding tunnels.".to_owned(),
-            export_hint: "Termius -> Settings -> Data / Export -> Export Hosts as JSON (or Termius CLI export).".to_owned(),
-        },
-        ImporterDescriptor {
-            id: "termius-csv".to_owned(),
-            name: "Termius (CSV)".to_owned(),
-            category: "Popular SSH Clients".to_owned(),
-            extensions: vec!["csv".to_owned()],
-            description: "Imports Termius CSV host lists including groups, ports, usernames, tags, and protocols.".to_owned(),
-            export_hint: "Termius -> Hosts -> Export to CSV (RFC 4180 quoted CSV supported).".to_owned(),
+            description: "Automatically detects any verified export format from file extension and contents.".to_owned(),
+            export_hint: "Drop or paste files from OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX/TS, mRemoteNG, Electerm, iTerm2, Microsoft .rdp, or CSV/JSON.".to_owned(),
         },
         ImporterDescriptor {
             id: "ssh-config".to_owned(),
@@ -199,28 +183,28 @@ pub fn supported_importers() -> Vec<ImporterDescriptor> {
             category: "System Configs".to_owned(),
             extensions: vec!["config".to_owned(), "conf".to_owned()],
             description: "Imports Host blocks, ProxyJump chains, ForwardAgent, ServerAliveInterval, and Local/Remote/Dynamic forwards.".to_owned(),
-            export_hint: "Select ~/.ssh/config or any included SSH config fragment.".to_owned(),
+            export_hint: "Select ~/.ssh/config or any included OpenSSH config fragment.".to_owned(),
         },
         ImporterDescriptor {
             id: "putty".to_owned(),
-            name: "PuTTY (.reg / Sessions)".to_owned(),
-            category: "Popular SSH Clients".to_owned(),
+            name: "PuTTY (.reg / ~/.putty/sessions)".to_owned(),
+            category: "Verified SSH Clients".to_owned(),
             extensions: vec!["reg".to_owned(), "ini".to_owned()],
             description: "Imports Windows Registry (.reg) PuTTY session exports and Unix ~/.putty/sessions files including port forwards and Serial.".to_owned(),
-            export_hint: "regedit -> Export HKEY_CURRENT_USER\\Software\\SimonTatham\\PuTTY\\Sessions as .reg, or pick ~/.putty/sessions/*.".to_owned(),
+            export_hint: "Windows: reg export HKCU\\Software\\SimonTatham\\PuTTY\\Sessions putty.reg — or select ~/.putty/sessions/* on macOS/Linux.".to_owned(),
         },
         ImporterDescriptor {
             id: "mobaxterm".to_owned(),
             name: "MobaXterm (.mxtsessions)".to_owned(),
-            category: "Enterprise & Windows".to_owned(),
+            category: "Verified SSH Clients".to_owned(),
             extensions: vec!["mxtsessions".to_owned()],
             description: "Imports MobaXterm folder hierarchies (`SubRep`) and SSH, RDP, Telnet, and Serial sessions.".to_owned(),
-            export_hint: "MobaXterm -> Sessions sidebar -> Right-click folder -> Export sessions to file (.mxtsessions).".to_owned(),
+            export_hint: "MobaXterm -> User sessions sidebar -> Right-click folder -> Export sessions to file (.mxtsessions).".to_owned(),
         },
         ImporterDescriptor {
             id: "tabby".to_owned(),
-            name: "Tabby (YAML / JSON)".to_owned(),
-            category: "Cross-Platform".to_owned(),
+            name: "Tabby (config.yaml)".to_owned(),
+            category: "Verified SSH Clients".to_owned(),
             extensions: vec!["yaml".to_owned(), "yml".to_owned(), "json".to_owned()],
             description: "Imports Tabby SSH, Serial, Telnet, and RDP profiles along with profile groups and jump hosts.".to_owned(),
             export_hint: "Tabby -> Settings -> Config file -> Show config file (`config.yaml`).".to_owned(),
@@ -231,15 +215,15 @@ pub fn supported_importers() -> Vec<ImporterDescriptor> {
             category: "Enterprise & Windows".to_owned(),
             extensions: vec!["xml".to_owned(), "ini".to_owned()],
             description: "Imports VanDyke SecureCRT XML exports (`SecureCRT.xml`) with nested folders and standalone `.ini` session files.".to_owned(),
-            export_hint: "SecureCRT -> Tools -> Export Settings -> Save as SecureCRT.xml.".to_owned(),
+            export_hint: "SecureCRT -> Tools -> Export Settings… -> Save as SecureCRT.xml (or Config/Sessions/*.ini).".to_owned(),
         },
         ImporterDescriptor {
             id: "royaltsx".to_owned(),
-            name: "Royal TSX / TS (.rtsx / JSON)".to_owned(),
+            name: "Royal TSX / TS (.rtsx / XML / JSON)".to_owned(),
             category: "Cross-Platform".to_owned(),
             extensions: vec!["rtsx".to_owned(), "xml".to_owned(), "json".to_owned()],
             description: "Imports Royal TSX / Royal TS folders, SSH/Terminal connections, and Remote Desktop (RDP) entries.".to_owned(),
-            export_hint: "Royal TSX -> File -> Export -> JSON or unencrypted .rtsx XML document.".to_owned(),
+            export_hint: "Royal TSX / TS -> Right-click document or folder -> Export -> XML / JSON (unencrypted).".to_owned(),
         },
         ImporterDescriptor {
             id: "mremoteng".to_owned(),
@@ -251,19 +235,19 @@ pub fn supported_importers() -> Vec<ImporterDescriptor> {
         },
         ImporterDescriptor {
             id: "electerm".to_owned(),
-            name: "Electerm (JSON)".to_owned(),
+            name: "Electerm (JSON Backup)".to_owned(),
             category: "Cross-Platform".to_owned(),
             extensions: vec!["json".to_owned()],
             description: "Imports Electerm bookmarks and `bookmarkGroups` folders across SSH, RDP, Telnet, and Serial.".to_owned(),
-            export_hint: "Electerm -> Bookmarks -> Export (`electerm-bookmarks.json`).".to_owned(),
+            export_hint: "Electerm -> Settings -> Backup / Export bookmarks as JSON.".to_owned(),
         },
         ImporterDescriptor {
             id: "iterm2".to_owned(),
-            name: "iTerm2 (Dynamic Profiles)".to_owned(),
+            name: "iTerm2 (Exported Profiles JSON)".to_owned(),
             category: "Cross-Platform".to_owned(),
             extensions: vec!["json".to_owned()],
-            description: "Extracts SSH, Mosh, and Telnet connections and tags from iTerm2 Dynamic Profiles JSON.".to_owned(),
-            export_hint: "iTerm2 -> Settings -> Profiles -> Other Actions -> Copy Profile as JSON (or DynamicProfiles/*.json).".to_owned(),
+            description: "Extracts SSH, Mosh, and Telnet connections and tags from iTerm2 exported profile JSON.".to_owned(),
+            export_hint: "iTerm2 -> Settings -> Profiles -> select profiles -> Other Actions -> Export Selected Profiles… (.json).".to_owned(),
         },
         ImporterDescriptor {
             id: "rdp".to_owned(),
@@ -272,6 +256,22 @@ pub fn supported_importers() -> Vec<ImporterDescriptor> {
             extensions: vec!["rdp".to_owned()],
             description: "Imports standard `.rdp` files including custom port, username, AD domain, resolution, NLA, and clipboard settings.".to_owned(),
             export_hint: "Select any Windows / macOS Microsoft Remote Desktop `.rdp` file.".to_owned(),
+        },
+        ImporterDescriptor {
+            id: "csv".to_owned(),
+            name: "CSV Host List (Generic)".to_owned(),
+            category: "Generic & Extractors".to_owned(),
+            extensions: vec!["csv".to_owned()],
+            description: "Imports RFC 4180 CSV host lists (Label, Address, Port, Username, Group, Tags, Protocol).".to_owned(),
+            export_hint: "Use for spreadsheet exports or CSV generated by third-party extractors (Termius has no built-in GUI export).".to_owned(),
+        },
+        ImporterDescriptor {
+            id: "json".to_owned(),
+            name: "JSON Host List (Generic / termius-export)".to_owned(),
+            category: "Generic & Extractors".to_owned(),
+            extensions: vec!["json".to_owned()],
+            description: "Imports normalized JSON host/group/tunnel lists from scripts or open-source extractors like `termius-export`.".to_owned(),
+            export_hint: "Termius has no built-in GUI export — load JSON from `termius-export` or any `{hosts:[…]}` export.".to_owned(),
         },
     ]
 }
@@ -1568,7 +1568,7 @@ profiles:
     fn supported_importers_catalog_includes_all_competitors() {
         let catalog = supported_importers();
         assert!(catalog.len() >= 12);
-        assert!(catalog.iter().any(|d| d.id == "termius-json"));
+        assert!(catalog.iter().any(|d| d.id == "ssh-config"));
         assert!(catalog.iter().any(|d| d.id == "putty"));
         assert!(catalog.iter().any(|d| d.id == "mobaxterm"));
         assert!(catalog.iter().any(|d| d.id == "tabby"));
@@ -1577,5 +1577,7 @@ profiles:
         assert!(catalog.iter().any(|d| d.id == "mremoteng"));
         assert!(catalog.iter().any(|d| d.id == "electerm"));
         assert!(catalog.iter().any(|d| d.id == "iterm2"));
+        assert!(catalog.iter().any(|d| d.id == "json"));
+        assert!(catalog.iter().any(|d| d.id == "csv"));
     }
 }

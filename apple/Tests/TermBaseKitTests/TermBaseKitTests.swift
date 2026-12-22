@@ -114,13 +114,14 @@ import Testing
 @Test func rustMultiCompetitorImportRoundTrip() throws {
     let formats = NativeImport.supportedFormats()
     #expect(formats.count >= 12)
-    #expect(formats.contains(where: { $0.id == "termius-json" }))
+    #expect(formats.contains(where: { $0.id == "ssh-config" }))
     #expect(formats.contains(where: { $0.id == "putty" }))
     #expect(formats.contains(where: { $0.id == "mobaxterm" }))
     #expect(formats.contains(where: { $0.id == "tabby" }))
     #expect(formats.contains(where: { $0.id == "securecrt" }))
     #expect(formats.contains(where: { $0.id == "royaltsx" }))
     #expect(formats.contains(where: { $0.id == "mremoteng" }))
+    #expect(formats.contains(where: { $0.id == "json" }))
 
     let termiusPayload = """
     {

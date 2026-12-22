@@ -223,7 +223,7 @@ fn launch_gtk_app() -> ExitCode {
                 }
                 menu_box.append(&term_btn);
                 pop.set_child(Some(&menu_box));
-                pop.connect_closed(gtk4::WidgetExt::unparent);
+                pop.connect_closed(WidgetExt::unparent);
                 pop.popup();
             });
             hosts_canvas.add_controller(ctx_click);
@@ -752,8 +752,8 @@ fn launch_gtk_app() -> ExitCode {
                         let st_m = Rc::clone(&state);
                         let r_ref = Rc::clone(&self_ref);
                         let gid_c = grp.id.clone();
-                        let new_h_b = new_host_b.clone();
-                        let new_g_b = new_group_b.clone();
+                        let host_btn_trigger = new_host_b.clone();
+                        let folder_btn_trigger = new_group_b.clone();
                         gctx.connect_pressed(move |g, _, x, y| {
                             g.set_state(gtk4::EventSequenceState::Claimed);
                             let pop = gtk4::Popover::new();
@@ -786,7 +786,7 @@ fn launch_gtk_app() -> ExitCode {
                                 let p_ref = pop.clone();
                                 let st_c = Rc::clone(&st_m);
                                 let gid_v = gid_c.clone();
-                                let hb = new_h_b.clone();
+                                let hb = host_btn_trigger.clone();
                                 new_conn.connect_clicked(move |_| {
                                     p_ref.popdown();
                                     st_c.borrow_mut().active_group_id = Some(gid_v.clone());
@@ -801,7 +801,7 @@ fn launch_gtk_app() -> ExitCode {
                                 let p_ref = pop.clone();
                                 let st_c = Rc::clone(&st_m);
                                 let gid_v = gid_c.clone();
-                                let gb = new_g_b.clone();
+                                let gb = folder_btn_trigger.clone();
                                 new_sub.connect_clicked(move |_| {
                                     p_ref.popdown();
                                     st_c.borrow_mut().active_group_id = Some(gid_v.clone());
@@ -828,7 +828,7 @@ fn launch_gtk_app() -> ExitCode {
                             box_m.append(&del_b);
 
                             pop.set_child(Some(&box_m));
-                            pop.connect_closed(gtk4::WidgetExt::unparent);
+                            pop.connect_closed(WidgetExt::unparent);
                             pop.popup();
                         });
                         gcard.add_controller(gctx);
@@ -1108,7 +1108,7 @@ fn launch_gtk_app() -> ExitCode {
                             mbox.append(&b_del);
 
                             pop.set_child(Some(&mbox));
-                            pop.connect_closed(gtk4::WidgetExt::unparent);
+                            pop.connect_closed(WidgetExt::unparent);
                             pop.popup();
                         });
                         card.add_controller(hctx);

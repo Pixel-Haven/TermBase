@@ -65,7 +65,7 @@ fn launch_gtk_app() -> ExitCode {
 
         let initial_theme = state.borrow().theme;
         let provider = gtk4::CssProvider::new();
-        provider.load_from_data(&theme::build_gtk_css(initial_theme));
+        provider.load_from_string(&theme::build_gtk_css(initial_theme));
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -605,7 +605,7 @@ fn launch_gtk_app() -> ExitCode {
                     st.persist_theme();
                     st.theme
                 };
-                prov.load_from_data(&theme::build_gtk_css(next));
+                prov.load_from_string(&theme::build_gtk_css(next));
             });
         }
 
@@ -788,7 +788,7 @@ fn launch_gtk_app() -> ExitCode {
                     connect_btn.connect_clicked(move |_| {
                         let url = entry.text().trim().trim_end_matches('/').to_owned();
                         if url.starts_with("https://") || url.starts_with("http://127.0.0.1") {
-                            st.borrow_mut().server_origin = url.clone();
+                            st.borrow_mut().server_origin.clone_from(&url);
                             lbl.set_text(&format!("Server: {url}"));
                         }
                     });

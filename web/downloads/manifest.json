@@ -1,9 +1,9 @@
 {
   "version": "0.1.0",
   "latest_version": "0.1.0",
-  "build_number": 3,
-  "commit": "b8f5ae7",
-  "built_at": "2026-12-22T08:02:10Z",
+  "build_number": 4,
+  "commit": "30dd519",
+  "built_at": "2026-12-22T08:42:39Z",
   "release_notes": "TermBase v0.1.0: native SSH, SFTP, Mosh, Telnet, Serial, pure-Rust RDP, Suite tb1 E2EE sync, Apple-notarized macOS app, and official Pixel Haven branding.",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
@@ -36,9 +36,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 10701575,
-      "size_human": "10.2 MB",
-      "sha256": "4203cc1e330b91092b497f49445373f0af192a76fbd00cab46fcf1a5daeedcd2"
+      "size_bytes": 10904048,
+      "size_human": "10.4 MB",
+      "sha256": "010e2b359868a247cf204c84889f72dc0c72620b48e5c5e3f12b2e890adc50cc"
     },
     {
       "filename": "TermBase-0.1.0-macos-arm64.zip",
@@ -47,9 +47,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon OTA Archive (.zip)",
-      "size_bytes": 9539041,
-      "size_human": "9.1 MB",
-      "sha256": "2ba3a10301e5bd0d5a0fac6d953cd1d993f01e7214333b7efd25a5ac8d8597e4"
+      "size_bytes": 9700285,
+      "size_human": "9.3 MB",
+      "sha256": "e78b5baea3068bc613f0553fabb5b601c5985062d66788e7e839e8e1a3efe4bb"
     },
     {
       "filename": "TermBase-0.1.0-windows-x86_64.zip",
@@ -91,9 +91,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 4882455,
+      "size_bytes": 4882464,
       "size_human": "4.7 MB",
-      "sha256": "097e5c1347a690c8ab136db3cc603c01213dc7f410d85bc7287b4497d067b45b"
+      "sha256": "f4cfcf7919b9cfd694af3a151a413b075ffdb020e87b1b61e71ff355a50fbd7f"
     },
     {
       "filename": "termbase-cli-0.1.0-windows-x86_64.zip",

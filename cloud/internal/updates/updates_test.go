@@ -83,3 +83,29 @@ func TestCheckDetectsNewerBuildAndSignsCanonicalPayload(t *testing.T) {
 		t.Fatalf("expected update_available=false for build 5 == 5")
 	}
 }
+
+func TestSelectArtifactPrefersNativeInstallers(t *testing.T) {
+	t.Parallel()
+	m := &parsedManifest{
+		LatestVersion: "0.1.0",
+		BuildNumber:   13,
+		ListArtifacts: []manifestEntry{
+			{Filename: "TermBase-0.1.0-windows-x86_64.zip", URL: "downloads/TermBase-0.1.0-windows-x86_64.zip", Platform: "windows", Arch: "x64", Kind: "desktop"},
+			{Filename: "TermBase-0.1.0-windows-x86_64-setup.exe", URL: "downloads/TermBase-0.1.0-windows-x86_64-setup.exe", Platform: "windows", Arch: "x64", Kind: "desktop"},
+			{Filename: "termbase-cli-0.1.0-windows-x86_64.zip", URL: "downloads/termbase-cli-0.1.0-windows-x86_64.zip", Platform: "windows", Arch: "x64", Kind: "cli"},
+			{Filename: "TermBase-0.1.0-linux-amd64.tar.gz", URL: "downloads/TermBase-0.1.0-linux-amd64.tar.gz", Platform: "linux", Arch: "amd64", Kind: "desktop"},
+			{Filename: "TermBase-0.1.0-linux-amd64.deb", URL: "downloads/TermBase-0.1.0-linux-amd64.deb", Platform: "linux", Arch: "amd64", Kind: "desktop"},
+			{Filename: "TermBase-0.1.0-linux-amd64.AppImage", URL: "downloads/TermBase-0.1.0-linux-amd64.AppImage", Platform: "linux", Arch: "amd64", Kind: "desktop"},
+		},
+	}
+
+	winArt := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "windows", "x64")
+	if winArt == nil || winArt.Filename != "TermBase-0.1.0-windows-x86_64-setup.exe" {
+		t.Fatalf("expected Windows -setup.exe, got %+v", winArt)
+	}
+
+	linArt := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "linux", "x64")
+	if linArt == nil || linArt.Filename != "TermBase-0.1.0-linux-amd64.AppImage" {
+		t.Fatalf("expected Linux .AppImage, got %+v", linArt)
+	}
+}

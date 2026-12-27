@@ -628,6 +628,48 @@ public enum NativeSFTP {
         }
         return .success(())
     }
+
+    public static func uploadFile(host: String, port: UInt16, username: String, password: String?, keyPem: String?, localPath: String, remotePath: String) -> Result<Int, Error> {
+        let raw = host.withCString { cHost in
+            username.withCString { cUser in
+                withOptionalCString(password) { cPass in
+                    withOptionalCString(keyPem) { cPem in
+                        localPath.withCString { cLocal in
+                            remotePath.withCString { cRemote in
+                                consumeCString(tb_sftp_upload_file_json(cHost, port, cUser, cPass, cPem, cLocal, cRemote))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) == true else {
+            let msg = (parseJSONDict(raw)?["error"] as? String) ?? "SFTP upload failed"
+            return .failure(NSError(domain: "TermBase.SFTP", code: 5, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        return .success((dict["bytes"] as? Int) ?? 0)
+    }
+
+    public static func downloadFile(host: String, port: UInt16, username: String, password: String?, keyPem: String?, remotePath: String, localPath: String) -> Result<Int, Error> {
+        let raw = host.withCString { cHost in
+            username.withCString { cUser in
+                withOptionalCString(password) { cPass in
+                    withOptionalCString(keyPem) { cPem in
+                        remotePath.withCString { cRemote in
+                            localPath.withCString { cLocal in
+                                consumeCString(tb_sftp_download_file_json(cHost, port, cUser, cPass, cPem, cRemote, cLocal))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) == true else {
+            let msg = (parseJSONDict(raw)?["error"] as? String) ?? "SFTP download failed"
+            return .failure(NSError(domain: "TermBase.SFTP", code: 6, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        return .success((dict["bytes"] as? Int) ?? 0)
+    }
 }
 
 /// Pure-Rust OpenSSH Ed25519 keypair generator (`tb-ssh`) for TermBase's Keychain vault.

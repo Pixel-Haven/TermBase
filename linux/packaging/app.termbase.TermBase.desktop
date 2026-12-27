@@ -1,10 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=TermBase
-Comment=Clean-room native SSH, SFTP, Mosh, Serial & Zero-Knowledge E2EE Vault client
-Exec=termbase-linux
+Comment=Clean-room native SSH, SFTP, RDP, Mosh, Serial & Zero-Knowledge E2EE Vault client
+Exec=termbase-linux %u
 Icon=app.termbase.TermBase
 Terminal=false
 Categories=Development;System;Network;
-Keywords=ssh;sftp;terminal;mosh;serial;vault;
+Keywords=ssh;sftp;rdp;terminal;mosh;serial;vault;
+MimeType=x-scheme-handler/app.termbase;
 StartupWMClass=app.termbase.TermBase

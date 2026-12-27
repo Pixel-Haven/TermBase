@@ -5,7 +5,10 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod runtime;
 mod state;
+#[cfg(feature = "gtk4-ui")]
+mod terminal_canvas;
 mod theme;
 
 use std::process::ExitCode;
@@ -42,21 +45,40 @@ fn main() -> ExitCode {
 }
 
 #[cfg(feature = "gtk4-ui")]
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::similar_names)]
 fn launch_gtk_app() -> ExitCode {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
+    use std::path::PathBuf;
     use std::rc::Rc;
 
     use gtk4::prelude::*;
     use libadwaita as adw;
     use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
+    use runtime::{HookLedger, LiveTunnelHandle};
     use state::{DuplicateTargetGroup, SidebarSection};
-    use tb_core::{Host, Protocol, TunnelDirection};
-    use tb_pty::LocalPtySession;
+    use tb_core::{Host, PaneNode, Protocol, TunnelDirection, TunnelRule};
+    use terminal_canvas::NativeTerminalPane;
 
     type HostRenderFn = Rc<dyn Fn(&str)>;
     type HostEditorFn = Rc<dyn Fn(Option<Host>, Protocol)>;
     type RefreshFn = Rc<dyn Fn()>;
+    type OpenTermTabFn = Rc<dyn Fn(Option<Host>, Option<Host>, Option<String>)>;
+    type DispatchCmdFn = Rc<dyn Fn(String)>;
+    type ToastFn = Rc<dyn Fn(&str)>;
+
+    #[derive(Clone)]
+    struct OpenLinuxTab {
+        id: String,
+        title: String,
+        env: EnvironmentTier,
+        safe_mode: SafeModeLevel,
+        is_remote: bool,
+        primary_pane: NativeTerminalPane,
+        split_pane: Rc<RefCell<Option<NativeTerminalPane>>>,
+        split_toggle: RefreshFn,
+        page_widget: gtk4::Box,
+    }
 
     let app = adw::Application::builder()
         .application_id("app.termbase.TermBase")
@@ -68,6 +90,11 @@ fn launch_gtk_app() -> ExitCode {
         )));
 
         let initial_theme = state.borrow().theme;
+        adw::StyleManager::default().set_color_scheme(if initial_theme == ThemeVariant::Dark {
+            adw::ColorScheme::ForceDark
+        } else {
+            adw::ColorScheme::ForceLight
+        });
         let provider = gtk4::CssProvider::new();
         provider.load_from_string(&theme::build_gtk_css(initial_theme));
         if let Some(display) = gtk4::gdk::Display::default() {
@@ -78,7 +105,7 @@ fn launch_gtk_app() -> ExitCode {
             );
         }
 
-        // Top Horizontal Tab Strip (sidebar toggle + Vaults + tabs, clean icon-first right actions)
+        // Top Horizontal Tab Strip (sidebar toggle + pinned Vaults + dynamic session tabs + Local Shell '+' + AI + Palette + Theme)
         let tab_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         tab_bar.add_css_class("tb-tab-strip");
         let sidebar_toggle_btn = gtk4::Button::from_icon_name("sidebar-show-symbolic");
@@ -87,25 +114,79 @@ fn launch_gtk_app() -> ExitCode {
         tab_bar.append(&sidebar_toggle_btn);
 
         let vaults_tab_btn = gtk4::Button::with_label("Vaults");
+        vaults_tab_btn.set_tooltip_text(Some("Vaults Launcher (Ctrl+1)"));
         vaults_tab_btn.add_css_class("tb-tab");
         vaults_tab_btn.add_css_class("tb-tab-active");
         tab_bar.append(&vaults_tab_btn);
 
-        let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        tab_bar.append(&spacer);
+        let session_tabs_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let session_tabs_scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Automatic)
+            .vscrollbar_policy(gtk4::PolicyType::Never)
+            .hexpand(true)
+            .child(&session_tabs_box)
+            .build();
+        tab_bar.append(&session_tabs_scroll);
 
+        let new_shell_btn = gtk4::Button::from_icon_name("list-add-symbolic");
+        new_shell_btn.set_tooltip_text(Some("New Local Shell Tab (Ctrl+T)"));
+        new_shell_btn.add_css_class("tb-tab");
+        tab_bar.append(&new_shell_btn);
+
+        let ai_btn = gtk4::Button::from_icon_name("starred-symbolic");
+        ai_btn.set_tooltip_text(Some("Inline AI Shell Composer (Ctrl+Shift+K)"));
+        ai_btn.add_css_class("tb-btn-ai");
         let palette_btn = gtk4::Button::from_icon_name("system-search-symbolic");
         palette_btn.set_tooltip_text(Some("Command Palette (Ctrl+K)"));
         palette_btn.add_css_class("tb-tab");
-        let theme_btn = gtk4::Button::from_icon_name("weather-clear-night-symbolic");
+        let theme_btn = gtk4::Button::from_icon_name(if initial_theme == ThemeVariant::Dark {
+            "weather-clear-symbolic"
+        } else {
+            "weather-clear-night-symbolic"
+        });
         theme_btn.set_tooltip_text(Some("Toggle Pure-Neutral Dark / Light Theme"));
         theme_btn.add_css_class("tb-tab");
+        tab_bar.append(&ai_btn);
         tab_bar.append(&palette_btn);
         tab_bar.append(&theme_btn);
 
         let header = adw::HeaderBar::new();
         header.set_title_widget(Some(&tab_bar));
+
+        // Auto-dismissing emerald status toast bar
+        let toast_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        toast_bar.add_css_class("tb-toast");
+        toast_bar.set_visible(false);
+        let toast_lbl = gtk4::Label::new(None);
+        toast_lbl.set_xalign(0.0);
+        toast_bar.append(&toast_lbl);
+        let show_toast: ToastFn = {
+            let tb = toast_bar.clone();
+            let tl = toast_lbl.clone();
+            Rc::new(move |msg: &str| {
+                tl.set_text(msg);
+                tb.set_visible(true);
+                let tb_hide = tb.clone();
+                gtk4::glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+                    tb_hide.set_visible(false);
+                });
+            })
+        };
+
+        // Shared runtime ledgers & multi-tab state
+        let open_tabs: Rc<RefCell<Vec<OpenLinuxTab>>> = Rc::new(RefCell::new(Vec::new()));
+        let active_tab_id: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let local_shell_counter: Rc<Cell<u32>> = Rc::new(Cell::new(0));
+        let broadcast_enabled: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let hook_ledger: Rc<RefCell<HookLedger>> = Rc::new(RefCell::new(HookLedger::default()));
+        let active_tunnels: Rc<RefCell<HashMap<String, LiveTunnelHandle>>> =
+            Rc::new(RefCell::new(HashMap::new()));
+        let open_term_tab_slot: Rc<RefCell<Option<OpenTermTabFn>>> = Rc::new(RefCell::new(None));
+        let dispatch_cmd_slot: Rc<RefCell<Option<DispatchCmdFn>>> = Rc::new(RefCell::new(None));
+        let rebuild_tabs_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let open_ai_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let last_rdp_host: Rc<RefCell<Option<Host>>> = Rc::new(RefCell::new(None));
+        let rdp_nla_override: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
 
         // Center ViewStack
         let stack = gtk4::Stack::new();
@@ -189,7 +270,6 @@ fn launch_gtk_app() -> ExitCode {
             let new_rdp_b = new_rdp_btn.clone();
             let new_grp_b = new_group_btn.clone();
             let imp_b = import_btn.clone();
-            let stack_c = stack.clone();
             ctx_click.connect_pressed(move |_, _, x, y| {
                 let pop = gtk4::Popover::new();
                 pop.set_parent(&scroll_parent);
@@ -217,10 +297,12 @@ fn launch_gtk_app() -> ExitCode {
                 term_btn.add_css_class("flat");
                 {
                     let p_ref = pop.clone();
-                    let st_c = stack_c.clone();
+                    let open_t = Rc::clone(&open_term_tab_slot);
                     term_btn.connect_clicked(move |_| {
                         p_ref.popdown();
-                        st_c.set_visible_child_name("Terminal");
+                        if let Some(f) = open_t.borrow().as_ref() {
+                            f(None, None, None);
+                        }
                     });
                 }
                 menu_box.append(&term_btn);
@@ -233,40 +315,23 @@ fn launch_gtk_app() -> ExitCode {
         hosts_box.append(&host_scroll);
         stack.add_named(&hosts_box, Some("Hosts"));
 
-        // Interactive Local PTY Terminal page
-        let term_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        let banner = gtk4::Label::new(Some("LOCAL · PTY · Safe Mode Guarded"));
-        banner.set_xalign(0.0);
-        banner.add_css_class("tb-env-local");
-        term_box.append(&banner);
-
-        let term_view = gtk4::TextView::new();
-        term_view.set_editable(false);
-        term_view.set_monospace(true);
-        term_view.add_css_class("tb-terminal-view");
-        term_view.set_vexpand(true);
-        let term_scroll = gtk4::ScrolledWindow::builder()
-            .vexpand(true)
-            .child(&term_view)
-            .build();
-        term_box.append(&term_scroll);
-
-        let cmd_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        cmd_bar.add_css_class("tb-command-bar");
-        let cmd_entry = gtk4::Entry::new();
-        cmd_entry.set_hexpand(true);
-        cmd_entry.set_placeholder_text(Some("Safe-Mode guarded command bar (Enter to run)…"));
-        let run_btn = gtk4::Button::with_label("Run");
-        cmd_bar.append(&cmd_entry);
-        cmd_bar.append(&run_btn);
-        term_box.append(&cmd_bar);
-        stack.add_named(&term_box, Some("Terminal"));
-
-        // Native RDP RGBA32 Framebuffer page (pure-Rust tb-rdp via gdk::MemoryTexture)
+        // Native RDP RGBA32 Framebuffer page (pure-Rust tb-rdp via gdk::MemoryTexture + Reconnect / Retry without NLA toolbar)
         let rdp_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let rdp_hdr_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        rdp_hdr_bar.add_css_class("tb-env-stg");
         let rdp_banner = gtk4::Label::new(Some("RDP · TLS + NLA · TOFU SHA-256"));
         rdp_banner.set_xalign(0.0);
-        rdp_banner.add_css_class("tb-env-stg");
+        rdp_banner.set_hexpand(true);
+        let rdp_no_nla_btn = gtk4::Button::with_label("Retry without NLA");
+        rdp_no_nla_btn.add_css_class("tb-btn-neutral");
+        let rdp_reconnect_btn = gtk4::Button::with_label("Reconnect");
+        rdp_reconnect_btn.add_css_class("tb-btn-neutral");
+        let rdp_close_btn = gtk4::Button::with_label("Close");
+        rdp_close_btn.add_css_class("tb-btn-neutral");
+        rdp_hdr_bar.append(&rdp_banner);
+        rdp_hdr_bar.append(&rdp_no_nla_btn);
+        rdp_hdr_bar.append(&rdp_reconnect_btn);
+        rdp_hdr_bar.append(&rdp_close_btn);
         let rdp_picture = gtk4::Picture::new();
         rdp_picture.set_hexpand(true);
         rdp_picture.set_vexpand(true);
@@ -530,14 +595,18 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
         rdp_picture.add_controller(key_ctrl);
-        rdp_box.append(&rdp_banner);
+        rdp_box.append(&rdp_hdr_bar);
         rdp_box.append(&rdp_picture);
         stack.add_named(&rdp_box, Some("RDP"));
 
         // Remaining interactive sections backed by real persisted state (`vault.json` + AES-256-GCM `secrets.tbvault`)
         let orgs_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-        let orgs_refresh_btn = gtk4::Button::with_label("Sync & Refresh Orgs");
-        orgs_refresh_btn.add_css_class("tb-btn-primary");
+        let orgs_new_btn = gtk4::Button::with_label("+ Org");
+        orgs_new_btn.add_css_class("tb-btn-primary");
+        let teams_new_btn = gtk4::Button::with_label("+ Team");
+        teams_new_btn.add_css_class("tb-btn-neutral");
+        let orgs_refresh_btn = gtk4::Button::with_label("Sync & Refresh");
+        orgs_refresh_btn.add_css_class("tb-btn-neutral");
 
         let keychain_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         let keychain_add_btn = gtk4::Button::from_icon_name("list-add-symbolic");
@@ -572,10 +641,28 @@ fn launch_gtk_app() -> ExitCode {
         let sftp_connect_btn = gtk4::Button::from_icon_name("media-playback-start-symbolic");
         sftp_connect_btn.set_tooltip_text(Some("Connect & List Remote Directory"));
         sftp_connect_btn.add_css_class("tb-btn-primary");
+        let sftp_mkdir_entry = gtk4::Entry::new();
+        sftp_mkdir_entry.set_placeholder_text(Some("New folder…"));
+        let sftp_mkdir_btn = gtk4::Button::with_label("+ Folder");
+        sftp_mkdir_btn.add_css_class("tb-btn-neutral");
         let sftp_status_lbl = gtk4::Label::new(Some("Select an SSH host and click Connect"));
         sftp_status_lbl.set_xalign(0.0);
         sftp_status_lbl.add_css_class("tb-muted");
-        let sftp_entries_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        let sftp_local_path: Rc<RefCell<PathBuf>> = Rc::new(RefCell::new(PathBuf::from(
+            std::env::var("HOME").unwrap_or_else(|_| "/".to_owned()),
+        )));
+        let sftp_local_hdr = gtk4::Label::new(Some("Local"));
+        sftp_local_hdr.set_xalign(0.0);
+        sftp_local_hdr.set_hexpand(true);
+        let sftp_local_up_btn = gtk4::Button::with_label("↑ Up");
+        sftp_local_up_btn.add_css_class("tb-btn-neutral");
+        let sftp_local_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let sftp_remote_hdr = gtk4::Label::new(Some("Remote · ."));
+        sftp_remote_hdr.set_xalign(0.0);
+        sftp_remote_hdr.set_hexpand(true);
+        let sftp_remote_up_btn = gtk4::Button::with_label("↑ Up");
+        sftp_remote_up_btn.add_css_class("tb-btn-neutral");
+        let sftp_entries_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
 
         for section in [
             SidebarSection::Sftp,
@@ -603,7 +690,11 @@ fn launch_gtk_app() -> ExitCode {
                 SidebarSection::Snippets => hdr_row.append(&snippets_add_btn),
                 SidebarSection::Workspaces => hdr_row.append(&workspaces_add_btn),
                 SidebarSection::KnownHosts => hdr_row.append(&known_hosts_refresh_btn),
-                SidebarSection::OrgsAndTeams => hdr_row.append(&orgs_refresh_btn),
+                SidebarSection::OrgsAndTeams => {
+                    hdr_row.append(&orgs_new_btn);
+                    hdr_row.append(&teams_new_btn);
+                    hdr_row.append(&orgs_refresh_btn);
+                }
                 _ => {}
             }
             page.append(&hdr_row);
@@ -629,13 +720,44 @@ fn launch_gtk_app() -> ExitCode {
                     bar.append(&sftp_host_combo);
                     bar.append(&sftp_path_entry);
                     bar.append(&sftp_connect_btn);
+                    bar.append(&sftp_mkdir_entry);
+                    bar.append(&sftp_mkdir_btn);
                     page.append(&bar);
                     page.append(&sftp_status_lbl);
-                    let sc = gtk4::ScrolledWindow::builder()
-                        .vexpand(true)
-                        .child(&sftp_entries_box)
-                        .build();
-                    page.append(&sc);
+
+                    let local_col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                    let lh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                    lh_row.append(&sftp_local_hdr);
+                    lh_row.append(&sftp_local_up_btn);
+                    local_col.append(&lh_row);
+                    local_col.append(
+                        &gtk4::ScrolledWindow::builder()
+                            .vexpand(true)
+                            .hexpand(true)
+                            .child(&sftp_local_box)
+                            .build(),
+                    );
+
+                    let remote_col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                    let rh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                    rh_row.append(&sftp_remote_hdr);
+                    rh_row.append(&sftp_remote_up_btn);
+                    remote_col.append(&rh_row);
+                    remote_col.append(
+                        &gtk4::ScrolledWindow::builder()
+                            .vexpand(true)
+                            .hexpand(true)
+                            .child(&sftp_entries_box)
+                            .build(),
+                    );
+
+                    let paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+                    paned.set_vexpand(true);
+                    paned.set_hexpand(true);
+                    paned.set_wide_handle(true);
+                    paned.set_start_child(Some(&local_col));
+                    paned.set_end_child(Some(&remote_col));
+                    page.append(&paned);
                 }
                 SidebarSection::Keychain => {
                     let sc = gtk4::ScrolledWindow::builder()
@@ -1151,7 +1273,10 @@ fn launch_gtk_app() -> ExitCode {
                     let rdp_res_c = Rc::clone(&rdp_last_resize);
                     let rdp_conn_c = Rc::clone(&rdp_was_connected);
                     let rdp_rt_c = Rc::clone(&rdp_rt);
+                    let last_rdp_c = Rc::clone(&last_rdp_host);
+                    let nla_ovr_c = Rc::clone(&rdp_nla_override);
                     let st_for_rdp = Rc::clone(&state);
+                    let open_term_c = Rc::clone(&open_term_tab_slot);
                     let host_clone = host.clone();
                     let host_summary = format!(
                         "{:?} · RDP · {}@{}:{}",
@@ -1162,6 +1287,8 @@ fn launch_gtk_app() -> ExitCode {
                     );
                     connect_btn.connect_clicked(move |_| {
                         if target_page == "RDP" {
+                            *last_rdp_c.borrow_mut() = Some(host_clone.clone());
+                            nla_ovr_c.set(None);
                             rdp_lbl.set_text(&host_summary);
                             *rdp_gen_c.borrow_mut() = u64::MAX;
                             *rdp_res_c.borrow_mut() = (0, 0);
@@ -1193,8 +1320,10 @@ fn launch_gtk_app() -> ExitCode {
                                 );
                                 *rdp_slot.borrow_mut() = Some(sess);
                             }
+                            st_stack.set_visible_child_name("RDP");
+                        } else if let Some(open_fn) = open_term_c.borrow().as_ref() {
+                            open_fn(Some(host_clone.clone()), None, None);
                         }
-                        st_stack.set_visible_child_name(target_page);
                     });
 
                     // Host card right-click context menu (Connect, Duplicate, Move/Duplicate to Folder, Delete)
@@ -1458,8 +1587,13 @@ fn launch_gtk_app() -> ExitCode {
         );
         sign_up_btn.add_css_class("tb-btn-neutral");
         sign_up_btn.set_hexpand(true);
+        let sign_out_btn = gtk4::Button::with_label("Sign Out");
+        sign_out_btn.add_css_class("tb-btn-neutral");
+        sign_out_btn.add_css_class("tb-danger-btn");
+        sign_out_btn.set_visible(state.borrow().access_token.is_some());
         auth_btn_row.append(&sign_in_btn);
         auth_btn_row.append(&sign_up_btn);
+        auth_btn_row.append(&sign_out_btn);
         user_card.append(&auth_btn_row);
         sidebar.append(&user_card);
 
@@ -1489,59 +1623,681 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Wire live local PTY session on Terminal tab with clean auto-close on shell exit
-        let pty: Rc<RefCell<Option<LocalPtySession>>> =
-            Rc::new(RefCell::new(LocalPtySession::spawn(None, 120, 36).ok()));
+        // Wire RDP toolbar controls (Reconnect, Retry without NLA, Close)
         {
-            let term_buf = term_view.buffer();
-            let pty_r = Rc::clone(&pty);
-            let st_stack = stack.clone();
-            gtk4::glib::timeout_add_local(std::time::Duration::from_millis(24), move || {
-                let mut should_close = false;
-                if let Some(session) = pty_r.borrow().as_ref() {
-                    let mut buf = [0u8; 4096];
-                    if let Ok(n) = session.read_nonblocking(&mut buf)
-                        && n > 0
-                    {
-                        let text = String::from_utf8_lossy(&buf[..n]);
-                        let mut end = term_buf.end_iter();
-                        term_buf.insert(&mut end, &text);
+            let respawn_rdp = {
+                let last_h = Rc::clone(&last_rdp_host);
+                let rdp_lbl = rdp_banner.clone();
+                let rdp_slot = Rc::clone(&active_rdp);
+                let rdp_gen_c = Rc::clone(&last_rdp_gen);
+                let rdp_res_c = Rc::clone(&rdp_last_resize);
+                let rdp_conn_c = Rc::clone(&rdp_was_connected);
+                let rdp_rt_c = Rc::clone(&rdp_rt);
+                let st_r = Rc::clone(&state);
+                Rc::new(move |nla_override: Option<bool>| {
+                    let Some(h) = last_h.borrow().clone() else {
+                        return;
+                    };
+                    *rdp_gen_c.borrow_mut() = u64::MAX;
+                    *rdp_res_c.borrow_mut() = (0, 0);
+                    *rdp_conn_c.borrow_mut() = false;
+                    let saved_pw = st_r.borrow().host_password(&h.id).unwrap_or_default();
+                    let mut cfg = h.rdp.clone().unwrap_or_default();
+                    if let Some(nla) = nla_override {
+                        cfg.enable_nla = nla;
                     }
-                    if session.is_closed() {
-                        should_close = true;
+                    rdp_lbl.set_text(&format!(
+                        "{:?} · RDP · {}@{}:{} · Connecting…",
+                        h.environment,
+                        h.username.as_deref().unwrap_or("Administrator"),
+                        h.address,
+                        h.port.unwrap_or(3389)
+                    ));
+                    if let Some(rt) = rdp_rt_c.as_ref() {
+                        let _guard = rt.enter();
+                        let kh = LinuxWorkbenchState::default_vault_path()
+                            .with_file_name("rdp_known_hosts.json");
+                        let sess = tb_rdp::RdpSession::spawn(
+                            tb_rdp::RdpConnectParams {
+                                host: h.address,
+                                port: h.port.unwrap_or(3389),
+                                domain: cfg.domain.clone(),
+                                username: h.username.unwrap_or_else(|| "Administrator".to_owned()),
+                                password: zeroize::Zeroizing::new(saved_pw),
+                                config: cfg,
+                                accept_new_cert: true,
+                                timeout: std::time::Duration::from_secs(20),
+                            },
+                            kh,
+                        );
+                        *rdp_slot.borrow_mut() = Some(sess);
                     }
-                }
-                if should_close {
-                    *pty_r.borrow_mut() = None;
-                    term_buf.set_text("");
-                    if st_stack.visible_child_name().as_deref() == Some("Terminal") {
-                        st_stack.set_visible_child_name("Hosts");
-                    }
-                    // Respawn ready for the next Local Shell open
-                    *pty_r.borrow_mut() = LocalPtySession::spawn(None, 120, 36).ok();
-                }
-                gtk4::glib::ControlFlow::Continue
+                })
+            };
+            let r1 = Rc::clone(&respawn_rdp);
+            let ovr1 = Rc::clone(&rdp_nla_override);
+            rdp_reconnect_btn.connect_clicked(move |_| r1(ovr1.get()));
+            let r2 = Rc::clone(&respawn_rdp);
+            let ovr2 = Rc::clone(&rdp_nla_override);
+            rdp_no_nla_btn.connect_clicked(move |_| {
+                ovr2.set(Some(false));
+                r2(Some(false));
+            });
+            let rdp_slot_c = Rc::clone(&active_rdp);
+            let st_stk = stack.clone();
+            rdp_close_btn.connect_clicked(move |_| {
+                *rdp_slot_c.borrow_mut() = None;
+                st_stk.set_visible_child_name("Hosts");
             });
         }
-        {
-            let pty_w = Rc::clone(&pty);
-            let entry = cmd_entry.clone();
-            run_btn.connect_clicked(move |_| {
-                let text = entry.text().to_string();
-                if text.is_empty() {
+
+        // Dynamic Multi-Tab Strip + Split Panes + Safe Mode Confirmation Dialog + MultiExec Broadcast
+        let close_tab_fn: Rc<dyn Fn(&str)> = {
+            let tabs_r = Rc::clone(&open_tabs);
+            let active_r = Rc::clone(&active_tab_id);
+            let stk_r = stack.clone();
+            let hooks_r = Rc::clone(&hook_ledger);
+            let rebuild_r = Rc::clone(&rebuild_tabs_slot);
+            Rc::new(move |tid: &str| {
+                hooks_r.borrow_mut().teardown_session(tid);
+                let mut removed_widget = None;
+                let mut next_active = None;
+                {
+                    let mut tabs = tabs_r.borrow_mut();
+                    if let Some(pos) = tabs.iter().position(|t| t.id == tid) {
+                        let tab = tabs.remove(pos);
+                        tab.primary_pane.shutdown();
+                        if let Some(sp) = tab.split_pane.borrow().as_ref() {
+                            sp.shutdown();
+                        }
+                        removed_widget = Some(tab.page_widget);
+                        if active_r.borrow().as_deref() == Some(tid) {
+                            next_active = if tabs.is_empty() {
+                                None
+                            } else {
+                                Some(tabs[pos.saturating_sub(1).min(tabs.len() - 1)].id.clone())
+                            };
+                        }
+                    }
+                }
+                if let Some(w) = removed_widget {
+                    stk_r.remove(&w);
+                }
+                if active_r.borrow().as_deref() == Some(tid) {
+                    *active_r.borrow_mut() = next_active.clone();
+                    if let Some(nid) = next_active {
+                        stk_r.set_visible_child_name(&nid);
+                    } else {
+                        stk_r.set_visible_child_name("Hosts");
+                    }
+                }
+                if let Some(f) = rebuild_r.borrow().as_ref() {
+                    f();
+                }
+            })
+        };
+
+        let rebuild_tabs_fn: RefreshFn = {
+            let tabs_r = Rc::clone(&open_tabs);
+            let active_r = Rc::clone(&active_tab_id);
+            let box_r = session_tabs_box.clone();
+            let v_btn = vaults_tab_btn.clone();
+            let stk_r = stack.clone();
+            let close_r = Rc::clone(&close_tab_fn);
+            Rc::new(move || {
+                while let Some(c) = box_r.first_child() {
+                    box_r.remove(&c);
+                }
+                let cur_active = active_r.borrow().clone();
+                if cur_active.is_none() {
+                    v_btn.add_css_class("tb-tab-active");
+                } else {
+                    v_btn.remove_css_class("tb-tab-active");
+                }
+                for tab in tabs_r.borrow().iter() {
+                    let pill = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+                    pill.add_css_class("tb-tab-pill");
+                    if cur_active.as_deref() == Some(tab.id.as_str()) {
+                        pill.add_css_class("tb-tab-pill-active");
+                        match tab.env {
+                            EnvironmentTier::Production => pill.add_css_class("tb-tab-pill-prod"),
+                            EnvironmentTier::Staging => pill.add_css_class("tb-tab-pill-stg"),
+                            _ => {}
+                        }
+                    }
+                    let sel_b = gtk4::Button::with_label(&tab.title);
+                    sel_b.add_css_class("flat");
+                    {
+                        let act_c = Rc::clone(&active_r);
+                        let stk_c = stk_r.clone();
+                        let tid = tab.id.clone();
+                        let pane_focus = tab.primary_pane.widget.clone();
+                        let reb_c = Rc::clone(&rebuild_tabs_slot);
+                        sel_b.connect_clicked(move |_| {
+                            *act_c.borrow_mut() = Some(tid.clone());
+                            stk_c.set_visible_child_name(&tid);
+                            pane_focus.grab_focus();
+                            if let Some(f) = reb_c.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                    }
+                    let x_b = gtk4::Button::with_label("×");
+                    x_b.add_css_class("flat");
+                    {
+                        let cl = Rc::clone(&close_r);
+                        let tid = tab.id.clone();
+                        x_b.connect_clicked(move |_| cl(&tid));
+                    }
+                    pill.append(&sel_b);
+                    pill.append(&x_b);
+                    box_r.append(&pill);
+                }
+            })
+        };
+        *rebuild_tabs_slot.borrow_mut() = Some(Rc::clone(&rebuild_tabs_fn));
+
+        // Safe-Mode guarded command dispatcher (with real AlertDialog + MultiExec broadcast)
+        let dispatch_cmd_fn: DispatchCmdFn = {
+            let tabs_r = Rc::clone(&open_tabs);
+            let active_r = Rc::clone(&active_tab_id);
+            let bcast_r = Rc::clone(&broadcast_enabled);
+            let win_r = Rc::clone(&window_slot);
+            let toast_r = Rc::clone(&show_toast);
+            Rc::new(move |cmd: String| {
+                let trimmed = cmd.trim().to_owned();
+                if trimmed.is_empty() {
                     return;
                 }
-                if !LinuxWorkbenchState::evaluate_safemode(
-                    &text,
-                    EnvironmentTier::Production,
-                    SafeModeLevel::Guarded,
-                ) && let Some(session) = pty_w.borrow().as_ref()
+                let active_id = active_r.borrow().clone();
+                let (env, level) = tabs_r
+                    .borrow()
+                    .iter()
+                    .find(|t| Some(t.id.as_str()) == active_id.as_deref())
+                    .map_or((EnvironmentTier::Local, SafeModeLevel::Off), |t| {
+                        (t.env, t.safe_mode)
+                    });
+
+                let send_now = {
+                    let tabs_s = Rc::clone(&tabs_r);
+                    let act_s = active_id.clone();
+                    let bcast_s = bcast_r.get();
+                    let toast_s = Rc::clone(&toast_r);
+                    Rc::new(move |payload_cmd: String| {
+                        let line = format!("{payload_cmd}\r");
+                        let tabs = tabs_s.borrow();
+                        if bcast_s {
+                            let mut pane_cnt = 0;
+                            for t in tabs.iter() {
+                                t.primary_pane.write_str(&line);
+                                pane_cnt += 1;
+                                if let Some(sp) = t.split_pane.borrow().as_ref() {
+                                    sp.write_str(&line);
+                                    pane_cnt += 1;
+                                }
+                            }
+                            toast_s(&format!("Broadcast command to {pane_cnt} pane(s)"));
+                        } else if let Some(t) =
+                            tabs.iter().find(|x| Some(x.id.as_str()) == act_s.as_deref())
+                        {
+                            t.primary_pane.write_str(&line);
+                        }
+                    })
+                };
+
+                if let Some(challenge) = runtime::evaluate_safemode_detailed(&trimmed, env, level)
+                    && let Some(win) = win_r.borrow().as_ref()
                 {
-                    let line = format!("{text}\n");
-                    let _ = session.write_all(line.as_bytes());
-                    entry.set_text("");
+                    let dlg = adw::AlertDialog::new(
+                        Some(&format!("Production Safe Mode · {}", challenge.rule_name)),
+                        Some(&format!(
+                            "TermBase intercepted a destructive command on a {:?} host before transmission:\n\n{}",
+                            env, challenge.command
+                        )),
+                    );
+                    dlg.add_response("cancel", "Cancel");
+                    dlg.add_response("run", "Confirm & Run");
+                    dlg.set_response_appearance("run", adw::ResponseAppearance::Destructive);
+                    dlg.set_default_response(Some("cancel"));
+                    let sn = Rc::clone(&send_now);
+                    let cmd_ok = trimmed.clone();
+                    dlg.connect_response(None, move |_, resp| {
+                        if resp == "run" {
+                            sn(cmd_ok.clone());
+                        }
+                    });
+                    dlg.present(Some(win));
+                    return;
                 }
-            });
+                send_now(trimmed);
+            })
+        };
+        *dispatch_cmd_slot.borrow_mut() = Some(Rc::clone(&dispatch_cmd_fn));
+
+        // Open a live Terminal / SSH / Split Workspace tab
+        let open_term_tab_fn: OpenTermTabFn = {
+            let st_o = Rc::clone(&state);
+            let rt_o = Rc::clone(&rdp_rt);
+            let tabs_o = Rc::clone(&open_tabs);
+            let active_o = Rc::clone(&active_tab_id);
+            let cnt_o = Rc::clone(&local_shell_counter);
+            let bcast_o = Rc::clone(&broadcast_enabled);
+            let hooks_o = Rc::clone(&hook_ledger);
+            let stk_o = stack.clone();
+            let reb_o = Rc::clone(&rebuild_tabs_fn);
+            let close_o = Rc::clone(&close_tab_fn);
+            let disp_o = Rc::clone(&dispatch_cmd_fn);
+            let ai_o = Rc::clone(&open_ai_slot);
+            let toast_o = Rc::clone(&show_toast);
+            Rc::new(move |primary_host: Option<Host>, split_host: Option<Host>, custom_title: Option<String>| {
+                let Some(rt) = rt_o.as_ref() else {
+                    toast_o("Async runtime unavailable");
+                    return;
+                };
+                let (tab_id, title, proto, addr, port, user, env, safe_mode, pw, pem, is_remote) =
+                    if let Some(ref h) = primary_host {
+                        let pw = st_o.borrow().host_password(&h.id);
+                        let pem = st_o.borrow().host_key_pem(&h.id);
+                        let id = format!("tab-{}-{}", h.id, cnt_o.get() + 1);
+                        cnt_o.set(cnt_o.get() + 1);
+                        hooks_o.borrow_mut().arm_and_run_pre(
+                            &id,
+                            h.pre_connect_hook.as_deref(),
+                            h.post_disconnect_hook.as_deref(),
+                        );
+                        (
+                            id,
+                            custom_title.unwrap_or_else(|| h.label.clone()),
+                            h.protocol,
+                            h.address.clone(),
+                            h.port.unwrap_or(22),
+                            h.username.clone().unwrap_or_else(|| {
+                                std::env::var("USER").unwrap_or_else(|_| "root".to_owned())
+                            }),
+                            h.environment,
+                            h.safe_mode.unwrap_or(if h.environment == EnvironmentTier::Production {
+                                SafeModeLevel::Guarded
+                            } else {
+                                SafeModeLevel::Alert
+                            }),
+                            pw,
+                            pem,
+                            h.protocol != Protocol::LocalPty,
+                        )
+                    } else {
+                        let n = cnt_o.get() + 1;
+                        cnt_o.set(n);
+                        (
+                            format!("local-{n}"),
+                            custom_title.unwrap_or_else(|| {
+                                if n == 1 {
+                                    "Local Shell".to_owned()
+                                } else {
+                                    format!("Local Shell {n}")
+                                }
+                            }),
+                            Protocol::LocalPty,
+                            "localhost".to_owned(),
+                            0,
+                            std::env::var("USER").unwrap_or_else(|_| "user".to_owned()),
+                            EnvironmentTier::Local,
+                            SafeModeLevel::Off,
+                            None,
+                            None,
+                            false,
+                        )
+                    };
+
+                let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                match env {
+                    EnvironmentTier::Production => hdr.add_css_class("tb-env-prod"),
+                    EnvironmentTier::Staging => hdr.add_css_class("tb-env-stg"),
+                    _ => hdr.add_css_class("tb-env-local"),
+                }
+                let ep_text = if proto == Protocol::LocalPty {
+                    format!("LOCAL PTY · {user}@localhost")
+                } else {
+                    format!("{proto:?} · {user}@{addr}:{port}")
+                };
+                let ep_lbl = gtk4::Label::new(Some(&ep_text));
+                ep_lbl.set_xalign(0.0);
+                ep_lbl.set_hexpand(true);
+                let fp_lbl = gtk4::Label::new(None);
+                fp_lbl.add_css_class("tb-muted");
+
+                let split_btn = gtk4::Button::with_label("Split");
+                split_btn.set_tooltip_text(Some("Toggle Split Pane (Ctrl+D)"));
+                split_btn.add_css_class("tb-btn-neutral");
+                let bcast_btn = gtk4::ToggleButton::with_label("MultiExec");
+                bcast_btn.set_active(bcast_o.get());
+                bcast_btn.set_tooltip_text(Some("Broadcast commands to all open panes"));
+                let ai_hdr_btn = gtk4::Button::with_label("AI");
+                ai_hdr_btn.add_css_class("tb-btn-ai");
+
+                hdr.append(&ep_lbl);
+                hdr.append(&fp_lbl);
+                if proto == Protocol::Ssh {
+                    let sftp_b = gtk4::Button::with_label("SFTP");
+                    sftp_b.add_css_class("tb-btn-neutral");
+                    let stk_s = stk_o.clone();
+                    let act_s = Rc::clone(&active_o);
+                    let reb_s = Rc::clone(&reb_o);
+                    sftp_b.connect_clicked(move |_| {
+                        *act_s.borrow_mut() = None;
+                        stk_s.set_visible_child_name(SidebarSection::Sftp.label());
+                        reb_s();
+                    });
+                    hdr.append(&sftp_b);
+                }
+                hdr.append(&split_btn);
+                hdr.append(&bcast_btn);
+                hdr.append(&ai_hdr_btn);
+                page.append(&hdr);
+
+                let error_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                error_bar.add_css_class("tb-env-prod");
+                error_bar.set_visible(false);
+                let error_lbl = gtk4::Label::new(None);
+                error_lbl.set_xalign(0.0);
+                error_lbl.set_hexpand(true);
+                let err_close = gtk4::Button::with_label("Close Tab");
+                err_close.add_css_class("tb-btn-neutral");
+                {
+                    let cl = Rc::clone(&close_o);
+                    let tid_c = tab_id.clone();
+                    err_close.connect_clicked(move |_| cl(&tid_c));
+                }
+                error_bar.append(&error_lbl);
+                error_bar.append(&err_close);
+                page.append(&error_bar);
+
+                let split_container = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                split_container.set_hexpand(true);
+                split_container.set_vexpand(true);
+                page.append(&split_container);
+
+                let cmd_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                cmd_bar.add_css_class("tb-command-bar");
+                cmd_bar.set_visible(bcast_o.get());
+                let cmd_entry = gtk4::Entry::new();
+                cmd_entry.set_hexpand(true);
+                cmd_entry.set_placeholder_text(Some(
+                    "Safe-Mode / MultiExec command bar (Enter to send)…",
+                ));
+                let cmd_send = gtk4::Button::with_label("Send");
+                cmd_send.add_css_class("tb-btn-primary");
+                {
+                    let disp = Rc::clone(&disp_o);
+                    let ent = cmd_entry.clone();
+                    cmd_send.connect_clicked(move |_| {
+                        let txt = ent.text().to_string();
+                        if !txt.trim().is_empty() {
+                            disp(txt);
+                            ent.set_text("");
+                        }
+                    });
+                }
+                {
+                    let disp = Rc::clone(&disp_o);
+                    cmd_entry.connect_activate(move |ent| {
+                        let txt = ent.text().to_string();
+                        if !txt.trim().is_empty() {
+                            disp(txt);
+                            ent.set_text("");
+                        }
+                    });
+                }
+                cmd_bar.append(&cmd_entry);
+                cmd_bar.append(&cmd_send);
+                page.append(&cmd_bar);
+
+                // 24px Bottom Status Bar (Connected, cols×rows, Safe Mode, Snippets Quick-Run, Cmd Bar toggle)
+                let status_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                status_bar.add_css_class("tb-status-bar");
+                let conn_lbl = gtk4::Label::new(Some("● Connected"));
+                conn_lbl.add_css_class("tb-accent");
+                let dims_lbl = gtk4::Label::new(Some("100×32"));
+                let sm_lbl = gtk4::Label::new(Some(&format!("Safe Mode: {safe_mode:?}")));
+                let s_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                s_spacer.set_hexpand(true);
+                let snips_btn = gtk4::MenuButton::builder().label("Snippets").build();
+                snips_btn.add_css_class("flat");
+                {
+                    let pop = gtk4::Popover::new();
+                    let st_sn = Rc::clone(&st_o);
+                    let disp_sn = Rc::clone(&disp_o);
+                    let pop_c = pop.clone();
+                    snips_btn.set_popover(Some(&pop));
+                    pop.connect_show(move |p_ref| {
+                        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                        let snips = st_sn.borrow().doc.snippets.clone();
+                        if snips.is_empty() {
+                            vbox.append(&gtk4::Label::new(Some("No saved snippets yet")));
+                        } else {
+                            for s in snips {
+                                let b = gtk4::Button::with_label(&s.name);
+                                b.add_css_class("flat");
+                                let d = Rc::clone(&disp_sn);
+                                let body = s.body.clone();
+                                let pc = pop_c.clone();
+                                b.connect_clicked(move |_| {
+                                    pc.popdown();
+                                    d(body.clone());
+                                });
+                                vbox.append(&b);
+                            }
+                        }
+                        p_ref.set_child(Some(&vbox));
+                    });
+                }
+                let cmd_toggle = gtk4::Button::with_label("Cmd Bar");
+                cmd_toggle.add_css_class("flat");
+                {
+                    let cb = cmd_bar.clone();
+                    cmd_toggle.connect_clicked(move |_| cb.set_visible(!cb.is_visible()));
+                }
+                status_bar.append(&conn_lbl);
+                status_bar.append(&dims_lbl);
+                status_bar.append(&sm_lbl);
+                status_bar.append(&s_spacer);
+                status_bar.append(&snips_btn);
+                status_bar.append(&cmd_toggle);
+                page.append(&status_bar);
+
+                let kh_path = st_o.borrow().vault_path.with_file_name("known_hosts.json");
+                let cur_theme = st_o.borrow().theme;
+                let fp_c = fp_lbl.clone();
+                let dims_c = dims_lbl.clone();
+                let err_bar_c = error_bar.clone();
+                let err_lbl_c = error_lbl.clone();
+                let close_cb = Rc::clone(&close_o);
+                let tid_for_close = tab_id.clone();
+
+                let primary_pane = NativeTerminalPane::new(
+                    rt,
+                    proto,
+                    &addr,
+                    port,
+                    &user,
+                    pw,
+                    pem,
+                    kh_path.clone(),
+                    cur_theme,
+                    Rc::new(move |fp| fp_c.set_text(&fp[..fp.len().min(20)])),
+                    Rc::new(move |c, r| dims_c.set_text(&format!("{c}×{r}"))),
+                    Rc::new(move |err_opt| {
+                        if let Some(err) = err_opt {
+                            err_lbl_c.set_text(&format!("Connection error: {err}"));
+                            err_bar_c.set_visible(true);
+                        } else {
+                            close_cb(&tid_for_close);
+                        }
+                    }),
+                );
+
+                let split_pane_slot: Rc<RefCell<Option<NativeTerminalPane>>> =
+                    Rc::new(RefCell::new(None));
+
+                let attach_panes = {
+                    let cont = split_container.clone();
+                    let p1 = primary_pane.widget.clone();
+                    let sp_slot = Rc::clone(&split_pane_slot);
+                    Rc::new(move || {
+                        while let Some(c) = cont.first_child() {
+                            cont.remove(&c);
+                        }
+                        if let Some(parent) = p1.parent()
+                            && let Ok(b) = parent.downcast::<gtk4::Box>()
+                        {
+                            b.remove(&p1);
+                        }
+                        if let Some(sp) = sp_slot.borrow().as_ref() {
+                            let paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+                            paned.set_hexpand(true);
+                            paned.set_vexpand(true);
+                            paned.set_wide_handle(true);
+                            paned.set_start_child(Some(&p1));
+                            paned.set_end_child(Some(&sp.widget));
+                            cont.append(&paned);
+                        } else {
+                            cont.append(&p1);
+                        }
+                    })
+                };
+
+                if let Some(sh) = split_host {
+                    let spw = st_o.borrow().host_password(&sh.id);
+                    let spem = st_o.borrow().host_key_pem(&sh.id);
+                    let sp_slot_cl = Rc::clone(&split_pane_slot);
+                    let att_cl = Rc::clone(&attach_panes);
+                    let sp = NativeTerminalPane::new(
+                        rt,
+                        sh.protocol,
+                        &sh.address,
+                        sh.port.unwrap_or(22),
+                        sh.username.as_deref().unwrap_or("root"),
+                        spw,
+                        spem,
+                        kh_path.clone(),
+                        cur_theme,
+                        Rc::new(|_| {}),
+                        Rc::new(|_, _| {}),
+                        Rc::new(move |_| {
+                            if let Some(old) = sp_slot_cl.borrow_mut().take() {
+                                old.shutdown();
+                            }
+                            att_cl();
+                        }),
+                    );
+                    *split_pane_slot.borrow_mut() = Some(sp);
+                }
+                attach_panes();
+
+                // Split Pane Toggle button & Ctrl+D action
+                let split_toggle_fn: RefreshFn = {
+                    let sp_slot_b = Rc::clone(&split_pane_slot);
+                    let att_b = Rc::clone(&attach_panes);
+                    let rt_b = Rc::clone(&rt_o);
+                    let st_b = Rc::clone(&st_o);
+                    let toast_b = Rc::clone(&toast_o);
+                    Rc::new(move || {
+                        if let Some(old) = sp_slot_b.borrow_mut().take() {
+                            old.shutdown();
+                            att_b();
+                            toast_b("Closed split pane");
+                            return;
+                        }
+                        if let Some(rt_in) = rt_b.as_ref() {
+                            let kh = st_b.borrow().vault_path.with_file_name("known_hosts.json");
+                            let th = st_b.borrow().theme;
+                            let sp_cl = Rc::clone(&sp_slot_b);
+                            let at_cl = Rc::clone(&att_b);
+                            let sp = NativeTerminalPane::new(
+                                rt_in,
+                                Protocol::LocalPty,
+                                "localhost",
+                                0,
+                                "user",
+                                None,
+                                None,
+                                kh,
+                                th,
+                                Rc::new(|_| {}),
+                                Rc::new(|_, _| {}),
+                                Rc::new(move |_| {
+                                    if let Some(o) = sp_cl.borrow_mut().take() {
+                                        o.shutdown();
+                                    }
+                                    at_cl();
+                                }),
+                            );
+                            *sp_slot_b.borrow_mut() = Some(sp);
+                            att_b();
+                            toast_b("Split terminal pane (Ctrl+D to close)");
+                        }
+                    })
+                };
+                {
+                    let stf = Rc::clone(&split_toggle_fn);
+                    split_btn.connect_clicked(move |_| stf());
+                }
+
+                // MultiExec Broadcast Toggle button
+                {
+                    let bc_flag = Rc::clone(&bcast_o);
+                    let cb_ref = cmd_bar.clone();
+                    let toast_m = Rc::clone(&toast_o);
+                    bcast_btn.connect_toggled(move |btn| {
+                        let on = btn.is_active();
+                        bc_flag.set(on);
+                        if on {
+                            cb_ref.set_visible(true);
+                            cb_ref.add_css_class("tb-multiexec-bar");
+                            toast_m("MultiExec Broadcast ON — commands fan out to all panes");
+                        } else {
+                            cb_ref.remove_css_class("tb-multiexec-bar");
+                            toast_m("MultiExec Broadcast OFF");
+                        }
+                    });
+                }
+
+                // Inline AI button in Session Header
+                {
+                    let ai_c = Rc::clone(&ai_o);
+                    ai_hdr_btn.connect_clicked(move |_| {
+                        if let Some(f) = ai_c.borrow().as_ref() {
+                            f();
+                        }
+                    });
+                }
+
+                stk_o.add_named(&page, Some(&tab_id));
+                stk_o.set_visible_child_name(&tab_id);
+                primary_pane.widget.grab_focus();
+
+                let tab_rec = OpenLinuxTab {
+                    id: tab_id.clone(),
+                    title,
+                    env,
+                    safe_mode,
+                    is_remote,
+                    primary_pane,
+                    split_pane: split_pane_slot,
+                    split_toggle: split_toggle_fn,
+                    page_widget: page,
+                };
+                tabs_o.borrow_mut().push(tab_rec);
+                *active_o.borrow_mut() = Some(tab_id);
+                reb_o();
+            })
+        };
+        *open_term_tab_slot.borrow_mut() = Some(Rc::clone(&open_term_tab_fn));
+
+        // Wire '+' New Local Shell tab button
+        {
+            let open_t = Rc::clone(&open_term_tab_fn);
+            new_shell_btn.connect_clicked(move |_| open_t(None, None, None));
         }
 
         // Wire filter search
@@ -1552,10 +2308,12 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Wire theme toggle
+        // Wire theme toggle (CSS + libadwaita StyleManager + sun/moon icon + live terminals)
         {
             let state_t = Rc::clone(&state);
             let prov = provider.clone();
+            let tabs_t = Rc::clone(&open_tabs);
+            let btn_t = theme_btn.clone();
             theme_btn.connect_clicked(move |_| {
                 let next = {
                     let mut st = state_t.borrow_mut();
@@ -1567,15 +2325,35 @@ fn launch_gtk_app() -> ExitCode {
                     st.persist_theme();
                     st.theme
                 };
+                adw::StyleManager::default().set_color_scheme(if next == ThemeVariant::Dark {
+                    adw::ColorScheme::ForceDark
+                } else {
+                    adw::ColorScheme::ForceLight
+                });
+                btn_t.set_icon_name(if next == ThemeVariant::Dark {
+                    "weather-clear-symbolic"
+                } else {
+                    "weather-clear-night-symbolic"
+                });
                 prov.load_from_string(&theme::build_gtk_css(next));
+                for tab in tabs_t.borrow().iter() {
+                    tab.primary_pane.update_theme(next);
+                    if let Some(sp) = tab.split_pane.borrow().as_ref() {
+                        sp.update_theme(next);
+                    }
+                }
             });
         }
 
         // Wire vaults tab return
         {
             let st_stack = stack.clone();
+            let act_r = Rc::clone(&active_tab_id);
+            let reb_r = Rc::clone(&rebuild_tabs_fn);
             vaults_tab_btn.connect_clicked(move |_| {
+                *act_r.borrow_mut() = None;
                 st_stack.set_visible_child_name("Hosts");
+                reb_r();
             });
         }
 
@@ -1604,6 +2382,7 @@ fn launch_gtk_app() -> ExitCode {
 
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.append(&header);
+        root.append(&toast_bar);
         root.append(&body);
 
         let window = adw::ApplicationWindow::builder()
@@ -1615,40 +2394,133 @@ fn launch_gtk_app() -> ExitCode {
             .build();
         *window_slot.borrow_mut() = Some(window.clone());
 
-        // Real interactive Host Editor dialog (Create & Edit, saves credentials inside TermBase AES-256-GCM Keychain)
+        // Real interactive Host Editor dialog (Create & Edit, all 8 protocols, Keychain picker, PEM key, Safe Mode, Hooks, Test Connection, Save & Connect)
         let host_editor_fn: HostEditorFn = {
             let st_ed = Rc::clone(&state);
             let win_ed = window.clone();
             let rend_ed = Rc::clone(&render_hosts_fn);
             let kc_ed = Rc::clone(&render_keychain);
+            let open_t_ed = Rc::clone(&open_term_tab_slot);
             Rc::new(move |existing: Option<Host>, default_proto: Protocol| {
                 let is_edit = existing.is_some();
                 let dlg = adw::AlertDialog::new(
                     Some(if is_edit { "Edit Host Connection" } else { "New Host Connection" }),
                     Some("Credentials are encrypted inside TermBase's own AES-256-GCM Keychain vault."),
                 );
-                let form = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-                form.set_width_request(380);
+                let form = gtk4::Box::new(gtk4::Orientation::Vertical, 7);
+                form.set_width_request(440);
                 let lbl_e = gtk4::Entry::new();
                 lbl_e.set_placeholder_text(Some("Label (e.g. prod-api-01)"));
-                let proto_dd = gtk4::DropDown::from_strings(&["SSH", "RDP", "Mosh", "Telnet", "Local Shell"]);
+                let proto_dd = gtk4::DropDown::from_strings(&[
+                    "SSHv2",
+                    "RDP",
+                    "Local PTY Shell",
+                    "Mosh",
+                    "Telnet",
+                    "Serial Port",
+                    "AWS SSM",
+                    "kubectl exec",
+                ]);
                 let addr_e = gtk4::Entry::new();
-                addr_e.set_placeholder_text(Some("Host / IP address"));
+                addr_e.set_placeholder_text(Some("Host / IP / Serial port (e.g. /dev/ttyUSB0)"));
                 let port_e = gtk4::Entry::new();
                 port_e.set_placeholder_text(Some("Port"));
                 let user_e = gtk4::Entry::new();
                 user_e.set_placeholder_text(Some("Username"));
+
+                // Keychain Identity picker
+                let kc_items: Vec<(String, String)> = st_ed
+                    .borrow()
+                    .doc
+                    .keychain_items
+                    .iter()
+                    .map(|k| (k.id.clone(), format!("{} ({:?})", k.label, k.kind)))
+                    .collect();
+                let mut kc_labels: Vec<String> = vec!["(No Keychain item — direct credentials)".to_owned()];
+                for (_, l) in &kc_items {
+                    kc_labels.push(l.clone());
+                }
+                let kc_refs: Vec<&str> = kc_labels.iter().map(String::as_str).collect();
+                let kc_dd = gtk4::DropDown::from_strings(&kc_refs);
+
                 let pass_e = gtk4::PasswordEntry::new();
-                pass_e.set_placeholder_text(Some("Password (optional, saved in TermBase Vault)"));
-                let env_dd = gtk4::DropDown::from_strings(&["Local", "Staging", "Production"]);
+                pass_e.set_placeholder_text(Some("Password (optional, saved in AES-256-GCM Vault)"));
+                let pem_e = gtk4::Entry::new();
+                pem_e.set_placeholder_text(Some("SSH Private Key PEM or ~/.ssh/id_ed25519 path (optional)"));
+
+                let env_dd = gtk4::DropDown::from_strings(&["Default", "Local", "Staging", "Production"]);
+                let safe_dd = gtk4::DropDown::from_strings(&["Safe Mode: Off", "Safe Mode: Alert", "Safe Mode: Guarded"]);
+                let pre_hook_e = gtk4::Entry::new();
+                pre_hook_e.set_placeholder_text(Some("Pre-connect hook shell command (optional)"));
+                let post_hook_e = gtk4::Entry::new();
+                post_hook_e.set_placeholder_text(Some("Post-disconnect teardown command (optional)"));
+
+                // Test Connection TCP latency probe
+                let test_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                let test_btn = gtk4::Button::with_label("Test Connection");
+                test_btn.add_css_class("tb-btn-neutral");
+                let test_lbl = gtk4::Label::new(None);
+                test_lbl.add_css_class("tb-muted");
+                test_lbl.set_xalign(0.0);
+                {
+                    let a_ref = addr_e.clone();
+                    let p_ref = port_e.clone();
+                    let pr_ref = proto_dd.clone();
+                    let l_ref = test_lbl.clone();
+                    test_btn.connect_clicked(move |_| {
+                        if pr_ref.selected() == 2 {
+                            l_ref.set_text("✓ Local PTY ready");
+                            return;
+                        }
+                        let host_str = a_ref.text().trim().to_owned();
+                        if host_str.is_empty() {
+                            l_ref.set_text("Enter a hostname first.");
+                            return;
+                        }
+                        let default_p = if pr_ref.selected() == 1 { 3389 } else { 22 };
+                        let pt = p_ref.text().trim().parse::<u16>().unwrap_or(default_p);
+                        l_ref.set_text(&format!("Probing {host_str}:{pt}…"));
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let res = tokio::runtime::Runtime::new().map_or_else(
+                                |e| Err(e.to_string()),
+                                |rt| {
+                                    rt.block_on(runtime::test_tcp_connection(&host_str, pt))
+                                        .map_err(|e| e.to_string())
+                                },
+                            );
+                            let _ = tx.send(res);
+                        });
+                        let lbl_r = l_ref.clone();
+                        gtk4::glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
+                            match rx.try_recv() {
+                                Ok(Ok(ms)) => {
+                                    lbl_r.set_text(&format!("✓ TCP reachable in {ms} ms"));
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                                Ok(Err(e)) => {
+                                    lbl_r.set_text(&format!("✕ {e}"));
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+                            }
+                        });
+                    });
+                }
+                test_row.append(&test_btn);
+                test_row.append(&test_lbl);
 
                 let init_proto = existing.as_ref().map_or(default_proto, |h| h.protocol);
                 proto_dd.set_selected(match init_proto {
                     Protocol::Rdp => 1,
-                    Protocol::Mosh => 2,
-                    Protocol::Telnet => 3,
-                    Protocol::LocalPty => 4,
-                    _ => 0,
+                    Protocol::LocalPty => 2,
+                    Protocol::Mosh => 3,
+                    Protocol::Telnet => 4,
+                    Protocol::Serial => 5,
+                    Protocol::AwsSsm => 6,
+                    Protocol::KubectlExec => 7,
+                    Protocol::Ssh => 0,
                 });
                 if let Some(ref h) = existing {
                     lbl_e.set_text(&h.label);
@@ -1659,13 +2531,32 @@ fn launch_gtk_app() -> ExitCode {
                     if let Some(ref u) = h.username {
                         user_e.set_text(u);
                     }
+                    if let Some(ref kid) = h.keychain_item_id
+                        && let Some(pos) = kc_items.iter().position(|(id, _)| id == kid)
+                    {
+                        kc_dd.set_selected(u32::try_from(pos + 1).unwrap_or(0));
+                    }
                     env_dd.set_selected(match h.environment {
-                        EnvironmentTier::Staging => 1,
-                        EnvironmentTier::Production => 2,
-                        _ => 0,
+                        EnvironmentTier::Local => 1,
+                        EnvironmentTier::Staging => 2,
+                        EnvironmentTier::Production => 3,
+                        EnvironmentTier::Default => 0,
                     });
+                    safe_dd.set_selected(match h.safe_mode.unwrap_or(SafeModeLevel::Guarded) {
+                        SafeModeLevel::Off => 0,
+                        SafeModeLevel::Alert => 1,
+                        SafeModeLevel::Guarded => 2,
+                    });
+                    if let Some(ref pre) = h.pre_connect_hook {
+                        pre_hook_e.set_text(pre);
+                    }
+                    if let Some(ref post) = h.post_disconnect_hook {
+                        post_hook_e.set_text(post);
+                    }
                 } else {
                     port_e.set_text(if default_proto == Protocol::Rdp { "3389" } else { "22" });
+                    env_dd.set_selected(1);
+                    safe_dd.set_selected(2);
                 }
 
                 form.append(&lbl_e);
@@ -1673,25 +2564,36 @@ fn launch_gtk_app() -> ExitCode {
                 form.append(&addr_e);
                 form.append(&port_e);
                 form.append(&user_e);
+                form.append(&kc_dd);
                 form.append(&pass_e);
+                form.append(&pem_e);
                 form.append(&env_dd);
+                form.append(&safe_dd);
+                form.append(&pre_hook_e);
+                form.append(&post_hook_e);
+                form.append(&test_row);
                 dlg.set_extra_child(Some(&form));
                 dlg.add_response("cancel", "Cancel");
-                dlg.add_response("save", if is_edit { "Save Changes" } else { "Save Host" });
-                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+                dlg.add_response("save", if is_edit { "Save" } else { "Save Host" });
+                dlg.add_response("connect", "Save & Connect");
+                dlg.set_response_appearance("connect", adw::ResponseAppearance::Suggested);
 
                 let st_c = Rc::clone(&st_ed);
                 let rend_c = Rc::clone(&rend_ed);
                 let kc_c = Rc::clone(&kc_ed);
+                let open_c = Rc::clone(&open_t_ed);
                 dlg.connect_response(None, move |_, resp| {
-                    if resp != "save" {
+                    if resp != "save" && resp != "connect" {
                         return;
                     }
                     let proto = match proto_dd.selected() {
                         1 => Protocol::Rdp,
-                        2 => Protocol::Mosh,
-                        3 => Protocol::Telnet,
-                        4 => Protocol::LocalPty,
+                        2 => Protocol::LocalPty,
+                        3 => Protocol::Mosh,
+                        4 => Protocol::Telnet,
+                        5 => Protocol::Serial,
+                        6 => Protocol::AwsSsm,
+                        7 => Protocol::KubectlExec,
                         _ => Protocol::Ssh,
                     };
                     let addr = addr_e.text().trim().to_owned();
@@ -1707,22 +2609,42 @@ fn launch_gtk_app() -> ExitCode {
                         if t.is_empty() { final_addr.clone() } else { t }
                     };
                     let default_p = match proto {
-                    Protocol::Rdp => 3389,
-                    Protocol::Telnet => 23,
-                    _ => 22,
-                };
-                    let port = if proto == Protocol::LocalPty {
+                        Protocol::Rdp => 3389,
+                        Protocol::Telnet => 23,
+                        _ => 22,
+                    };
+                    let port = if matches!(proto, Protocol::LocalPty | Protocol::Serial) {
                         None
                     } else {
                         Some(port_e.text().trim().parse::<u16>().unwrap_or(default_p))
                     };
                     let env = match env_dd.selected() {
-                        1 => EnvironmentTier::Staging,
-                        2 => EnvironmentTier::Production,
-                        _ => EnvironmentTier::Local,
+                        1 => EnvironmentTier::Local,
+                        2 => EnvironmentTier::Staging,
+                        3 => EnvironmentTier::Production,
+                        _ => EnvironmentTier::Default,
                     };
+                    let safe_lvl = match safe_dd.selected() {
+                        0 => SafeModeLevel::Off,
+                        1 => SafeModeLevel::Alert,
+                        _ => SafeModeLevel::Guarded,
+                    };
+                    let selected_kc = usize::try_from(kc_dd.selected())
+                        .ok()
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| kc_items.get(i))
+                        .map(|(id, _)| id.clone());
                     let user_txt = user_e.text().trim().to_owned();
                     let pass_txt = pass_e.text().to_string();
+                    let pem_raw = pem_e.text().trim().to_owned();
+                    let pem_txt = if !pem_raw.is_empty() && !pem_raw.contains("BEGIN") && std::path::Path::new(&pem_raw).is_file() {
+                        std::fs::read_to_string(&pem_raw).unwrap_or(pem_raw)
+                    } else {
+                        pem_raw
+                    };
+                    let pre_txt = pre_hook_e.text().trim().to_owned();
+                    let post_txt = post_hook_e.text().trim().to_owned();
+
                     let mut st = st_c.borrow_mut();
                     let target_group = existing
                         .as_ref()
@@ -1743,19 +2665,15 @@ fn launch_gtk_app() -> ExitCode {
                         address: final_addr,
                         port,
                         username: (!user_txt.is_empty()).then_some(user_txt),
-                        keychain_item_id: existing.as_ref().and_then(|h| h.keychain_item_id.clone()),
+                        keychain_item_id: selected_kc,
                         environment: env,
-                        safe_mode: Some(if env == EnvironmentTier::Production {
-                            SafeModeLevel::Guarded
-                        } else {
-                            SafeModeLevel::Off
-                        }),
+                        safe_mode: Some(safe_lvl),
                         ai_policy: None,
                         jump_chain: Vec::new(),
                         agent_forwarding: existing.as_ref().is_some_and(|h| h.agent_forwarding),
                         startup_snippet_id: None,
-                        pre_connect_hook: existing.as_ref().and_then(|h| h.pre_connect_hook.clone()),
-                        post_disconnect_hook: existing.as_ref().and_then(|h| h.post_disconnect_hook.clone()),
+                        pre_connect_hook: (!pre_txt.is_empty()).then_some(pre_txt),
+                        post_disconnect_hook: (!post_txt.is_empty()).then_some(post_txt),
                         serial: None,
                         rdp: if proto == Protocol::Rdp {
                             existing.as_ref().and_then(|h| h.rdp.clone()).or_else(|| Some(tb_core::RdpConfig::default()))
@@ -1767,12 +2685,19 @@ fn launch_gtk_app() -> ExitCode {
                         favorite: existing.as_ref().is_some_and(|h| h.favorite),
                         notes: existing.as_ref().and_then(|h| h.notes.clone()),
                     };
+                    let host_for_connect = host.clone();
                     let pw_opt = (!pass_txt.is_empty()).then_some(pass_txt.as_str());
-                    let _ = st.upsert_host(host, pw_opt, None);
+                    let pem_opt = (!pem_txt.is_empty()).then_some(pem_txt.as_str());
+                    let _ = st.upsert_host(host, pw_opt, pem_opt);
                     drop(st);
                     rend_c("");
                     if let Some(f) = kc_c.borrow().as_ref() {
                         f();
+                    }
+                    if resp == "connect" && host_for_connect.protocol != Protocol::Rdp
+                        && let Some(f) = open_c.borrow().as_ref()
+                    {
+                        f(Some(host_for_connect), None, None);
                     }
                 });
                 dlg.present(Some(&win_ed));
@@ -1947,12 +2872,15 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Port Forwarding interactive page
+        // Port Forwarding interactive page with LIVE Start/Stop + 1s RX/TX telemetry + (-L/-R/-D)
         let render_tunnels: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_tunnels_fn: RefreshFn = {
             let st_t = Rc::clone(&state);
             let box_t = tunnels_dynamic_box.clone();
             let self_t = Rc::clone(&render_tunnels);
+            let live_t = Rc::clone(&active_tunnels);
+            let rt_t = Rc::clone(&rdp_rt);
+            let toast_t = Rc::clone(&show_toast);
             Rc::new(move || {
                 while let Some(c) = box_t.first_child() {
                     box_t.remove(&c);
@@ -1968,25 +2896,108 @@ fn launch_gtk_app() -> ExitCode {
                 for r in rules {
                     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                     row.add_css_class("tb-card");
+                    let live_info = live_t.borrow().get(&r.id).map(LiveTunnelHandle::stats);
+                    let is_running = live_info.is_some();
+                    let telemetry = live_info.map_or_else(String::new, |(rx, tx, conns, err)| {
+                        err.map_or_else(
+                            || format!(" · LIVE · RX {rx}B · TX {tx}B · {conns} conn"),
+                            |e| format!(" · ERR: {e}"),
+                        )
+                    });
+                    let dst_str = if r.direction == TunnelDirection::Dynamic {
+                        "SOCKS5".to_owned()
+                    } else {
+                        format!(
+                            "{}:{}",
+                            r.target_host.as_deref().unwrap_or("127.0.0.1"),
+                            r.target_port.unwrap_or(0)
+                        )
+                    };
                     let info = gtk4::Label::new(Some(&format!(
-                        "{} · {:?} · {}:{} → {}:{}",
+                        "{}{} · {:?} · {}:{} → {}{}",
+                        if is_running { "● " } else { "" },
                         r.label,
                         r.direction,
                         r.bind_address,
                         r.bind_port,
-                        r.target_host.as_deref().unwrap_or("SOCKS5"),
-                        r.target_port.unwrap_or(0)
+                        dst_str,
+                        telemetry
                     )));
                     info.set_xalign(0.0);
                     info.set_hexpand(true);
+
+                    let toggle_b = gtk4::Button::with_label(if is_running { "Stop" } else { "Start" });
+                    toggle_b.add_css_class(if is_running { "tb-btn-neutral" } else { "tb-btn-primary" });
+                    {
+                        let st_c = Rc::clone(&st_t);
+                        let live_c = Rc::clone(&live_t);
+                        let rt_c = Rc::clone(&rt_t);
+                        let ref_c = Rc::clone(&self_t);
+                        let toast_c = Rc::clone(&toast_t);
+                        let rule_c = r.clone();
+                        toggle_b.connect_clicked(move |_| {
+                            if let Some(old) = live_c.borrow_mut().remove(&rule_c.id) {
+                                old.stop();
+                                toast_c(&format!("Stopped tunnel '{}'", rule_c.label));
+                                if let Some(f) = ref_c.borrow().as_ref() {
+                                    f();
+                                }
+                                return;
+                            }
+                            let host_opt = st_c
+                                .borrow()
+                                .doc
+                                .hosts
+                                .iter()
+                                .find(|h| h.id == rule_c.host_id)
+                                .cloned();
+                            let Some(host) = host_opt else {
+                                toast_c("Tunnel bastion SSH host not found");
+                                return;
+                            };
+                            let pw = st_c.borrow().host_password(&host.id);
+                            let pem = st_c.borrow().host_key_pem(&host.id);
+                            let kh = st_c.borrow().vault_path.with_file_name("known_hosts.json");
+                            if let Some(rt_in) = rt_c.as_ref() {
+                                let bind = format!("{}:{}", rule_c.bind_address, rule_c.bind_port);
+                                let tgt_h = if rule_c.direction == TunnelDirection::Dynamic {
+                                    None
+                                } else {
+                                    rule_c.target_host.clone()
+                                };
+                                let handle = LiveTunnelHandle::start(
+                                    rt_in,
+                                    host.address,
+                                    host.port.unwrap_or(22),
+                                    host.username.unwrap_or_else(|| "root".to_owned()),
+                                    pw,
+                                    pem,
+                                    bind.clone(),
+                                    tgt_h,
+                                    rule_c.target_port.unwrap_or(0),
+                                    kh,
+                                );
+                                live_c.borrow_mut().insert(rule_c.id.clone(), handle);
+                                toast_c(&format!("Started tunnel '{}' on {bind}", rule_c.label));
+                                if let Some(f) = ref_c.borrow().as_ref() {
+                                    f();
+                                }
+                            }
+                        });
+                    }
+
                     let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
                     del_b.set_tooltip_text(Some("Delete Tunnel Rule"));
                     del_b.add_css_class("tb-btn-neutral");
                     {
                         let st_c = Rc::clone(&st_t);
+                        let live_c = Rc::clone(&live_t);
                         let rt = Rc::clone(&self_t);
                         let tid = r.id.clone();
                         del_b.connect_clicked(move |_| {
+                            if let Some(old) = live_c.borrow_mut().remove(&tid) {
+                                old.stop();
+                            }
                             let _ = st_c.borrow_mut().delete_tunnel(&tid);
                             if let Some(f) = rt.borrow().as_ref() {
                                 f();
@@ -1994,6 +3005,7 @@ fn launch_gtk_app() -> ExitCode {
                         });
                     }
                     row.append(&info);
+                    row.append(&toggle_b);
                     row.append(&del_b);
                     box_t.append(&row);
                 }
@@ -2001,6 +3013,22 @@ fn launch_gtk_app() -> ExitCode {
         };
         *render_tunnels.borrow_mut() = Some(Rc::clone(&render_tunnels_fn));
         render_tunnels_fn();
+
+        {
+            let live_p = Rc::clone(&active_tunnels);
+            let stk_p = stack.clone();
+            let rt_p = Rc::clone(&render_tunnels_fn);
+            gtk4::glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
+                if !live_p.borrow().is_empty()
+                    && stk_p.visible_child_name().as_deref()
+                        == Some(SidebarSection::PortForwarding.label())
+                {
+                    rt_p();
+                }
+                gtk4::glib::ControlFlow::Continue
+            });
+        }
+
         {
             let st_t = Rc::clone(&state);
             let win_t = window.clone();
@@ -2026,17 +3054,23 @@ fn launch_gtk_app() -> ExitCode {
                 let dlg = adw::AlertDialog::new(Some("New Port Forwarding Rule"), None);
                 let f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
                 let l_e = gtk4::Entry::new();
-                l_e.set_placeholder_text(Some("Rule label (e.g. Postgres)"));
+                l_e.set_placeholder_text(Some("Rule label (e.g. Postgres Forward)"));
                 let host_names: Vec<&str> = ssh_hosts.iter().map(|(_, n)| n.as_str()).collect();
                 let h_dd = gtk4::DropDown::from_strings(&host_names);
+                let dir_dd = gtk4::DropDown::from_strings(&[
+                    "Local (-L) — Local port → Remote target",
+                    "Remote (-R) — Remote port → Local target",
+                    "Dynamic (-D) — Local SOCKS5 proxy",
+                ]);
                 let bind_port_entry = gtk4::Entry::new();
-                bind_port_entry.set_text("5432");
+                bind_port_entry.set_text("5433");
                 let remote_host_entry = gtk4::Entry::new();
                 remote_host_entry.set_text("127.0.0.1");
                 let remote_port_entry = gtk4::Entry::new();
                 remote_port_entry.set_text("5432");
                 f.append(&l_e);
                 f.append(&h_dd);
+                f.append(&dir_dd);
                 f.append(&bind_port_entry);
                 f.append(&remote_host_entry);
                 f.append(&remote_port_entry);
@@ -2054,34 +3088,53 @@ fn launch_gtk_app() -> ExitCode {
                     let Ok(bind_port) = bind_port_entry.text().trim().parse::<u16>() else {
                         return;
                     };
-                    let Ok(remote_port) = remote_port_entry.text().trim().parse::<u16>() else {
-                        return;
+                    let dir = match dir_dd.selected() {
+                        1 => TunnelDirection::Remote,
+                        2 => TunnelDirection::Dynamic,
+                        _ => TunnelDirection::Local,
+                    };
+                    let (t_host, t_port) = if dir == TunnelDirection::Dynamic {
+                        (None, None)
+                    } else {
+                        let Ok(rp) = remote_port_entry.text().trim().parse::<u16>() else {
+                            return;
+                        };
+                        (Some(remote_host_entry.text().trim().to_owned()), Some(rp))
                     };
                     let idx = usize::try_from(h_dd.selected()).unwrap_or(0);
                     let Some((hid, _)) = ssh_hosts.get(idx) else { return };
                     if lbl.is_empty() {
                         return;
                     }
-                    let _ = st_c.borrow_mut().add_tunnel(
-                        lbl,
-                        hid.clone(),
-                        TunnelDirection::Local,
+                    let rule = TunnelRule {
+                        id: format!("tun-{}", st_c.borrow().doc.tunnels.len() + 1),
+                        vault_id: st_c.borrow().effective_write_vault(),
+                        host_id: hid.clone(),
+                        label: lbl,
+                        direction: dir,
+                        bind_address: "127.0.0.1".to_owned(),
                         bind_port,
-                        Some(remote_host_entry.text().trim().to_owned()),
-                        Some(remote_port),
-                    );
+                        target_host: t_host,
+                        target_port: t_port,
+                        auto_start: false,
+                    };
+                    let _ = st_c.borrow_mut().upsert_tunnel(rule);
                     rt_c();
                 });
                 dlg.present(Some(&win_t));
             });
         }
 
-        // Snippets interactive page
+        // Snippets interactive page (Run through Safe Mode / MultiExec, Copy, Delete)
         let render_snippets: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_snippets_fn: RefreshFn = {
             let st_s = Rc::clone(&state);
             let box_s = snippets_dynamic_box.clone();
             let self_s = Rc::clone(&render_snippets);
+            let disp_s = Rc::clone(&dispatch_cmd_slot);
+            let open_t_s = Rc::clone(&open_term_tab_slot);
+            let tabs_s = Rc::clone(&open_tabs);
+            let toast_s = Rc::clone(&show_toast);
             Rc::new(move || {
                 while let Some(c) = box_s.first_child() {
                     box_s.remove(&c);
@@ -2097,9 +3150,43 @@ fn launch_gtk_app() -> ExitCode {
                 for s in snips {
                     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                     row.add_css_class("tb-card");
-                    let info = gtk4::Label::new(Some(&format!("{} — {}", s.name, s.body)));
+                    let info = gtk4::Label::new(Some(&format!(
+                        "{} [{}] — {}",
+                        s.name,
+                        s.folder.as_deref().unwrap_or("Ops"),
+                        s.body
+                    )));
                     info.set_xalign(0.0);
                     info.set_hexpand(true);
+
+                    let run_b = gtk4::Button::with_label("Run");
+                    run_b.add_css_class("tb-btn-primary");
+                    {
+                        let d = Rc::clone(&disp_s);
+                        let ot = Rc::clone(&open_t_s);
+                        let tbs = Rc::clone(&tabs_s);
+                        let body = s.body.clone();
+                        run_b.connect_clicked(move |_| {
+                            if tbs.borrow().is_empty()
+                                && let Some(f) = ot.borrow().as_ref()
+                            {
+                                f(None, None, None);
+                            }
+                            if let Some(df) = d.borrow().as_ref() {
+                                df(body.clone());
+                            }
+                        });
+                    }
+                    let cp_b = gtk4::Button::with_label("Copy");
+                    cp_b.add_css_class("tb-btn-neutral");
+                    {
+                        let body = s.body.clone();
+                        let t = Rc::clone(&toast_s);
+                        cp_b.connect_clicked(move |btn| {
+                            btn.clipboard().set_text(&body);
+                            t("Copied snippet to clipboard");
+                        });
+                    }
                     let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
                     del_b.set_tooltip_text(Some("Delete Snippet"));
                     del_b.add_css_class("tb-btn-neutral");
@@ -2115,6 +3202,8 @@ fn launch_gtk_app() -> ExitCode {
                         });
                     }
                     row.append(&info);
+                    row.append(&run_b);
+                    row.append(&cp_b);
                     row.append(&del_b);
                     box_s.append(&row);
                 }
@@ -2157,12 +3246,12 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Workspaces interactive page
+        // Workspaces interactive page (REAL 2-Pane Split Launcher!)
         let render_workspaces: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_workspaces_fn: RefreshFn = {
             let st_w = Rc::clone(&state);
             let box_w = workspaces_dynamic_box.clone();
-            let stack_w = stack.clone();
+            let open_t_w = Rc::clone(&open_term_tab_slot);
             let self_w = Rc::clone(&render_workspaces);
             Rc::new(move || {
                 while let Some(c) = box_w.first_child() {
@@ -2177,9 +3266,29 @@ fn launch_gtk_app() -> ExitCode {
                     return;
                 }
                 for ws in list {
+                    let (p1_id, p2_id) = match &ws.root {
+                        PaneNode::Leaf { host_id, .. } => (host_id.clone(), None),
+                        PaneNode::Split { first, second, .. } => {
+                            let h1 = if let PaneNode::Leaf { host_id, .. } = first.as_ref() {
+                                host_id.clone()
+                            } else {
+                                None
+                            };
+                            let h2 = if let PaneNode::Leaf { host_id, .. } = second.as_ref() {
+                                host_id.clone()
+                            } else {
+                                None
+                            };
+                            (h1, h2)
+                        }
+                    };
                     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                     row.add_css_class("tb-card");
-                    let info = gtk4::Label::new(Some(&ws.name));
+                    let info = gtk4::Label::new(Some(&format!(
+                        "{} ({})",
+                        ws.name,
+                        if p2_id.is_some() { "2-Pane Split" } else { "Single Pane" }
+                    )));
                     info.set_xalign(0.0);
                     info.set_hexpand(true);
                     let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
@@ -2200,9 +3309,21 @@ fn launch_gtk_app() -> ExitCode {
                     launch_b.set_tooltip_text(Some("Connect Workspace"));
                     launch_b.add_css_class("tb-btn-primary");
                     {
-                        let st_stk = stack_w.clone();
+                        let st_c = Rc::clone(&st_w);
+                        let ot = Rc::clone(&open_t_w);
+                        let ws_nm = ws.name.clone();
                         launch_b.connect_clicked(move |_| {
-                            st_stk.set_visible_child_name("Terminal");
+                            let st = st_c.borrow();
+                            let h1 = p1_id
+                                .as_ref()
+                                .and_then(|id| st.doc.hosts.iter().find(|h| &h.id == id).cloned());
+                            let h2 = p2_id
+                                .as_ref()
+                                .and_then(|id| st.doc.hosts.iter().find(|h| &h.id == id).cloned());
+                            drop(st);
+                            if let Some(f) = ot.borrow().as_ref() {
+                                f(h1, h2, Some(ws_nm.clone()));
+                            }
                         });
                     }
                     row.append(&info);
@@ -2235,8 +3356,12 @@ fn launch_gtk_app() -> ExitCode {
                 n_e.set_placeholder_text(Some("Workspace name"));
                 let names: Vec<&str> = all_hosts.iter().map(|(_, n)| n.as_str()).collect();
                 let p_dd = gtk4::DropDown::from_strings(&names);
+                let mut sec_labels: Vec<&str> = vec!["Single Pane (None)"];
+                sec_labels.extend(names.iter().copied());
+                let s_dd = gtk4::DropDown::from_strings(&sec_labels);
                 f.append(&n_e);
                 f.append(&p_dd);
+                f.append(&s_dd);
                 dlg.set_extra_child(Some(&f));
                 dlg.add_response("cancel", "Cancel");
                 dlg.add_response("save", "Save Workspace");
@@ -2250,22 +3375,28 @@ fn launch_gtk_app() -> ExitCode {
                     let nm = n_e.text().trim().to_owned();
                     let idx = usize::try_from(p_dd.selected()).unwrap_or(0);
                     let Some((hid, _)) = all_hosts.get(idx) else { return };
+                    let sec_id = usize::try_from(s_dd.selected())
+                        .ok()
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| all_hosts.get(i))
+                        .map(|(id, _)| id.clone());
                     if nm.is_empty() {
                         return;
                     }
-                    let _ = st_c.borrow_mut().upsert_workspace(None, nm, hid.clone(), None);
+                    let _ = st_c.borrow_mut().upsert_workspace(None, nm, hid.clone(), sec_id);
                     rw_c();
                 });
                 dlg.present(Some(&win_w));
             });
         }
 
-        // Known Hosts interactive page (SSH + RDP)
+        // Known Hosts interactive page (SSH + RDP with Copy Fingerprint + Forget)
         let render_known_hosts: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_known_hosts_fn: RefreshFn = {
             let st_kh = Rc::clone(&state);
             let box_kh = known_hosts_dynamic_box.clone();
             let self_kh = Rc::clone(&render_known_hosts);
+            let toast_kh = Rc::clone(&show_toast);
             Rc::new(move || {
                 while let Some(c) = box_kh.first_child() {
                     box_kh.remove(&c);
@@ -2284,6 +3415,16 @@ fn launch_gtk_app() -> ExitCode {
                     let info = gtk4::Label::new(Some(&format!("[{proto}] {host}:{port} · {fp}")));
                     info.set_xalign(0.0);
                     info.set_hexpand(true);
+                    let cp_b = gtk4::Button::with_label("Copy");
+                    cp_b.add_css_class("tb-btn-neutral");
+                    {
+                        let fp_c = fp.clone();
+                        let t = Rc::clone(&toast_kh);
+                        cp_b.connect_clicked(move |btn| {
+                            btn.clipboard().set_text(&fp_c);
+                            t("Copied fingerprint");
+                        });
+                    }
                     let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
                     del_b.set_tooltip_text(Some("Forget Pinned Fingerprint"));
                     del_b.add_css_class("tb-btn-neutral");
@@ -2300,6 +3441,7 @@ fn launch_gtk_app() -> ExitCode {
                         });
                     }
                     row.append(&info);
+                    row.append(&cp_b);
                     row.append(&del_b);
                     box_kh.append(&row);
                 }
@@ -2312,108 +3454,503 @@ fn launch_gtk_app() -> ExitCode {
             known_hosts_refresh_btn.connect_clicked(move |_| rk());
         }
 
-        // SFTP interactive page wired to tb-sftp
+        // Dual-Pane SFTP interactive page (Local ↔ Remote with Upload / Download / Mkdir / Delete + dynamic SSH host sync)
         {
-            let ssh_labels: Vec<String> = state
-                .borrow()
-                .doc
-                .hosts
-                .iter()
-                .filter(|h| h.protocol == Protocol::Ssh)
-                .map(|h| format!("{} ({})", h.label, h.address))
-                .collect();
-            if !ssh_labels.is_empty() {
-                let refs: Vec<&str> = ssh_labels.iter().map(String::as_str).collect();
-                sftp_host_combo.set_model(Some(&gtk4::StringList::new(&refs)));
-            }
-            let st_sf = Rc::clone(&state);
-            let combo_sf = sftp_host_combo.clone();
-            let path_sf = sftp_path_entry.clone();
-            let lbl_sf = sftp_status_lbl.clone();
-            let box_sf = sftp_entries_box.clone();
-            sftp_connect_btn.connect_clicked(move |_| {
-                let ssh_hosts: Vec<Host> = st_sf
-                    .borrow()
-                    .doc
-                    .hosts
-                    .iter()
-                    .filter(|h| h.protocol == Protocol::Ssh)
-                    .cloned()
-                    .collect();
-                let idx = usize::try_from(combo_sf.selected()).unwrap_or(0);
-                let Some(host) = ssh_hosts.get(idx).cloned() else {
-                    lbl_sf.set_text("Add an SSH host first before connecting SFTP.");
-                    return;
-                };
-                let pw = st_sf.borrow().host_password(&host.id);
-                let pem = st_sf.borrow().host_key_pem(&host.id);
-                let remote_path = path_sf.text().trim().to_owned();
-                let auth = if let Some(k) = pem {
-                    tb_ssh::SshAuth::PrivateKey {
-                        pem: zeroize::Zeroizing::new(k),
-                        passphrase: None,
+            let refresh_sftp_hosts = {
+                let st_sf = Rc::clone(&state);
+                let combo_sf = sftp_host_combo.clone();
+                Rc::new(move || {
+                    let ssh_labels: Vec<String> = st_sf
+                        .borrow()
+                        .doc
+                        .hosts
+                        .iter()
+                        .filter(|h| h.protocol == Protocol::Ssh)
+                        .map(|h| format!("{} ({})", h.label, h.address))
+                        .collect();
+                    if !ssh_labels.is_empty() {
+                        let refs: Vec<&str> = ssh_labels.iter().map(String::as_str).collect();
+                        combo_sf.set_model(Some(&gtk4::StringList::new(&refs)));
                     }
-                } else if let Some(p) = pw {
-                    tb_ssh::SshAuth::Password(zeroize::Zeroizing::new(p))
-                } else {
-                    tb_ssh::SshAuth::None
-                };
-                lbl_sf.set_text(&format!("Listing {}…", host.label));
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let res = tokio::runtime::Runtime::new().map_or_else(
-                        |e| Err(e.to_string()),
-                        |rt| {
-                            rt.block_on(LinuxWorkbenchState::sftp_list(
+                })
+            };
+            refresh_sftp_hosts();
+
+            let load_remote_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+            let load_local_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+
+            let load_local_fn: RefreshFn = {
+                let lp_ref = Rc::clone(&sftp_local_path);
+                let hdr_l = sftp_local_hdr.clone();
+                let box_l = sftp_local_box.clone();
+                let st_sf = Rc::clone(&state);
+                let combo_sf = sftp_host_combo.clone();
+                let path_sf = sftp_path_entry.clone();
+                let lbl_sf = sftp_status_lbl.clone();
+                let self_l = Rc::clone(&load_local_slot);
+                let rem_l = Rc::clone(&load_remote_slot);
+                Rc::new(move || {
+                    while let Some(c) = box_l.first_child() {
+                        box_l.remove(&c);
+                    }
+                    let cur = lp_ref.borrow().clone();
+                    hdr_l.set_text(&format!("Local · {}", cur.display()));
+                    let mut entries: Vec<(String, PathBuf, bool)> = std::fs::read_dir(&cur)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|e| {
+                            let name = e.file_name().to_string_lossy().into_owned();
+                            if name.starts_with('.') {
+                                return None;
+                            }
+                            let p = e.path();
+                            let is_dir = p.is_dir();
+                            Some((name, p, is_dir))
+                        })
+                        .collect();
+                    entries.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+                    for (name, full_p, is_dir) in entries {
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                        row.add_css_class("tb-card");
+                        let lbl = gtk4::Label::new(Some(&format!(
+                            "{} {name}",
+                            if is_dir { "📁" } else { "📄" }
+                        )));
+                        lbl.set_xalign(0.0);
+                        lbl.set_hexpand(true);
+                        row.append(&lbl);
+                        if is_dir {
+                            let ob = gtk4::Button::with_label("Open");
+                            ob.add_css_class("tb-btn-neutral");
+                            let lp_c = Rc::clone(&lp_ref);
+                            let ll_c = Rc::clone(&self_l);
+                            ob.connect_clicked(move |_| {
+                                *lp_c.borrow_mut() = full_p.clone();
+                                if let Some(f) = ll_c.borrow().as_ref() {
+                                    f();
+                                }
+                            });
+                            row.append(&ob);
+                        } else {
+                            let up_b = gtk4::Button::with_label("Upload →");
+                            up_b.add_css_class("tb-btn-primary");
+                            let st_c = Rc::clone(&st_sf);
+                            let cb_c = combo_sf.clone();
+                            let rp_c = path_sf.clone();
+                            let sl_c = lbl_sf.clone();
+                            let rl_c = Rc::clone(&rem_l);
+                            let fname = name.clone();
+                            up_b.connect_clicked(move |_| {
+                                let ssh_hosts: Vec<Host> = st_c
+                                    .borrow()
+                                    .doc
+                                    .hosts
+                                    .iter()
+                                    .filter(|h| h.protocol == Protocol::Ssh)
+                                    .cloned()
+                                    .collect();
+                                let idx = usize::try_from(cb_c.selected()).unwrap_or(0);
+                                let Some(host) = ssh_hosts.get(idx).cloned() else {
+                                    sl_c.set_text("Select an SSH host first.");
+                                    return;
+                                };
+                                let pw = st_c.borrow().host_password(&host.id);
+                                let pem = st_c.borrow().host_key_pem(&host.id);
+                                let kh = st_c.borrow().vault_path.with_file_name("known_hosts.json");
+                                let rbase = rp_c.text().trim().to_owned();
+                                let rbase = if rbase.is_empty() { ".".to_owned() } else { rbase };
+                                let rdst = if rbase.ends_with('/') {
+                                    format!("{rbase}{fname}")
+                                } else {
+                                    format!("{rbase}/{fname}")
+                                };
+                                let lsrc = full_p.clone();
+                                sl_c.set_text(&format!("Uploading {fname}…"));
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                std::thread::spawn(move || {
+                                    let res = tokio::runtime::Runtime::new().map_or_else(
+                                        |e| Err(e.to_string()),
+                                        |rt| {
+                                            rt.block_on(runtime::sftp_upload_file_persisted(
+                                                tb_ssh::SshConnectParams {
+                                                    host: host.address,
+                                                    port: host.port.unwrap_or(22),
+                                                    username: host.username.unwrap_or_else(|| "root".to_owned()),
+                                                    auth: runtime::build_ssh_auth(pw, pem),
+                                                    accept_new_host_key: true,
+                                                    timeout: std::time::Duration::from_secs(20),
+                                                },
+                                                &lsrc,
+                                                &rdst,
+                                                &kh,
+                                            ))
+                                            .map_err(|e| e.to_string())
+                                        },
+                                    );
+                                    let _ = tx.send(res);
+                                });
+                                let sl2 = sl_c.clone();
+                                let rl2 = Rc::clone(&rl_c);
+                                let fn2 = fname.clone();
+                                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                                    match rx.try_recv() {
+                                        Ok(Ok(bytes)) => {
+                                            sl2.set_text(&format!("Uploaded {fn2} ({bytes} B)"));
+                                            if let Some(f) = rl2.borrow().as_ref() {
+                                                f();
+                                            }
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Ok(Err(e)) => {
+                                            sl2.set_text(&format!("Upload error: {e}"));
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                                        Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+                                    }
+                                });
+                            });
+                            row.append(&up_b);
+                        }
+                        box_l.append(&row);
+                    }
+                })
+            };
+            *load_local_slot.borrow_mut() = Some(Rc::clone(&load_local_fn));
+            load_local_fn();
+
+            {
+                let lp_c = Rc::clone(&sftp_local_path);
+                let ll_c = Rc::clone(&load_local_fn);
+                sftp_local_up_btn.connect_clicked(move |_| {
+                    let next = lp_c.borrow().parent().map(PathBuf::from);
+                    if let Some(p) = next {
+                        *lp_c.borrow_mut() = p;
+                        ll_c();
+                    }
+                });
+            }
+
+            let load_remote_fn: RefreshFn = {
+                let st_sf = Rc::clone(&state);
+                let combo_sf = sftp_host_combo.clone();
+                let path_sf = sftp_path_entry.clone();
+                let hdr_r = sftp_remote_hdr.clone();
+                let lbl_sf = sftp_status_lbl.clone();
+                let box_sf = sftp_entries_box.clone();
+                let lp_ref = Rc::clone(&sftp_local_path);
+                let self_r = Rc::clone(&load_remote_slot);
+                let ll_r = Rc::clone(&load_local_fn);
+                let ref_hosts = Rc::clone(&refresh_sftp_hosts);
+                Rc::new(move || {
+                    ref_hosts();
+                    let ssh_hosts: Vec<Host> = st_sf
+                        .borrow()
+                        .doc
+                        .hosts
+                        .iter()
+                        .filter(|h| h.protocol == Protocol::Ssh)
+                        .cloned()
+                        .collect();
+                    let idx = usize::try_from(combo_sf.selected()).unwrap_or(0);
+                    let Some(host) = ssh_hosts.get(idx).cloned() else {
+                        lbl_sf.set_text("Add an SSH host first before connecting SFTP.");
+                        return;
+                    };
+                    let pw = st_sf.borrow().host_password(&host.id);
+                    let pem = st_sf.borrow().host_key_pem(&host.id);
+                    let kh = st_sf.borrow().vault_path.with_file_name("known_hosts.json");
+                    let remote_path = {
+                        let t = path_sf.text().trim().to_owned();
+                        if t.is_empty() { ".".to_owned() } else { t }
+                    };
+                    hdr_r.set_text(&format!("Remote · {remote_path}"));
+                    lbl_sf.set_text(&format!("Listing {}…", host.label));
+                    let host_cl = host.clone();
+                    let pw_cl = pw.clone();
+                    let pem_cl = pem.clone();
+                    let kh_cl = kh.clone();
+                    let rp_cl = remote_path.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let res = tokio::runtime::Runtime::new().map_or_else(
+                            |e| Err(e.to_string()),
+                            |rt| {
+                                rt.block_on(runtime::sftp_list_persisted(
+                                    tb_ssh::SshConnectParams {
+                                        host: host_cl.address,
+                                        port: host_cl.port.unwrap_or(22),
+                                        username: host_cl.username.unwrap_or_else(|| "root".to_owned()),
+                                        auth: runtime::build_ssh_auth(pw_cl, pem_cl),
+                                        accept_new_host_key: true,
+                                        timeout: std::time::Duration::from_secs(15),
+                                    },
+                                    &rp_cl,
+                                    &kh_cl,
+                                ))
+                                .map_err(|e| e.to_string())
+                            },
+                        );
+                        let _ = tx.send(res);
+                    });
+                    let lbl_r = lbl_sf.clone();
+                    let box_r = box_sf.clone();
+                    let path_r = path_sf.clone();
+                    let self_r2 = Rc::clone(&self_r);
+                    let ll_r2 = Rc::clone(&ll_r);
+                    let lp_r2 = Rc::clone(&lp_ref);
+                    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                        match rx.try_recv() {
+                            Ok(Ok(entries)) => {
+                                while let Some(c) = box_r.first_child() {
+                                    box_r.remove(&c);
+                                }
+                                lbl_r.set_text(&format!("{} remote item(s)", entries.len()));
+                                for e in entries {
+                                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                                    row.add_css_class("tb-card");
+                                    let lbl = gtk4::Label::new(Some(&format!(
+                                        "{} {}  ({} · {} B)",
+                                        if e.is_dir { "📁" } else { "📄" },
+                                        e.name,
+                                        e.mode_symbolic,
+                                        e.size_bytes
+                                    )));
+                                    lbl.set_xalign(0.0);
+                                    lbl.set_hexpand(true);
+                                    row.append(&lbl);
+                                    if e.is_dir {
+                                        let ob = gtk4::Button::with_label("Open");
+                                        ob.add_css_class("tb-btn-neutral");
+                                        let pr = path_r.clone();
+                                        let sr = Rc::clone(&self_r2);
+                                        let ep = e.path.clone();
+                                        ob.connect_clicked(move |_| {
+                                            pr.set_text(&ep);
+                                            if let Some(f) = sr.borrow().as_ref() {
+                                                f();
+                                            }
+                                        });
+                                        row.append(&ob);
+                                    } else {
+                                        let dl_b = gtk4::Button::with_label("← Download");
+                                        dl_b.add_css_class("tb-btn-primary");
+                                        {
+                                            let hc = host.clone();
+                                            let pwc = pw.clone();
+                                            let pmc = pem.clone();
+                                            let khc = kh.clone();
+                                            let rpath = e.path.clone();
+                                            let ename = e.name.clone();
+                                            let lp_c = Rc::clone(&lp_r2);
+                                            let lr = lbl_r.clone();
+                                            let llc = Rc::clone(&ll_r2);
+                                            dl_b.connect_clicked(move |_| {
+                                                let ldst = lp_c.borrow().join(&ename);
+                                                lr.set_text(&format!("Downloading {ename}…"));
+                                                let hc2 = hc.clone();
+                                                let pwc2 = pwc.clone();
+                                                let pmc2 = pmc.clone();
+                                                let khc2 = khc.clone();
+                                                let rp2 = rpath.clone();
+                                                let (tx2, rx2) = std::sync::mpsc::channel();
+                                                std::thread::spawn(move || {
+                                                    let r = tokio::runtime::Runtime::new().map_or_else(
+                                                        |er| Err(er.to_string()),
+                                                        |rt| {
+                                                            rt.block_on(runtime::sftp_download_file_persisted(
+                                                                tb_ssh::SshConnectParams {
+                                                                    host: hc2.address,
+                                                                    port: hc2.port.unwrap_or(22),
+                                                                    username: hc2.username.unwrap_or_else(|| "root".to_owned()),
+                                                                    auth: runtime::build_ssh_auth(pwc2, pmc2),
+                                                                    accept_new_host_key: true,
+                                                                    timeout: std::time::Duration::from_secs(20),
+                                                                },
+                                                                &rp2,
+                                                                &ldst,
+                                                                &khc2,
+                                                            ))
+                                                            .map_err(|er| er.to_string())
+                                                        },
+                                                    );
+                                                    let _ = tx2.send(r);
+                                                });
+                                                let lr2 = lr.clone();
+                                                let llc2 = Rc::clone(&llc);
+                                                let en2 = ename.clone();
+                                                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                                                    match rx2.try_recv() {
+                                                        Ok(Ok(bytes)) => {
+                                                            lr2.set_text(&format!("Downloaded {en2} ({bytes} B)"));
+                                                            llc2();
+                                                            gtk4::glib::ControlFlow::Break
+                                                        }
+                                                        Ok(Err(er)) => {
+                                                            lr2.set_text(&format!("Download error: {er}"));
+                                                            gtk4::glib::ControlFlow::Break
+                                                        }
+                                                        Err(std::sync::mpsc::TryRecvError::Empty) => gtk4::glib::ControlFlow::Continue,
+                                                        Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk4::glib::ControlFlow::Break,
+                                                    }
+                                                });
+                                            });
+                                        }
+                                        let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
+                                        del_b.add_css_class("tb-btn-neutral");
+                                        {
+                                            let hc = host.clone();
+                                            let pwc = pw.clone();
+                                            let pmc = pem.clone();
+                                            let khc = kh.clone();
+                                            let rpath = e.path.clone();
+                                            let sr = Rc::clone(&self_r2);
+                                            del_b.connect_clicked(move |_| {
+                                                let hc2 = hc.clone();
+                                                let pwc2 = pwc.clone();
+                                                let pmc2 = pmc.clone();
+                                                let khc2 = khc.clone();
+                                                let rp2 = rpath.clone();
+                                                let (tx2, rx2) = std::sync::mpsc::channel();
+                                                std::thread::spawn(move || {
+                                                    let _ = tokio::runtime::Runtime::new().map(|rt| {
+                                                        rt.block_on(runtime::sftp_remove_persisted(
+                                                            tb_ssh::SshConnectParams {
+                                                                host: hc2.address,
+                                                                port: hc2.port.unwrap_or(22),
+                                                                username: hc2.username.unwrap_or_else(|| "root".to_owned()),
+                                                                auth: runtime::build_ssh_auth(pwc2, pmc2),
+                                                                accept_new_host_key: true,
+                                                                timeout: std::time::Duration::from_secs(15),
+                                                            },
+                                                            &rp2,
+                                                            &khc2,
+                                                        ))
+                                                    });
+                                                    let _ = tx2.send(());
+                                                });
+                                                let sr2 = Rc::clone(&sr);
+                                                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                                                    if rx2.try_recv().is_ok() {
+                                                        if let Some(f) = sr2.borrow().as_ref() {
+                                                            f();
+                                                        }
+                                                        gtk4::glib::ControlFlow::Break
+                                                    } else {
+                                                        gtk4::glib::ControlFlow::Continue
+                                                    }
+                                                });
+                                            });
+                                        }
+                                        row.append(&dl_b);
+                                        row.append(&del_b);
+                                    }
+                                    box_r.append(&row);
+                                }
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Ok(Err(err)) => {
+                                lbl_r.set_text(&format!("SFTP error: {err}"));
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                gtk4::glib::ControlFlow::Continue
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                gtk4::glib::ControlFlow::Break
+                            }
+                        }
+                    });
+                })
+            };
+            *load_remote_slot.borrow_mut() = Some(Rc::clone(&load_remote_fn));
+
+            {
+                let lr = Rc::clone(&load_remote_fn);
+                sftp_connect_btn.connect_clicked(move |_| lr());
+            }
+            {
+                let lr = Rc::clone(&load_remote_fn);
+                sftp_path_entry.connect_activate(move |_| lr());
+            }
+            {
+                let pe = sftp_path_entry.clone();
+                let lr = Rc::clone(&load_remote_fn);
+                sftp_remote_up_btn.connect_clicked(move |_| {
+                    let cur = pe.text().trim().trim_end_matches('/').to_owned();
+                    let next = cur
+                        .rfind('/')
+                        .map_or_else(|| "/".to_owned(), |i| if i == 0 { "/".to_owned() } else { cur[..i].to_owned() });
+                    pe.set_text(&next);
+                    lr();
+                });
+            }
+            {
+                let st_sf = Rc::clone(&state);
+                let combo_sf = sftp_host_combo.clone();
+                let path_sf = sftp_path_entry.clone();
+                let mk_sf = sftp_mkdir_entry.clone();
+                let lr = Rc::clone(&load_remote_fn);
+                sftp_mkdir_btn.connect_clicked(move |_| {
+                    let name = mk_sf.text().trim().to_owned();
+                    if name.is_empty() {
+                        return;
+                    }
+                    let ssh_hosts: Vec<Host> = st_sf
+                        .borrow()
+                        .doc
+                        .hosts
+                        .iter()
+                        .filter(|h| h.protocol == Protocol::Ssh)
+                        .cloned()
+                        .collect();
+                    let idx = usize::try_from(combo_sf.selected()).unwrap_or(0);
+                    let Some(host) = ssh_hosts.get(idx).cloned() else {
+                        return;
+                    };
+                    let pw = st_sf.borrow().host_password(&host.id);
+                    let pem = st_sf.borrow().host_key_pem(&host.id);
+                    let kh = st_sf.borrow().vault_path.with_file_name("known_hosts.json");
+                    let rbase = path_sf.text().trim().to_owned();
+                    let rbase = if rbase.is_empty() { ".".to_owned() } else { rbase };
+                    let rdir = if rbase.ends_with('/') {
+                        format!("{rbase}{name}")
+                    } else {
+                        format!("{rbase}/{name}")
+                    };
+                    mk_sf.set_text("");
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tokio::runtime::Runtime::new().map(|rt| {
+                            rt.block_on(runtime::sftp_mkdir_persisted(
                                 tb_ssh::SshConnectParams {
                                     host: host.address,
                                     port: host.port.unwrap_or(22),
                                     username: host.username.unwrap_or_else(|| "root".to_owned()),
-                                    auth,
+                                    auth: runtime::build_ssh_auth(pw, pem),
                                     accept_new_host_key: true,
                                     timeout: std::time::Duration::from_secs(15),
                                 },
-                                if remote_path.is_empty() { "." } else { &remote_path },
+                                &rdir,
+                                &kh,
                             ))
-                            .map_err(|e| e.to_string())
-                        },
-                    );
-                    let _ = tx.send(res);
-                });
-                let lbl_r = lbl_sf.clone();
-                let box_r = box_sf.clone();
-                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
-                    match rx.try_recv() {
-                        Ok(Ok(entries)) => {
-                            while let Some(c) = box_r.first_child() {
-                                box_r.remove(&c);
-                            }
-                            lbl_r.set_text(&format!("{} remote item(s)", entries.len()));
-                            for e in entries {
-                                let row = gtk4::Label::new(Some(&format!(
-                                    "{} {} ({} B)",
-                                    if e.is_dir { "📁" } else { "📄" },
-                                    e.name,
-                                    e.size_bytes
-                                )));
-                                row.set_xalign(0.0);
-                                box_r.append(&row);
-                            }
+                        });
+                        let _ = tx.send(());
+                    });
+                    let lr2 = Rc::clone(&lr);
+                    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                        if rx.try_recv().is_ok() {
+                            lr2();
                             gtk4::glib::ControlFlow::Break
-                        }
-                        Ok(Err(err)) => {
-                            lbl_r.set_text(&format!("SFTP error: {err}"));
-                            gtk4::glib::ControlFlow::Break
-                        }
-                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        } else {
                             gtk4::glib::ControlFlow::Continue
                         }
-                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            gtk4::glib::ControlFlow::Break
-                        }
-                    }
+                    });
                 });
-            });
+            }
         }
 
         // Wire real Ed25519-verified OTA update checks (button + silent launch check)
@@ -2612,13 +4149,16 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Render dynamic Orgs & Nested Teams page + background cloud workspace sync
+        // Render dynamic Orgs, Nested Teams & Pending Invitations + background cloud workspace sync
+        let cloud_sync_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_orgs_page: Rc<dyn Fn()> = {
             let st_o = Rc::clone(&state);
             let box_o = orgs_dynamic_box.clone();
             let stack_o = stack.clone();
             let render_h = Rc::clone(&render_hosts_fn);
             let rebuild_sw = Rc::clone(&rebuild_vault_switcher);
+            let sync_o = Rc::clone(&cloud_sync_slot);
+            let toast_o = Rc::clone(&show_toast);
             Rc::new(move || {
                 while let Some(child) = box_o.first_child() {
                     box_o.remove(&child);
@@ -2634,12 +4174,170 @@ fn launch_gtk_app() -> ExitCode {
                     box_o.append(&msg);
                     return;
                 }
+
+                // Pending Invitations
+                if !st.invitations.is_empty() {
+                    let inv_hdr = gtk4::Label::new(Some(&format!(
+                        "PENDING INVITATIONS ({})",
+                        st.invitations.len()
+                    )));
+                    inv_hdr.set_xalign(0.0);
+                    inv_hdr.add_css_class("tb-section-hdr");
+                    box_o.append(&inv_hdr);
+                    for inv in &st.invitations {
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        row.add_css_class("tb-card");
+                        let inv_lbl = gtk4::Label::new(Some(&format!(
+                            "{} ({}) · {} · from {}",
+                            inv.target_name,
+                            inv.kind.to_uppercase(),
+                            inv.role,
+                            if inv.inviter_email.is_empty() {
+                                "admin"
+                            } else {
+                                inv.inviter_email.as_str()
+                            }
+                        )));
+                        inv_lbl.set_xalign(0.0);
+                        inv_lbl.set_hexpand(true);
+
+                        let acc_b = gtk4::Button::with_label("Accept");
+                        acc_b.add_css_class("tb-btn-primary");
+                        {
+                            let st_c = Rc::clone(&st_o);
+                            let sync_c = Rc::clone(&sync_o);
+                            let toast_c = Rc::clone(&toast_o);
+                            let inv_id = inv.id.clone();
+                            let inv_kind = inv.kind.clone();
+                            let inv_name = inv.target_name.clone();
+                            acc_b.connect_clicked(move |btn| {
+                                btn.set_sensitive(false);
+                                let (origin, token_opt) = {
+                                    let s = st_c.borrow();
+                                    (s.server_origin.clone(), s.access_token.clone())
+                                };
+                                let Some(tok) = token_opt else { return };
+                                let id_c = inv_id.clone();
+                                let kind_c = inv_kind.clone();
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                std::thread::spawn(move || {
+                                    let res = tokio::runtime::Runtime::new().map_or_else(
+                                        |e| Err(e.to_string()),
+                                        |rt| {
+                                            rt.block_on(
+                                                LinuxWorkbenchState::accept_cloud_invitation(
+                                                    &origin, &tok, &kind_c, &id_c,
+                                                ),
+                                            )
+                                            .map_err(|e| e.to_string())
+                                        },
+                                    );
+                                    let _ = tx.send(res);
+                                });
+                                let sync_r = Rc::clone(&sync_c);
+                                let toast_r = Rc::clone(&toast_c);
+                                let nm = inv_name.clone();
+                                let btn_r = btn.clone();
+                                gtk4::glib::timeout_add_local(
+                                    std::time::Duration::from_millis(80),
+                                    move || match rx.try_recv() {
+                                        Ok(Ok(())) => {
+                                            toast_r(&format!("Accepted invitation to {nm}"));
+                                            if let Some(f) = sync_r.borrow().as_ref() {
+                                                f();
+                                            }
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Ok(Err(e)) => {
+                                            btn_r.set_sensitive(true);
+                                            toast_r(&format!("Accept failed: {e}"));
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                            gtk4::glib::ControlFlow::Continue
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                    },
+                                );
+                            });
+                        }
+
+                        let dec_b = gtk4::Button::with_label("Decline");
+                        dec_b.add_css_class("tb-btn-neutral");
+                        {
+                            let st_c = Rc::clone(&st_o);
+                            let sync_c = Rc::clone(&sync_o);
+                            let toast_c = Rc::clone(&toast_o);
+                            let inv_id = inv.id.clone();
+                            let inv_kind = inv.kind.clone();
+                            dec_b.connect_clicked(move |btn| {
+                                btn.set_sensitive(false);
+                                let (origin, token_opt) = {
+                                    let s = st_c.borrow();
+                                    (s.server_origin.clone(), s.access_token.clone())
+                                };
+                                let Some(tok) = token_opt else { return };
+                                let id_c = inv_id.clone();
+                                let kind_c = inv_kind.clone();
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                std::thread::spawn(move || {
+                                    let res = tokio::runtime::Runtime::new().map_or_else(
+                                        |e| Err(e.to_string()),
+                                        |rt| {
+                                            rt.block_on(
+                                                LinuxWorkbenchState::decline_cloud_invitation(
+                                                    &origin, &tok, &kind_c, &id_c,
+                                                ),
+                                            )
+                                            .map_err(|e| e.to_string())
+                                        },
+                                    );
+                                    let _ = tx.send(res);
+                                });
+                                let sync_r = Rc::clone(&sync_c);
+                                let toast_r = Rc::clone(&toast_c);
+                                let btn_r = btn.clone();
+                                gtk4::glib::timeout_add_local(
+                                    std::time::Duration::from_millis(80),
+                                    move || match rx.try_recv() {
+                                        Ok(Ok(())) => {
+                                            toast_r("Declined invitation");
+                                            if let Some(f) = sync_r.borrow().as_ref() {
+                                                f();
+                                            }
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Ok(Err(e)) => {
+                                            btn_r.set_sensitive(true);
+                                            toast_r(&format!("Decline failed: {e}"));
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                            gtk4::glib::ControlFlow::Continue
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                    },
+                                );
+                            });
+                        }
+
+                        row.append(&inv_lbl);
+                        row.append(&acc_b);
+                        row.append(&dec_b);
+                        box_o.append(&row);
+                    }
+                }
+
                 let orgs_hdr = gtk4::Label::new(Some(&format!("ORGANIZATIONS ({})", st.orgs.len())));
                 orgs_hdr.set_xalign(0.0);
                 orgs_hdr.add_css_class("tb-muted");
                 box_o.append(&orgs_hdr);
                 if st.orgs.is_empty() {
-                    let none_lbl = gtk4::Label::new(Some("No organizations yet."));
+                    let none_lbl = gtk4::Label::new(Some("No organizations yet. Click + Org above to create one."));
                     none_lbl.set_xalign(0.0);
                     none_lbl.add_css_class("tb-muted");
                     box_o.append(&none_lbl);
@@ -2691,7 +4389,7 @@ fn launch_gtk_app() -> ExitCode {
                 teams_hdr.add_css_class("tb-muted");
                 box_o.append(&teams_hdr);
                 if st.teams.is_empty() {
-                    let none_t = gtk4::Label::new(Some("No teams yet."));
+                    let none_t = gtk4::Label::new(Some("No teams yet. Click + Team above to create one."));
                     none_t.set_xalign(0.0);
                     none_t.add_css_class("tb-muted");
                     box_o.append(&none_t);
@@ -2742,6 +4440,7 @@ fn launch_gtk_app() -> ExitCode {
             let st_s = Rc::clone(&state);
             let u_lbl = user_lbl.clone();
             let u_sub = user_sub_lbl.clone();
+            let so_btn = sign_out_btn.clone();
             let sw_fn = Rc::clone(&rebuild_vault_switcher);
             let org_fn = Rc::clone(&render_orgs_page);
             let host_fn = Rc::clone(&render_hosts_fn);
@@ -2757,8 +4456,10 @@ fn launch_gtk_app() -> ExitCode {
                     )
                 };
                 let Some(tok) = token_opt else {
+                    so_btn.set_visible(false);
                     return;
                 };
+                so_btn.set_visible(true);
                 u_sub.set_text("Syncing organizations & vaults…");
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
@@ -2780,6 +4481,7 @@ fn launch_gtk_app() -> ExitCode {
                 let state_apply = Rc::clone(&st_s);
                 let email_label = u_lbl.clone();
                 let sync_subtitle = u_sub.clone();
+                let so_btn_c = so_btn.clone();
                 let switcher_refresh = Rc::clone(&sw_fn);
                 let orgs_refresh = Rc::clone(&org_fn);
                 let hosts_refresh = Rc::clone(&host_fn);
@@ -2796,6 +4498,7 @@ fn launch_gtk_app() -> ExitCode {
                             sync_subtitle.set_text(&format!(
                                 "Synced · {org_cnt} org(s), {team_cnt} team(s) · ↑{up} ↓{down}"
                             ));
+                            so_btn_c.set_visible(true);
                             switcher_refresh();
                             orgs_refresh();
                             hosts_refresh("");
@@ -2815,10 +4518,243 @@ fn launch_gtk_app() -> ExitCode {
                 });
             })
         };
+        *cloud_sync_slot.borrow_mut() = Some(Rc::clone(&trigger_cloud_sync));
         {
             let run_sync = Rc::clone(&trigger_cloud_sync);
             orgs_refresh_btn.connect_clicked(move |_| {
                 run_sync();
+            });
+        }
+        // Wire + Org button
+        {
+            let st_o = Rc::clone(&state);
+            let win_o = window.clone();
+            let run_sync = Rc::clone(&trigger_cloud_sync);
+            let toast_o = Rc::clone(&show_toast);
+            orgs_new_btn.connect_clicked(move |_| {
+                let (origin, token_opt) = {
+                    let s = st_o.borrow();
+                    (s.server_origin.clone(), s.access_token.clone())
+                };
+                let Some(tok) = token_opt else {
+                    toast_o("Sign in first to create an organization");
+                    return;
+                };
+                let dlg = adw::AlertDialog::new(
+                    Some("Create Organization"),
+                    Some("Create an E2EE organization vault with role-based access control."),
+                );
+                let f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                let name_e = gtk4::Entry::new();
+                name_e.set_placeholder_text(Some("Organization name (e.g. Acme Ops)"));
+                let slug_e = gtk4::Entry::new();
+                slug_e.set_placeholder_text(Some("Slug (optional, e.g. acme-ops)"));
+                f.append(&name_e);
+                f.append(&slug_e);
+                dlg.set_extra_child(Some(&f));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("create", "Create Org");
+                dlg.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+                let sync_c = Rc::clone(&run_sync);
+                let toast_c = Rc::clone(&toast_o);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "create" {
+                        return;
+                    }
+                    let nm = name_e.text().trim().to_owned();
+                    if nm.is_empty() {
+                        return;
+                    }
+                    let slug_raw = slug_e.text().trim().to_owned();
+                    let slug = if slug_raw.is_empty() {
+                        nm.to_lowercase()
+                            .chars()
+                            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                            .collect::<String>()
+                            .trim_matches('-')
+                            .to_owned()
+                    } else {
+                        slug_raw
+                    };
+                    let orig = origin.clone();
+                    let tk = tok.clone();
+                    let nm_c = nm.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let res = tokio::runtime::Runtime::new().map_or_else(
+                            |e| Err(e.to_string()),
+                            |rt| {
+                                rt.block_on(LinuxWorkbenchState::create_cloud_org(
+                                    &orig, &tk, &nm_c, &slug,
+                                ))
+                                .map_err(|e| e.to_string())
+                            },
+                        );
+                        let _ = tx.send(res);
+                    });
+                    let sc = Rc::clone(&sync_c);
+                    let tc = Rc::clone(&toast_c);
+                    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                        match rx.try_recv() {
+                            Ok(Ok(())) => {
+                                tc(&format!("Created organization '{nm}'"));
+                                sc();
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Ok(Err(e)) => {
+                                tc(&format!("Create org failed: {e}"));
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                gtk4::glib::ControlFlow::Continue
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                gtk4::glib::ControlFlow::Break
+                            }
+                        }
+                    });
+                });
+                dlg.present(Some(&win_o));
+            });
+        }
+        // Wire + Team button
+        {
+            let st_t = Rc::clone(&state);
+            let win_t = window.clone();
+            let run_sync = Rc::clone(&trigger_cloud_sync);
+            let toast_t = Rc::clone(&show_toast);
+            teams_new_btn.connect_clicked(move |_| {
+                let (origin, token_opt, orgs_list, teams_list) = {
+                    let s = st_t.borrow();
+                    (
+                        s.server_origin.clone(),
+                        s.access_token.clone(),
+                        s.orgs.clone(),
+                        s.teams.clone(),
+                    )
+                };
+                let Some(tok) = token_opt else {
+                    toast_t("Sign in first to create a nested team");
+                    return;
+                };
+                if orgs_list.is_empty() {
+                    toast_t("Create or join an organization first");
+                    return;
+                }
+                let dlg = adw::AlertDialog::new(
+                    Some("Create Nested Team"),
+                    Some("Organize hosts and credentials into nested team vaults."),
+                );
+                let f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                let org_names: Vec<&str> = orgs_list.iter().map(|o| o.name.as_str()).collect();
+                let org_dd = gtk4::DropDown::from_strings(&org_names);
+                let mut parent_labels: Vec<String> = vec!["(Top-level team)".to_owned()];
+                for tm in &teams_list {
+                    parent_labels.push(format!("Parent: {}", tm.name));
+                }
+                let parent_refs: Vec<&str> = parent_labels.iter().map(String::as_str).collect();
+                let parent_dd = gtk4::DropDown::from_strings(&parent_refs);
+                let name_e = gtk4::Entry::new();
+                name_e.set_placeholder_text(Some("Team name (e.g. Platform SRE)"));
+                f.append(&org_dd);
+                f.append(&parent_dd);
+                f.append(&name_e);
+                dlg.set_extra_child(Some(&f));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("create", "Create Team");
+                dlg.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+                let sync_c = Rc::clone(&run_sync);
+                let toast_c = Rc::clone(&toast_t);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "create" {
+                        return;
+                    }
+                    let nm = name_e.text().trim().to_owned();
+                    if nm.is_empty() {
+                        return;
+                    }
+                    let org_idx = usize::try_from(org_dd.selected()).unwrap_or(0);
+                    let Some(org) = orgs_list.get(org_idx) else {
+                        return;
+                    };
+                    let parent_id = usize::try_from(parent_dd.selected())
+                        .ok()
+                        .and_then(|i| i.checked_sub(1))
+                        .and_then(|i| teams_list.get(i))
+                        .map(|t| t.id.clone());
+                    let slug = nm
+                        .to_lowercase()
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                        .collect::<String>()
+                        .trim_matches('-')
+                        .to_owned();
+                    let orig = origin.clone();
+                    let tk = tok.clone();
+                    let oid = org.id.clone();
+                    let nm_c = nm.clone();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let res = tokio::runtime::Runtime::new().map_or_else(
+                            |e| Err(e.to_string()),
+                            |rt| {
+                                rt.block_on(LinuxWorkbenchState::create_cloud_team(
+                                    &orig,
+                                    &tk,
+                                    &oid,
+                                    &nm_c,
+                                    &slug,
+                                    parent_id.as_deref(),
+                                ))
+                                .map_err(|e| e.to_string())
+                            },
+                        );
+                        let _ = tx.send(res);
+                    });
+                    let sc = Rc::clone(&sync_c);
+                    let tc = Rc::clone(&toast_c);
+                    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                        match rx.try_recv() {
+                            Ok(Ok(())) => {
+                                tc(&format!("Created team '{nm}'"));
+                                sc();
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Ok(Err(e)) => {
+                                tc(&format!("Create team failed: {e}"));
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                gtk4::glib::ControlFlow::Continue
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                gtk4::glib::ControlFlow::Break
+                            }
+                        }
+                    });
+                });
+                dlg.present(Some(&win_t));
+            });
+        }
+        // Wire sidebar Sign Out button
+        {
+            let st_so = Rc::clone(&state);
+            let u_lbl = user_lbl.clone();
+            let u_sub = user_sub_lbl.clone();
+            let so_btn = sign_out_btn.clone();
+            let sw_fn = Rc::clone(&rebuild_vault_switcher);
+            let org_fn = Rc::clone(&render_orgs_page);
+            let host_fn = Rc::clone(&render_hosts_fn);
+            let toast_so = Rc::clone(&show_toast);
+            sign_out_btn.connect_clicked(move |_| {
+                st_so.borrow_mut().sign_out();
+                u_lbl.set_text("Not signed in");
+                u_sub.set_text("Local Vault");
+                so_btn.set_visible(false);
+                sw_fn();
+                org_fn();
+                host_fn("");
+                toast_so("Signed out of TermBase Cloud");
             });
         }
         {
@@ -2828,19 +4764,20 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Wire 2026 Account & Cloud Sync modal (Google + Email/Passkey OAuth + Desktop Token + collapsed Self-Hosted server)
+        // Wire 2026 Account & Cloud Sync modal (RFC 8252 Loopback OAuth2 PKCE + Desktop Token + persisted Self-Hosted origin)
         {
             let state_acct = Rc::clone(&state);
             let win_acct = window.clone();
             let status_lbl = ota_status.clone();
             let sync_trigger = Rc::clone(&trigger_cloud_sync);
+            let toast_acct = Rc::clone(&show_toast);
             sign_in_btn.connect_clicked(move |_| {
                 let dialog = adw::AlertDialog::new(Some("Sign in to TermBase"), None);
                 dialog.add_response("close", "Close");
                 dialog.set_close_response("close");
 
                 let box_v = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-                box_v.set_width_request(360);
+                box_v.set_width_request(380);
 
                 let subtitle = gtk4::Label::new(Some(
                     "Sync encrypted hosts, SSH keys, and team vaults across all your devices.",
@@ -2849,19 +4786,66 @@ fn launch_gtk_app() -> ExitCode {
                 subtitle.set_wrap(true);
                 box_v.append(&subtitle);
 
+                let oauth_status = gtk4::Label::new(None);
+                oauth_status.add_css_class("tb-muted");
+                oauth_status.set_wrap(true);
+
+                let launch_pkce = {
+                    let st = Rc::clone(&state_acct);
+                    let run_sync = Rc::clone(&sync_trigger);
+                    let toast_c = Rc::clone(&toast_acct);
+                    let o_lbl = oauth_status.clone();
+                    let dlg_ref = dialog.clone();
+                    Rc::new(move |provider: Option<&'static str>| {
+                        let origin = st.borrow().server_origin.clone();
+                        o_lbl.set_text("Waiting for browser sign-in callback on 127.0.0.1…");
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let res = tokio::runtime::Runtime::new().map_or_else(
+                                |e| Err(e.to_string()),
+                                |rt| {
+                                    rt.block_on(runtime::pkce_sign_in_loopback(&origin, provider))
+                                        .map_err(|e| e.to_string())
+                                },
+                            );
+                            let _ = tx.send(res);
+                        });
+                        let st2 = Rc::clone(&st);
+                        let rs2 = Rc::clone(&run_sync);
+                        let tc2 = Rc::clone(&toast_c);
+                        let ol2 = o_lbl.clone();
+                        let dl2 = dlg_ref.clone();
+                        gtk4::glib::timeout_add_local(
+                            std::time::Duration::from_millis(100),
+                            move || match rx.try_recv() {
+                                Ok(Ok(tok)) => {
+                                    if st2.borrow_mut().sign_in_with_token(&tok).is_ok() {
+                                        dl2.close();
+                                        tc2("Signed in to TermBase Cloud");
+                                        rs2();
+                                    }
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                                Ok(Err(e)) => {
+                                    ol2.set_text(&format!("Sign-in failed: {e}"));
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                    gtk4::glib::ControlFlow::Continue
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                            },
+                        );
+                    })
+                };
+
                 let google_btn = gtk4::Button::with_label("Continue with Google");
                 google_btn.add_css_class("tb-btn-google");
                 {
-                    let st = Rc::clone(&state_acct);
-                    let lbl = status_lbl.clone();
-                    google_btn.connect_clicked(move |_| {
-                        if let Ok(req) = st.borrow().start_pkce(Some("google")) {
-                            let _ = std::process::Command::new("xdg-open")
-                                .arg(&req.authorize_url)
-                                .spawn();
-                            lbl.set_text("Opened Google sign-in in browser");
-                        }
-                    });
+                    let lp = Rc::clone(&launch_pkce);
+                    google_btn.connect_clicked(move |_| lp(Some("google")));
                 }
                 box_v.append(&google_btn);
 
@@ -2872,18 +4856,11 @@ fn launch_gtk_app() -> ExitCode {
                 let email_btn = gtk4::Button::with_label("Continue with Email or Passkey →");
                 email_btn.add_css_class("tb-btn-neutral");
                 {
-                    let st = Rc::clone(&state_acct);
-                    let lbl = status_lbl.clone();
-                    email_btn.connect_clicked(move |_| {
-                        if let Ok(req) = st.borrow().start_pkce(None) {
-                            let _ = std::process::Command::new("xdg-open")
-                                .arg(&req.authorize_url)
-                                .spawn();
-                            lbl.set_text("Opened email / passkey sign-in in browser");
-                        }
-                    });
+                    let lp = Rc::clone(&launch_pkce);
+                    email_btn.connect_clicked(move |_| lp(None));
                 }
                 box_v.append(&email_btn);
+                box_v.append(&oauth_status);
 
                 let register_link = gtk4::LinkButton::with_label(
                     "https://account.termbase.app/?mode=register",
@@ -2917,28 +4894,48 @@ fn launch_gtk_app() -> ExitCode {
                 box_v.append(&tok_expander);
 
                 let expander = gtk4::Expander::new(Some("Self-hosted server"));
+                let sh_col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
                 let sh_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
                 let origin_entry = gtk4::Entry::new();
                 origin_entry.set_hexpand(true);
                 origin_entry.set_placeholder_text(Some("https://termbase.company.internal"));
                 origin_entry.set_text(&state_acct.borrow().server_origin);
-                let connect_btn = gtk4::Button::with_label("Connect");
+                let connect_btn = gtk4::Button::with_label("Save");
                 connect_btn.add_css_class("tb-btn-primary");
                 {
                     let st = Rc::clone(&state_acct);
                     let entry = origin_entry.clone();
                     let lbl = status_lbl.clone();
+                    let toast_c = Rc::clone(&toast_acct);
                     connect_btn.connect_clicked(move |_| {
                         let url = entry.text().trim().trim_end_matches('/').to_owned();
-                        if url.starts_with("https://") || url.starts_with("http://127.0.0.1") {
-                            st.borrow_mut().server_origin.clone_from(&url);
+                        if st.borrow_mut().switch_origin(&url) {
                             lbl.set_text(&format!("Server: {url}"));
+                            toast_c(&format!("Switched origin to {url}"));
+                        } else {
+                            toast_c("Origin must start with https:// (or http://127.0.0.1)");
                         }
                     });
                 }
                 sh_row.append(&origin_entry);
                 sh_row.append(&connect_btn);
-                expander.set_child(Some(&sh_row));
+                let reset_btn = gtk4::Button::with_label("Reset to TermBase Cloud");
+                reset_btn.add_css_class("tb-btn-neutral");
+                {
+                    let st = Rc::clone(&state_acct);
+                    let entry = origin_entry.clone();
+                    let toast_c = Rc::clone(&toast_acct);
+                    reset_btn.connect_clicked(move |_| {
+                        let default_orig = tb_core::DEFAULT_CLOUD_API_ORIGIN;
+                        if st.borrow_mut().switch_origin(default_orig) {
+                            entry.set_text(default_orig);
+                            toast_c("Reset to TermBase Cloud (api.termbase.app)");
+                        }
+                    });
+                }
+                sh_col.append(&sh_row);
+                sh_col.append(&reset_btn);
+                expander.set_child(Some(&sh_col));
                 box_v.append(&expander);
 
                 let enc_lbl = gtk4::Label::new(Some("End-to-end encrypted · Built by Pixel Haven"));
@@ -2947,6 +4944,529 @@ fn launch_gtk_app() -> ExitCode {
 
                 dialog.set_extra_child(Some(&box_v));
                 dialog.present(Some(&win_acct));
+            });
+        }
+
+        // Wire Command Palette (Ctrl+K)
+        let open_palette_fn: RefreshFn = {
+            let st_p = Rc::clone(&state);
+            let win_p = window.clone();
+            let open_t_p = Rc::clone(&open_term_tab_fn);
+            let host_ed_p = Rc::clone(&open_host_editor);
+            let ai_p = Rc::clone(&open_ai_slot);
+            let sb_p = sidebar.clone();
+            let imp_p = import_btn.clone();
+            let acct_p = sign_in_btn.clone();
+            let th_p = theme_btn.clone();
+            Rc::new(move || {
+                let dlg = adw::AlertDialog::new(Some("Command Palette"), None);
+                dlg.add_response("close", "Close");
+                dlg.set_close_response("close");
+
+                let root_v = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                root_v.set_width_request(460);
+                let q_entry = gtk4::SearchEntry::new();
+                q_entry.set_placeholder_text(Some("Search hosts or actions…"));
+                let results_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                let sc = gtk4::ScrolledWindow::builder()
+                    .min_content_height(260)
+                    .max_content_height(360)
+                    .child(&results_box)
+                    .build();
+                root_v.append(&q_entry);
+                root_v.append(&sc);
+
+                let hosts_snap: Vec<Host> = {
+                    let s = st_p.borrow();
+                    s.doc
+                        .hosts
+                        .iter()
+                        .filter(|h| s.matches_active_vault(&h.vault_id))
+                        .cloned()
+                        .collect()
+                };
+
+                let populate = {
+                    let rb = results_box.clone();
+                    let dlg_c = dlg.clone();
+                    let ot = Rc::clone(&open_t_p);
+                    let hed = Rc::clone(&host_ed_p);
+                    let aic = Rc::clone(&ai_p);
+                    let sbc = sb_p.clone();
+                    let impc = imp_p.clone();
+                    let acctc = acct_p.clone();
+                    let thc = th_p.clone();
+                    let hs = hosts_snap.clone();
+                    Rc::new(move |query: &str| {
+                        while let Some(c) = rb.first_child() {
+                            rb.remove(&c);
+                        }
+                        let q = query.trim().to_lowercase();
+                        for h in &hs {
+                            if !q.is_empty()
+                                && !h.label.to_lowercase().contains(&q)
+                                && !h.address.to_lowercase().contains(&q)
+                            {
+                                continue;
+                            }
+                            let b = gtk4::Button::with_label(&format!(
+                                "▶  {}  ({:?} · {})",
+                                h.label, h.protocol, h.address
+                            ));
+                            b.add_css_class("tb-nav-btn");
+                            let hc = h.clone();
+                            let ot_i = Rc::clone(&ot);
+                            let dc = dlg_c.clone();
+                            b.connect_clicked(move |_| {
+                                dc.close();
+                                ot_i(Some(hc.clone()), None, None);
+                            });
+                            rb.append(&b);
+                        }
+                        let actions: [(&str, &str); 7] = [
+                            ("shell", "New Local Shell Tab (Ctrl+T)"),
+                            ("host", "New Host Connection (Ctrl+N)"),
+                            ("import", "Import Connections (Ctrl+Shift+I)"),
+                            ("ai", "Inline AI Shell Composer (Ctrl+Shift+K)"),
+                            ("sidebar", "Toggle Sidebar (Ctrl+B)"),
+                            ("account", "Account & Cloud Sync (Ctrl+,)"),
+                            ("theme", "Toggle Dark / Light Theme"),
+                        ];
+                        for (key, label) in actions {
+                            if !q.is_empty() && !label.to_lowercase().contains(&q) {
+                                continue;
+                            }
+                            let b = gtk4::Button::with_label(&format!("⌘  {label}"));
+                            b.add_css_class("tb-nav-btn");
+                            let dc = dlg_c.clone();
+                            let ot_i = Rc::clone(&ot);
+                            let hed_i = Rc::clone(&hed);
+                            let ai_i = Rc::clone(&aic);
+                            let sb_i = sbc.clone();
+                            let imp_i = impc.clone();
+                            let acct_i = acctc.clone();
+                            let th_i = thc.clone();
+                            b.connect_clicked(move |_| {
+                                dc.close();
+                                match key {
+                                    "shell" => ot_i(None, None, None),
+                                    "host" => {
+                                        if let Some(f) = hed_i.borrow().as_ref() {
+                                            f(None, Protocol::Ssh);
+                                        }
+                                    }
+                                    "import" => imp_i.emit_clicked(),
+                                    "ai" => {
+                                        if let Some(f) = ai_i.borrow().as_ref() {
+                                            f();
+                                        }
+                                    }
+                                    "sidebar" => sb_i.set_visible(!sb_i.is_visible()),
+                                    "account" => acct_i.emit_clicked(),
+                                    "theme" => th_i.emit_clicked(),
+                                    _ => {}
+                                }
+                            });
+                            rb.append(&b);
+                        }
+                    })
+                };
+                populate("");
+                {
+                    let pop_c = Rc::clone(&populate);
+                    q_entry.connect_search_changed(move |e| pop_c(&e.text()));
+                }
+                dlg.set_extra_child(Some(&root_v));
+                dlg.present(Some(&win_p));
+                q_entry.grab_focus();
+            })
+        };
+        {
+            let op = Rc::clone(&open_palette_fn);
+            palette_btn.connect_clicked(move |_| op());
+        }
+
+        // Wire Inline AI Shell Composer (Ctrl+Shift+K, 5 providers, encrypted BYOK storage, Safe Mode execution)
+        let open_ai_fn: RefreshFn = {
+            let st_a = Rc::clone(&state);
+            let win_a = window.clone();
+            let tabs_a = Rc::clone(&open_tabs);
+            let active_a = Rc::clone(&active_tab_id);
+            let open_t_a = Rc::clone(&open_term_tab_fn);
+            let disp_a = Rc::clone(&dispatch_cmd_fn);
+            let toast_a = Rc::clone(&show_toast);
+            Rc::new(move || {
+                let dlg = adw::AlertDialog::new(
+                    Some("Inline AI Shell Composer"),
+                    Some("Every generated command is checked by tb-safemode before execution."),
+                );
+                dlg.add_response("close", "Close");
+                dlg.set_close_response("close");
+
+                let box_v = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                box_v.set_width_request(460);
+
+                let prov_dd = gtk4::DropDown::from_strings(&[
+                    "TermBase Cloud (Cloudflare AI Relay)",
+                    "OpenAI (API Key)",
+                    "Google Gemini (API Key)",
+                    "Anthropic Claude (API Key)",
+                    "Local Ollama / OpenAI-Compatible URL",
+                ]);
+                let key_e = gtk4::PasswordEntry::new();
+                key_e.set_placeholder_text(Some("API key or Ollama Base URL (saved encrypted)"));
+                let prov_keys = ["cloudflare", "openai", "gemini", "claude", "ollama"];
+                {
+                    let st_k = Rc::clone(&st_a);
+                    let ke = key_e.clone();
+                    prov_dd.connect_selected_notify(move |dd| {
+                        let idx = usize::try_from(dd.selected()).unwrap_or(0);
+                        let pk = prov_keys.get(idx).copied().unwrap_or("cloudflare");
+                        let saved = st_k.borrow().load_ai_secret(pk).unwrap_or_default();
+                        ke.set_text(&saved);
+                    });
+                }
+
+                let prompt_e = gtk4::Entry::new();
+                prompt_e.set_placeholder_text(Some(
+                    "Describe what you want to run (e.g. find top 10 largest log files)",
+                ));
+                let compose_btn = gtk4::Button::with_label("Generate Command");
+                compose_btn.add_css_class("tb-btn-ai");
+
+                let status_l = gtk4::Label::new(None);
+                status_l.set_xalign(0.0);
+                status_l.set_wrap(true);
+                status_l.add_css_class("tb-muted");
+
+                let result_cmd_e = gtk4::Entry::new();
+                result_cmd_e.set_placeholder_text(Some("Generated command appears here…"));
+                let explain_l = gtk4::Label::new(None);
+                explain_l.set_xalign(0.0);
+                explain_l.set_wrap(true);
+
+                let act_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                let copy_b = gtk4::Button::with_label("Copy");
+                copy_b.add_css_class("tb-btn-neutral");
+                let run_b = gtk4::Button::with_label("Run Through Safe Mode");
+                run_b.add_css_class("tb-btn-primary");
+                act_row.append(&copy_b);
+                act_row.append(&run_b);
+
+                {
+                    let st_c = Rc::clone(&st_a);
+                    let tabs_c = Rc::clone(&tabs_a);
+                    let act_c = Rc::clone(&active_a);
+                    let p_dd = prov_dd.clone();
+                    let k_e = key_e.clone();
+                    let pr_e = prompt_e.clone();
+                    let st_l = status_l.clone();
+                    let rc_e = result_cmd_e.clone();
+                    let ex_l = explain_l.clone();
+                    compose_btn.connect_clicked(move |btn| {
+                        let prompt = pr_e.text().trim().to_owned();
+                        if prompt.is_empty() {
+                            st_l.set_text("Enter a prompt first.");
+                            return;
+                        }
+                        let idx = usize::try_from(p_dd.selected()).unwrap_or(0);
+                        let (provider, pk) = match idx {
+                            1 => (tb_ai::AiProvider::OpenAi, "openai"),
+                            2 => (tb_ai::AiProvider::Gemini, "gemini"),
+                            3 => (tb_ai::AiProvider::Claude, "claude"),
+                            4 => (tb_ai::AiProvider::Ollama, "ollama"),
+                            _ => (tb_ai::AiProvider::CloudflareFreeRelay, "cloudflare"),
+                        };
+                        let secret_val = k_e.text().trim().to_owned();
+                        if !secret_val.is_empty() {
+                            let _ = st_c.borrow().save_ai_secret(pk, &secret_val);
+                        }
+                        let (origin, token) = {
+                            let s = st_c.borrow();
+                            (s.server_origin.clone(), s.access_token.clone())
+                        };
+                        let (api_key, base_url) = match provider {
+                            tb_ai::AiProvider::CloudflareFreeRelay => (
+                                token.map(zeroize::Zeroizing::new),
+                                Some(origin),
+                            ),
+                            tb_ai::AiProvider::Ollama => (
+                                None,
+                                Some(if secret_val.is_empty() {
+                                    "http://127.0.0.1:11434".to_owned()
+                                } else {
+                                    secret_val
+                                }),
+                            ),
+                            _ => (
+                                (!secret_val.is_empty()).then(|| zeroize::Zeroizing::new(secret_val)),
+                                None,
+                            ),
+                        };
+                        let active_id = act_c.borrow().clone();
+                        let (env, sm_lvl) = tabs_c
+                            .borrow()
+                            .iter()
+                            .find(|t| Some(t.id.as_str()) == active_id.as_deref())
+                            .map_or((EnvironmentTier::Local, SafeModeLevel::Alert), |t| {
+                                (t.env, t.safe_mode)
+                            });
+
+                        let cfg = tb_ai::AiRequestConfig {
+                            provider,
+                            api_key,
+                            base_url,
+                            model: None,
+                        };
+                        let req = tb_ai::ShellComposeRequest {
+                            prompt,
+                            target_os: "linux".to_owned(),
+                            target_shell: "bash".to_owned(),
+                            environment: env,
+                            safe_mode_level: sm_lvl,
+                            ai_policy: tb_core::AiPolicy::Always,
+                            user_approved_context: true,
+                        };
+                        btn.set_sensitive(false);
+                        st_l.set_text("Composing command…");
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let res = tokio::runtime::Runtime::new().map_or_else(
+                                |e| Err(e.to_string()),
+                                |rt| {
+                                    rt.block_on(LinuxWorkbenchState::compose_ai(&cfg, &req))
+                                        .map_err(|e| e.to_string())
+                                },
+                            );
+                            let _ = tx.send(res);
+                        });
+                        let b_r = btn.clone();
+                        let sl_r = st_l.clone();
+                        let rc_r = rc_e.clone();
+                        let ex_r = ex_l.clone();
+                        gtk4::glib::timeout_add_local(
+                            std::time::Duration::from_millis(80),
+                            move || match rx.try_recv() {
+                                Ok(Ok(resp)) => {
+                                    b_r.set_sensitive(true);
+                                    rc_r.set_text(&resp.command);
+                                    ex_r.set_text(&resp.explanation);
+                                    let risk_note = if resp.blocked_by_safemode {
+                                        format!("⚠ Safe Mode Guarded ({:?})", resp.risk)
+                                    } else {
+                                        format!("✓ Safe ({:?})", resp.risk)
+                                    };
+                                    sl_r.set_text(&risk_note);
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                                Ok(Err(e)) => {
+                                    b_r.set_sensitive(true);
+                                    sl_r.set_text(&format!("AI error: {e}"));
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                    gtk4::glib::ControlFlow::Continue
+                                }
+                                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                    b_r.set_sensitive(true);
+                                    gtk4::glib::ControlFlow::Break
+                                }
+                            },
+                        );
+                    });
+                }
+
+                {
+                    let rc_e = result_cmd_e.clone();
+                    let tc = Rc::clone(&toast_a);
+                    copy_b.connect_clicked(move |btn| {
+                        let cmd = rc_e.text().trim().to_owned();
+                        if !cmd.is_empty() {
+                            btn.clipboard().set_text(&cmd);
+                            tc("Copied AI command");
+                        }
+                    });
+                }
+                {
+                    let rc_e = result_cmd_e.clone();
+                    let tabs_c = Rc::clone(&tabs_a);
+                    let ot_c = Rc::clone(&open_t_a);
+                    let dp_c = Rc::clone(&disp_a);
+                    let dc = dlg.clone();
+                    run_b.connect_clicked(move |_| {
+                        let cmd = rc_e.text().trim().to_owned();
+                        if cmd.is_empty() {
+                            return;
+                        }
+                        dc.close();
+                        if tabs_c.borrow().is_empty() {
+                            ot_c(None, None, None);
+                        }
+                        dp_c(cmd);
+                    });
+                }
+
+                box_v.append(&prov_dd);
+                box_v.append(&key_e);
+                box_v.append(&prompt_e);
+                box_v.append(&compose_btn);
+                box_v.append(&status_l);
+                box_v.append(&result_cmd_e);
+                box_v.append(&explain_l);
+                box_v.append(&act_row);
+                dlg.set_extra_child(Some(&box_v));
+                dlg.present(Some(&win_a));
+                prompt_e.grab_focus();
+            })
+        };
+        *open_ai_slot.borrow_mut() = Some(Rc::clone(&open_ai_fn));
+        {
+            let oa = Rc::clone(&open_ai_fn);
+            ai_btn.connect_clicked(move |_| oa());
+        }
+
+        // Wire Global Keyboard Shortcuts matching macOS & Windows 1:1
+        {
+            let win_keys = gtk4::EventControllerKey::new();
+            let sb_k = sidebar.clone();
+            let ot_k = Rc::clone(&open_term_tab_fn);
+            let hed_k = Rc::clone(&open_host_editor);
+            let imp_k = import_btn.clone();
+            let pal_k = Rc::clone(&open_palette_fn);
+            let ai_k = Rc::clone(&open_ai_fn);
+            let tabs_k = Rc::clone(&open_tabs);
+            let act_k = Rc::clone(&active_tab_id);
+            let cl_k = Rc::clone(&close_tab_fn);
+            let v_btn_k = vaults_tab_btn.clone();
+            let acct_k = sign_in_btn.clone();
+            let win_k = window.clone();
+            win_keys.connect_key_pressed(move |_, key, _, mods| {
+                let ctrl = mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
+                let shift = mods.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
+                if !ctrl {
+                    return gtk4::glib::Propagation::Proceed;
+                }
+                match key {
+                    gtk4::gdk::Key::b | gtk4::gdk::Key::B if !shift => {
+                        sb_k.set_visible(!sb_k.is_visible());
+                        gtk4::glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::t | gtk4::gdk::Key::T if !shift => {
+                        ot_k(None, None, None);
+                        gtk4::glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::n | gtk4::gdk::Key::N if !shift => {
+                        if let Some(f) = hed_k.borrow().as_ref() {
+                            f(None, Protocol::Ssh);
+                        }
+                        gtk4::glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::i | gtk4::gdk::Key::I if shift => {
+                        imp_k.emit_clicked();
+                        gtk4::glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::k | gtk4::gdk::Key::K if shift => {
+                        ai_k();
+                        gtk4::glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::k | gtk4::gdk::Key::K => {
+                        pal_k();
+                        gtk4::glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::d | gtk4::gdk::Key::D if !shift => {
+                        let cur = act_k.borrow().clone();
+                        let toggle = tabs_k
+                            .borrow()
+                            .iter()
+                            .find(|t| Some(t.id.as_str()) == cur.as_deref())
+                            .map(|t| Rc::clone(&t.split_toggle));
+                        if let Some(f) = toggle {
+                            f();
+                            return gtk4::glib::Propagation::Stop;
+                        }
+                        gtk4::glib::Propagation::Proceed
+                    }
+                    gtk4::gdk::Key::_1 if !shift => {
+                        v_btn_k.emit_clicked();
+                        gtk4::glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::comma if !shift => {
+                        acct_k.emit_clicked();
+                        gtk4::glib::Propagation::Stop
+                    }
+                    gtk4::gdk::Key::w | gtk4::gdk::Key::W if !shift => {
+                        let cur = act_k.borrow().clone();
+                        if let Some(tid) = cur {
+                            cl_k(&tid);
+                        } else {
+                            win_k.close();
+                        }
+                        gtk4::glib::Propagation::Stop
+                    }
+                    _ => gtk4::glib::Propagation::Proceed,
+                }
+            });
+            window.add_controller(win_keys);
+        }
+
+        // Window Close Confirmation & Guaranteed Hook/Tunnel/Session Teardown Guard
+        {
+            let allow_close = Rc::new(Cell::new(false));
+            let tabs_cl = Rc::clone(&open_tabs);
+            let tun_cl = Rc::clone(&active_tunnels);
+            let hooks_cl = Rc::clone(&hook_ledger);
+            let rdp_cl = Rc::clone(&active_rdp);
+            let win_cl = window.clone();
+            window.connect_close_request(move |_| {
+                if allow_close.get() {
+                    return gtk4::glib::Propagation::Proceed;
+                }
+                let remote_count = tabs_cl.borrow().iter().filter(|t| t.is_remote).count();
+                let tunnel_count = tun_cl.borrow().len();
+                let has_rdp = rdp_cl.borrow().is_some();
+                if remote_count == 0 && tunnel_count == 0 && !has_rdp {
+                    for tab in tabs_cl.borrow_mut().drain(..) {
+                        tab.primary_pane.shutdown();
+                        if let Some(sp) = tab.split_pane.borrow().as_ref() {
+                            sp.shutdown();
+                        }
+                    }
+                    hooks_cl.borrow_mut().teardown_all();
+                    return gtk4::glib::Propagation::Proceed;
+                }
+                let msg = format!(
+                    "You have {remote_count} active remote terminal(s), {tunnel_count} live tunnel(s){}. Closing will cleanly disconnect sessions and run post-disconnect hooks.",
+                    if has_rdp { ", and an active RDP session" } else { "" }
+                );
+                let dlg = adw::AlertDialog::new(Some("Close TermBase?"), Some(&msg));
+                dlg.add_response("cancel", "Keep Open");
+                dlg.add_response("quit", "Disconnect & Close");
+                dlg.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+                let ac = Rc::clone(&allow_close);
+                let tabs_d = Rc::clone(&tabs_cl);
+                let tun_d = Rc::clone(&tun_cl);
+                let hooks_d = Rc::clone(&hooks_cl);
+                let rdp_d = Rc::clone(&rdp_cl);
+                let w_d = win_cl.clone();
+                dlg.connect_response(None, move |_, resp| {
+                    if resp == "quit" {
+                        for (_, h) in tun_d.borrow_mut().drain() {
+                            h.stop();
+                        }
+                        for tab in tabs_d.borrow_mut().drain(..) {
+                            tab.primary_pane.shutdown();
+                            if let Some(sp) = tab.split_pane.borrow().as_ref() {
+                                sp.shutdown();
+                            }
+                        }
+                        *rdp_d.borrow_mut() = None;
+                        hooks_d.borrow_mut().teardown_all();
+                        ac.set(true);
+                        w_d.close();
+                    }
+                });
+                dlg.present(Some(&win_cl));
+                gtk4::glib::Propagation::Stop
             });
         }
 

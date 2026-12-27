@@ -69,6 +69,8 @@ char *tb_sftp_list_auth_json(const char *host_utf8, uint16_t port, const char *u
 char *tb_ssh_keygen_ed25519_json(const char *comment_utf8);
 char *tb_sftp_mkdir_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *remote_path_utf8);
 char *tb_sftp_remove_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *remote_path_utf8);
+char *tb_sftp_upload_file_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *local_path_utf8, const char *remote_path_utf8);
+char *tb_sftp_download_file_json(const char *host_utf8, uint16_t port, const char *user_utf8, const char *password_utf8, const char *key_pem_utf8, const char *remote_path_utf8, const char *local_path_utf8);
 char *tb_ai_complete_json(const char *provider_utf8, const char *api_key_utf8, const char *base_url_utf8, const char *prompt_utf8, uint8_t env_tier);
 char *tb_pkce_generate_json(const char *api_origin_utf8, const char *client_id_utf8, const char *redirect_uri_utf8, const char *provider_utf8);
 char *tb_pkce_exchange_json(const char *api_origin_utf8, const char *client_id_utf8, const char *code_utf8, const char *redirect_uri_utf8, const char *verifier_utf8);
@@ -111,14 +113,12 @@ char *tb_rdp_session_status_json(TbRdpSessionHandle *handle);
 void tb_rdp_session_free(TbRdpSessionHandle *handle);
 void tb_string_free(char *ptr);
 
-#if !defined(_WIN32)
 TbPtyHandle *tb_pty_spawn(const char *shell_utf8, uint16_t cols, uint16_t rows);
 ptrdiff_t tb_pty_read(TbPtyHandle *handle, uint8_t *out_buf, size_t cap);
 int32_t tb_pty_write(TbPtyHandle *handle, const uint8_t *data, size_t len);
 int32_t tb_pty_resize(TbPtyHandle *handle, uint16_t cols, uint16_t rows);
 uint8_t tb_pty_is_closed(TbPtyHandle *handle);
 void tb_pty_free(TbPtyHandle *handle);
-#endif
 
 #ifdef __cplusplus
 }

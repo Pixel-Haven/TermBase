@@ -290,7 +290,8 @@ func selectArtifact(m *parsedManifest, baseURL, plat, arch string) *Artifact {
 		return nil
 	}
 
-	var fallback *manifestEntry
+	var best *manifestEntry
+	bestRank := 999
 	for i := range m.ListArtifacts {
 		e := &m.ListArtifacts[i]
 		if normalizePlatform(e.Platform) != plat || normalizeArch(e.Arch) != arch {
@@ -299,18 +300,39 @@ func selectArtifact(m *parsedManifest, baseURL, plat, arch string) *Artifact {
 		if e.Kind != "" && e.Kind != "desktop" {
 			continue
 		}
-		if plat == "macos" && strings.HasSuffix(strings.ToLower(e.Filename), ".zip") {
-			return entryToArtifact(baseURL, e, plat, arch)
+		lower := strings.ToLower(e.Filename)
+		rank := 50
+		switch plat {
+		case "macos":
+			if strings.HasSuffix(lower, ".zip") {
+				rank = 1
+			} else if strings.HasSuffix(lower, ".dmg") {
+				rank = 2
+			}
+		case "windows":
+			if strings.HasSuffix(lower, "-setup.exe") || strings.HasSuffix(lower, ".exe") {
+				rank = 1
+			} else if strings.HasSuffix(lower, ".zip") {
+				rank = 2
+			}
+		case "linux":
+			if strings.HasSuffix(lower, ".appimage") {
+				rank = 1
+			} else if strings.HasSuffix(lower, ".deb") {
+				rank = 2
+			} else if strings.HasSuffix(lower, ".rpm") {
+				rank = 3
+			} else if strings.HasSuffix(lower, ".tar.gz") {
+				rank = 4
+			}
 		}
-		if plat == "linux" && strings.HasSuffix(strings.ToLower(e.Filename), ".tar.gz") {
-			return entryToArtifact(baseURL, e, plat, arch)
-		}
-		if fallback == nil {
-			fallback = e
+		if rank < bestRank {
+			bestRank = rank
+			best = e
 		}
 	}
-	if fallback != nil {
-		return entryToArtifact(baseURL, fallback, plat, arch)
+	if best != nil {
+		return entryToArtifact(baseURL, best, plat, arch)
 	}
 	return nil
 }

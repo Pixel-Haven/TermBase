@@ -155,3 +155,37 @@ done
 
 iconutil -c icns "${ICONSET}" -o "${OUT_DIR}/TermBase.icns"
 echo "Generated ${OUT_DIR}/TermBase.icns ($(wc -c < "${OUT_DIR}/TermBase.icns") bytes)"
+
+# Generate Linux PNG icons (256x256 and 512x512)
+cp "${ICONSET}/icon_256x256.png" "${OUT_DIR}/TermBase-256.png"
+cp "${ICONSET}/icon_512x512.png" "${OUT_DIR}/TermBase-512.png"
+
+# Generate multi-resolution Windows .ico (16, 24, 32, 48, 64, 128, 256)
+ICO_DIR="${TMP_DIR}/ico-pngs"
+mkdir -p "${ICO_DIR}"
+for px in 16 24 32 48 64 128 256; do
+  "${RENDER_BIN}" "${SVG_SRC}" "${ICO_DIR}/${px}.png" "${px}"
+done
+
+python3 - "${ICO_DIR}" "${OUT_DIR}/TermBase.ico" <<'PY'
+import pathlib, struct, sys
+
+ico_dir = pathlib.Path(sys.argv[1])
+out_path = pathlib.Path(sys.argv[2])
+sizes = [16, 24, 32, 48, 64, 128, 256]
+images = [(sz, (ico_dir / f"{sz}.png").read_bytes()) for sz in sizes]
+
+header = struct.pack("<HHH", 0, 1, len(images))
+offset = 6 + 16 * len(images)
+entries = bytearray()
+payload = bytearray()
+for sz, data in images:
+    dim = 0 if sz >= 256 else sz
+    entries += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(data), offset)
+    payload += data
+    offset += len(data)
+
+out_path.write_bytes(header + entries + payload)
+PY
+echo "Generated ${OUT_DIR}/TermBase.ico ($(wc -c < "${OUT_DIR}/TermBase.ico") bytes)"
+echo "Generated ${OUT_DIR}/TermBase-256.png and ${OUT_DIR}/TermBase-512.png"

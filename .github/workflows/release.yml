@@ -162,7 +162,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build-windows:
-    name: Build Windows x64 WinUI 3 GUI + CLI (.zip)
+    name: Build Windows x64 WinUI 3 Installer (.exe), Portable (.zip) & CLI
     needs: prepare
     if: needs.prepare.outputs.run_windows == 'true'
     runs-on: windows-2025
@@ -184,7 +184,7 @@ jobs:
           foreach ($f in @("target/release/tb_ffi.dll", "target/release/termbase.exe")) {
             if (-not (Test-Path $f)) { Write-Error "Missing $f"; exit 1 }
           }
-      - name: Package portable Windows WinUI 3 app & CLI zips
+      - name: Publish WinUI 3 GUI, verify resources & run startup smoke test
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -192,9 +192,10 @@ jobs:
           $ErrorActionPreference = "Stop"
           $stage = Join-Path $env:RUNNER_TEMP "termbase-win"
           $appDir = Join-Path $stage "TermBase-$env:VERSION-windows-x86_64"
+          $cliSubDir = Join-Path $appDir "cli"
           $cliDir = Join-Path $stage "termbase-cli-$env:VERSION-windows-x86_64"
           Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
-          New-Item -ItemType Directory -Force -Path $appDir, $cliDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $appDir, $cliSubDir, $cliDir | Out-Null
 
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $msbuild = if (Test-Path $vswhere) {
@@ -211,6 +212,8 @@ jobs:
               /p:SelfContained=true `
               /p:PublishAot=false `
               /p:Version=$env:VERSION `
+              /p:AssemblyVersion="$env:VERSION.0" `
+              /p:FileVersion="$env:VERSION.0" `
               /p:PublishDir="$appDir\"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
@@ -218,23 +221,170 @@ jobs:
               -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 `
               -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
               -p:SelfContained=true -p:PublishAot=false `
-              -p:Version=$env:VERSION -o $appDir
+              -p:Version=$env:VERSION -p:AssemblyVersion="$env:VERSION.0" -p:FileVersion="$env:VERSION.0" `
+              -o $appDir
           }
 
+          # Ensure WinUI 3 XAML binary files (.xbf) and PRI index (resources.pri) are present in publish root
+          $binOut = "windows/TermBase.WinUI/bin/x64/Release/net9.0-windows10.0.19041.0/win-x64"
+          foreach ($xbf in @("App.xbf", "MainWindow.xbf")) {
+            if (-not (Test-Path (Join-Path $appDir $xbf))) {
+              $src = Get-ChildItem -Path "windows/TermBase.WinUI" -Recurse -Filter $xbf -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($src) {
+                Write-Host "Copying missing XBF: $($src.FullName) -> $appDir\$xbf"
+                Copy-Item $src.FullName (Join-Path $appDir $xbf) -Force
+              }
+            }
+          }
+          if (-not (Test-Path (Join-Path $appDir "resources.pri"))) {
+            $priCandidates = @(
+              (Join-Path $binOut "resources.pri"),
+              (Join-Path $appDir "TermBase.pri"),
+              (Join-Path $binOut "TermBase.pri")
+            )
+            $priSrc = $priCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($priSrc) {
+              Write-Host "Copying PRI index: $priSrc -> $appDir\resources.pri"
+              Copy-Item $priSrc (Join-Path $appDir "resources.pri") -Force
+            }
+          }
+
+          # Bundle VC++ 2015-2022 runtime DLLs app-locally for tb_ffi.dll & self-contained WinUI 3
+          if (Test-Path $vswhere) {
+            $vsInstall = & $vswhere -latest -property installationPath | Select-Object -First 1
+            if ($vsInstall) {
+              $crtDir = Get-ChildItem -Path (Join-Path $vsInstall "VC\Redist\MSVC") -Recurse -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match "\\x64\\" } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1
+              if ($crtDir) {
+                foreach ($crtDll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "concrt140.dll")) {
+                  $srcDll = Join-Path $crtDir.FullName $crtDll
+                  if (Test-Path $srcDll) {
+                    Copy-Item $srcDll (Join-Path $appDir $crtDll) -Force
+                  }
+                }
+                Write-Host "Bundled app-local VC++ CRT DLLs from $($crtDir.FullName)"
+              }
+            }
+          }
+
+          Copy-Item "brand/icons/generated/TermBase.ico" (Join-Path $appDir "TermBase.ico") -Force
           Copy-Item "target/release/tb_ffi.dll" (Join-Path $appDir "tb_ffi.dll") -Force
-          Copy-Item "target/release/termbase.exe" (Join-Path $appDir "termbase.exe") -Force
+          Copy-Item "target/release/termbase.exe" (Join-Path $cliSubDir "termbase.exe") -Force
           Copy-Item "LICENSE" (Join-Path $appDir "LICENSE") -Force
 
+          @(
+            "TermBase v$env:VERSION for Windows (x64)"
+            "========================================"
+            ""
+            "- TermBase.exe      : Native WinUI 3 desktop app (double-click to launch)"
+            "- cli\termbase.exe  : Headless CLI & Safe-Mode MCP server for AI agents"
+            "- tb_ffi.dll        : Shared Rust core (SSH, SFTP, RDP, Mosh, Serial, Suite tb1 E2EE)"
+            ""
+            "Recommended: Use TermBase-$env:VERSION-windows-x86_64-setup.exe for Start Menu shortcuts,"
+            "automatic PATH setup for the CLI, and app.termbase:// OAuth sign-in support."
+            "If using the portable .zip, extract the ENTIRE folder before launching TermBase.exe."
+          ) | Set-Content -Encoding UTF8 (Join-Path $appDir "README-Windows.txt")
+
+          # Strict artifact validation
+          foreach ($required in @("TermBase.exe", "TermBase.dll", "TermBase.ico", "tb_ffi.dll", "resources.pri", "App.xbf", "MainWindow.xbf", "cli\termbase.exe")) {
+            $p = Join-Path $appDir $required
+            if (-not (Test-Path $p) -or (Get-Item $p).Length -eq 0) {
+              Write-Error "Missing or empty required Windows GUI file: $p"
+              exit 1
+            }
+          }
+
+          # Verify TermBase.exe is a Windows GUI subsystem executable (PE Subsystem == 2, NEVER Console == 3)
+          $exeBytes = [System.IO.File]::ReadAllBytes((Join-Path $appDir "TermBase.exe"))
+          $peOffset = [System.BitConverter]::ToInt32($exeBytes, 0x3C)
+          $optMagic = [System.BitConverter]::ToUInt16($exeBytes, $peOffset + 24)
+          $subsystemOffset = $peOffset + 24 + 68
+          $subsystem = [System.BitConverter]::ToUInt16($exeBytes, $subsystemOffset)
+          Write-Host "TermBase.exe PE OptionalHeader Magic=0x$($optMagic.ToString('X')) Subsystem=$subsystem (expected 2 = WINDOWS_GUI)"
+          if ($subsystem -ne 2) {
+            Write-Error "TermBase.exe has Subsystem=$subsystem instead of 2 (IMAGE_SUBSYSTEM_WINDOWS_GUI)!"
+            exit 1
+          }
+
+          # Verify CLI binary was NOT copied as TermBase.exe or into root
+          $cliSize = (Get-Item (Join-Path $cliSubDir "termbase.exe")).Length
+          $guiSize = (Get-Item (Join-Path $appDir "TermBase.exe")).Length
+          Write-Host "GUI TermBase.exe = $guiSize bytes, CLI cli\termbase.exe = $cliSize bytes"
+
+          # Launch smoke test: start TermBase.exe and verify it does NOT immediately crash
+          $crashLog = Join-Path $env:LOCALAPPDATA "TermBase\crash.log"
+          Remove-Item -Force $crashLog -ErrorAction SilentlyContinue
+          $env:TERMBASE_SMOKE_TEST = "1"
+          $proc = Start-Process -FilePath (Join-Path $appDir "TermBase.exe") -WorkingDirectory $appDir -PassThru
+          Start-Sleep -Seconds 4
+          if (Test-Path $crashLog) {
+            Write-Host "=== TermBase crash.log ==="
+            Get-Content $crashLog
+            Write-Error "TermBase.exe wrote crash.log during startup smoke test!"
+            exit 1
+          }
+          if ($proc.HasExited) {
+            Write-Error "TermBase.exe exited immediately during smoke test with exit code $($proc.ExitCode)!"
+            exit 1
+          }
+          Write-Host "Smoke test PASSED: TermBase.exe (PID $($proc.Id)) stayed alive for 4s with zero crashes."
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+
+          # Build standalone CLI + FFI archive
           Copy-Item "target/release/termbase.exe" (Join-Path $cliDir "termbase.exe") -Force
           Copy-Item "target/release/tb_ffi.dll" (Join-Path $cliDir "tb_ffi.dll") -Force
           Copy-Item "core/crates/tb-ffi/include/termbase_ffi.h" (Join-Path $cliDir "termbase_ffi.h") -Force
           Copy-Item "LICENSE" (Join-Path $cliDir "LICENSE") -Force
 
+          # Build native Inno Setup Windows Installer (.exe)
+          $distDir = Join-Path $PWD "dist-windows"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            Write-Error "Inno Setup compiler (ISCC.exe) not found!"
+            exit 1
+          }
+          Write-Host "Building Windows installer with $iscc"
+          & $iscc `
+            "/DMyAppVersion=$env:VERSION" `
+            "/DSourceDir=$appDir" `
+            "/DOutputDir=$distDir" `
+            "/DIconFile=$PWD\brand\icons\generated\TermBase.ico" `
+            "/DLicenseFile=$PWD\LICENSE" `
+            "windows/packaging/TermBase.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $setupExe = Join-Path $distDir "TermBase-$env:VERSION-windows-x86_64-setup.exe"
+          if (-not (Test-Path $setupExe) -or (Get-Item $setupExe).Length -lt 10000000) {
+            Write-Error "Missing or suspiciously small Windows installer: $setupExe"
+            exit 1
+          }
+
+          # Build portable desktop zip and standalone CLI zip
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          New-Item -ItemType Directory -Force -Path "dist-windows" | Out-Null
-          [System.IO.Compression.ZipFile]::CreateFromDirectory($appDir, "dist-windows/TermBase-$env:VERSION-windows-x86_64.zip", [System.IO.Compression.CompressionLevel]::Optimal, $true)
-          [System.IO.Compression.ZipFile]::CreateFromDirectory($cliDir, "dist-windows/termbase-cli-$env:VERSION-windows-x86_64.zip", [System.IO.Compression.CompressionLevel]::Optimal, $true)
-      - name: Upload Windows archives to GitHub Release
+          $appZip = Join-Path $distDir "TermBase-$env:VERSION-windows-x86_64.zip"
+          $cliZip = Join-Path $distDir "termbase-cli-$env:VERSION-windows-x86_64.zip"
+          Remove-Item -Force $appZip, $cliZip -ErrorAction SilentlyContinue
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($appDir, $appZip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($cliDir, $cliZip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+
+          Get-ChildItem $distDir | Format-Table Name, Length
+      - name: Upload Windows installer & archives to GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -242,12 +392,13 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           gh release upload "$env:TAG" `
+            "dist-windows/TermBase-$env:VERSION-windows-x86_64-setup.exe" `
             "dist-windows/TermBase-$env:VERSION-windows-x86_64.zip" `
             "dist-windows/termbase-cli-$env:VERSION-windows-x86_64.zip" `
             --clobber
 
   build-linux:
-    name: Build Linux GTK 4 GUI + CLI (.tar.gz)
+    name: Build Linux GTK 4 Installers (.deb, .rpm, .AppImage) + Portable (.tar.gz) & CLI
     needs: prepare
     if: needs.prepare.outputs.run_linux == 'true'
     strategy:
@@ -262,10 +413,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.prepare.outputs.checkout_ref }}
-      - name: Install GTK 4 & libadwaita dev packages
+      - name: Install GTK 4, libadwaita & packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config rpm desktop-file-utils file
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
@@ -274,7 +425,7 @@ jobs:
           workspaces: |
             . -> target
             linux -> target
-      - name: Build & package Linux GTK 4 workbench and CLI
+      - name: Build & package Linux GTK 4 installers (.deb, .rpm, .AppImage, .tar.gz) and CLI
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           ARCH: ${{ matrix.arch }}
@@ -283,35 +434,20 @@ jobs:
           cargo build --manifest-path linux/Cargo.toml --features gtk4-ui --release
           cargo build --manifest-path Cargo.toml --release -p tb-cli
 
-          STAGE="$(mktemp -d)"
-          PKG="${STAGE}/TermBase-${VERSION}-linux-${ARCH}"
-          mkdir -p "${PKG}/bin" "${PKG}/share/applications" "${PKG}/share/icons/hicolor/scalable/apps"
-          cp linux/target/release/termbase-linux "${PKG}/bin/termbase-linux"
-          cp target/release/termbase "${PKG}/bin/termbase"
-          cp linux/packaging/app.termbase.TermBase.desktop "${PKG}/share/applications/"
-          cp brand/icons/termbase-app-icon.svg "${PKG}/share/icons/hicolor/scalable/apps/app.termbase.TermBase.svg"
-          cp LICENSE "${PKG}/LICENSE"
-          cat > "${PKG}/install.sh" <<'INSTALL'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          PREFIX="${HOME}/.local"
-          mkdir -p "${PREFIX}/bin" "${PREFIX}/share/applications" "${PREFIX}/share/icons/hicolor/scalable/apps"
-          cp bin/termbase-linux bin/termbase "${PREFIX}/bin/"
-          cp share/applications/app.termbase.TermBase.desktop "${PREFIX}/share/applications/"
-          cp share/icons/hicolor/scalable/apps/app.termbase.TermBase.svg "${PREFIX}/share/icons/hicolor/scalable/apps/"
-          echo "Installed TermBase to ${PREFIX}/bin/termbase-linux and ${PREFIX}/bin/termbase"
-          INSTALL
-          chmod +x "${PKG}/bin/termbase-linux" "${PKG}/bin/termbase" "${PKG}/install.sh"
+          chmod +x linux/packaging/build-installers.sh
+          ./linux/packaging/build-installers.sh \
+            --version "${VERSION}" \
+            --arch "${ARCH}" \
+            --gui-bin linux/target/release/termbase-linux \
+            --cli-bin target/release/termbase \
+            --out-dir dist-linux
 
-          mkdir -p dist-linux
-          tar -C "${STAGE}" -czf "dist-linux/TermBase-${VERSION}-linux-${ARCH}.tar.gz" "TermBase-${VERSION}-linux-${ARCH}"
-
-          CLIPKG="${STAGE}/termbase-cli-${VERSION}-linux-${ARCH}"
-          mkdir -p "${CLIPKG}"
-          cp target/release/termbase "${CLIPKG}/termbase"
-          cp LICENSE "${CLIPKG}/LICENSE"
-          tar -C "${STAGE}" -czf "dist-linux/termbase-cli-${VERSION}-linux-${ARCH}.tar.gz" "termbase-cli-${VERSION}-linux-${ARCH}"
-      - name: Upload Linux archives to GitHub Release
+          # Verify built installers
+          dpkg-deb --info "dist-linux/TermBase-${VERSION}-linux-${ARCH}.deb"
+          rpm -qp --info "dist-linux/TermBase-${VERSION}-linux-${ARCH}.rpm"
+          file "dist-linux/TermBase-${VERSION}-linux-${ARCH}.AppImage"
+          test -x "dist-linux/TermBase-${VERSION}-linux-${ARCH}.AppImage"
+      - name: Upload Linux installers & archives to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -319,6 +455,9 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           gh release upload "${TAG}" \
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.deb" \
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.rpm" \
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.AppImage" \
             "dist-linux/TermBase-${VERSION}-linux-${ARCH}.tar.gz" \
             "dist-linux/termbase-cli-${VERSION}-linux-${ARCH}.tar.gz" \
             --clobber

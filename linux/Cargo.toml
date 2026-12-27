@@ -28,7 +28,7 @@ tb-ssh = { path = "../core/crates/tb-ssh" }
 tb-storage = { path = "../core/crates/tb-storage" }
 tb-term = { path = "../core/crates/tb-term" }
 tb-tunnel = { path = "../core/crates/tb-tunnel" }
-tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "process"] }
 zeroize = { version = "1.8", features = ["derive"] }
 gtk4 = { version = "0.9", features = ["v4_14"], optional = true }
 libadwaita = { version = "0.7", features = ["v1_5"], optional = true }

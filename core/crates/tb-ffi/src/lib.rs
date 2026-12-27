@@ -957,6 +957,126 @@ pub unsafe extern "C" fn tb_sftp_remove_json(
     )
 }
 
+/// Uploads a local file to a remote path over real SFTP (`tb-sftp`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_sftp_upload_file_json(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    local_path_utf8: *const c_char,
+    remote_path_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(host), Some(user), Some(local_path), Some(remote_path)) = (
+        c_str_to_rust(host_utf8),
+        c_str_to_rust(user_utf8),
+        c_str_to_rust(local_path_utf8),
+        c_str_to_rust(remote_path_utf8),
+    ) else {
+        return err_json("host, user, local_path, and remote_path are required");
+    };
+    let data = match std::fs::read(&local_path) {
+        Ok(b) => b,
+        Err(e) => return err_json(format!("failed to read local file '{local_path}': {e}")),
+    };
+    let byte_len = data.len();
+    let auth = build_ssh_auth(password_utf8, key_pem_utf8);
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let kh_path = default_vault_path().with_file_name("known_hosts.json");
+    let store = Arc::new(tokio::sync::Mutex::new(
+        KnownHostsStore::load(&kh_path).unwrap_or_default(),
+    ));
+    let res = rt.block_on(async {
+        let ssh = SshClient::connect(
+            SshConnectParams {
+                host,
+                port: if port == 0 { 22 } else { port },
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            store,
+        )
+        .await?;
+        let sftp = SftpClient::open(&ssh).await?;
+        sftp.upload_bytes(&remote_path, &data).await?;
+        let _ = sftp.close().await;
+        let _ = ssh.disconnect().await;
+        Ok::<_, tb_core::TermBaseError>(())
+    });
+    match res {
+        Ok(()) => rust_to_c_string(json!({ "ok": true, "bytes": byte_len }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Downloads a remote file to a local path over real SFTP (`tb-sftp`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_sftp_download_file_json(
+    host_utf8: *const c_char,
+    port: u16,
+    user_utf8: *const c_char,
+    password_utf8: *const c_char,
+    key_pem_utf8: *const c_char,
+    remote_path_utf8: *const c_char,
+    local_path_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(host), Some(user), Some(remote_path), Some(local_path)) = (
+        c_str_to_rust(host_utf8),
+        c_str_to_rust(user_utf8),
+        c_str_to_rust(remote_path_utf8),
+        c_str_to_rust(local_path_utf8),
+    ) else {
+        return err_json("host, user, remote_path, and local_path are required");
+    };
+    let auth = build_ssh_auth(password_utf8, key_pem_utf8);
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let kh_path = default_vault_path().with_file_name("known_hosts.json");
+    let store = Arc::new(tokio::sync::Mutex::new(
+        KnownHostsStore::load(&kh_path).unwrap_or_default(),
+    ));
+    let res = rt.block_on(async {
+        let ssh = SshClient::connect(
+            SshConnectParams {
+                host,
+                port: if port == 0 { 22 } else { port },
+                username: user,
+                auth,
+                accept_new_host_key: true,
+                timeout: Duration::from_secs(20),
+            },
+            store,
+        )
+        .await?;
+        let sftp = SftpClient::open(&ssh).await?;
+        let bytes = sftp.download_bytes(&remote_path).await?;
+        let _ = sftp.close().await;
+        let _ = ssh.disconnect().await;
+        Ok::<_, tb_core::TermBaseError>(bytes)
+    });
+    match res {
+        Ok(bytes) => {
+            if let Err(e) = std::fs::write(&local_path, &bytes) {
+                return err_json(format!("failed to write local file '{local_path}': {e}"));
+            }
+            rust_to_c_string(json!({ "ok": true, "bytes": bytes.len() }).to_string())
+        }
+        Err(e) => err_json(e),
+    }
+}
+
 fn build_ssh_auth(password_utf8: *const c_char, key_pem_utf8: *const c_char) -> SshAuth {
     if let Some(pem) = c_str_to_rust(key_pem_utf8)
         && !pem.is_empty()
@@ -2044,17 +2164,15 @@ pub unsafe extern "C" fn tb_rdp_session_free(handle: *mut TbRdpSessionHandle) {
     }
 }
 
-/// Opaque handle to a live local Unix PTY session.
-#[cfg(unix)]
+/// Opaque handle to a live local PTY session (Unix `openpty` or Windows ConPTY).
 pub struct TbPtyHandle {
     inner: tb_pty::LocalPtySession,
 }
 
-/// Spawns a live local PTY shell on Unix.
+/// Spawns a live local PTY shell (Unix `openpty` or Windows ConPTY).
 ///
 /// # Safety
 /// `shell_utf8` must be null or valid UTF-8 C string.
-#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_spawn(
     shell_utf8: *const c_char,
@@ -2072,7 +2190,6 @@ pub unsafe extern "C" fn tb_pty_spawn(
 ///
 /// # Safety
 /// `handle` must be valid and `out_buf` must point to at least `cap` writable bytes.
-#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_read(
     handle: *mut TbPtyHandle,
@@ -2094,7 +2211,6 @@ pub unsafe extern "C" fn tb_pty_read(
 ///
 /// # Safety
 /// `handle` must be valid and `data` must point to at least `len` readable bytes.
-#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_write(
     handle: *mut TbPtyHandle,
@@ -2113,11 +2229,10 @@ pub unsafe extern "C" fn tb_pty_write(
     }
 }
 
-/// Resizes the local PTY window (`TIOCSWINSZ`).
+/// Resizes the local PTY window.
 ///
 /// # Safety
 /// `handle` must be null or valid pointer.
-#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_resize(handle: *mut TbPtyHandle, cols: u16, rows: u16) -> i32 {
     if handle.is_null() {
@@ -2135,7 +2250,6 @@ pub unsafe extern "C" fn tb_pty_resize(handle: *mut TbPtyHandle, cols: u16, rows
 ///
 /// # Safety
 /// `handle` must be null or a valid pointer returned by [`tb_pty_spawn`].
-#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_is_closed(handle: *mut TbPtyHandle) -> u8 {
     if handle.is_null() {
@@ -2149,7 +2263,6 @@ pub unsafe extern "C" fn tb_pty_is_closed(handle: *mut TbPtyHandle) -> u8 {
 ///
 /// # Safety
 /// `handle` must be null or valid pointer.
-#[cfg(unix)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tb_pty_free(handle: *mut TbPtyHandle) {
     if !handle.is_null() {

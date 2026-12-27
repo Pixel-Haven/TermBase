@@ -1,0 +1,797 @@
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text;
+using System.Text.Json;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using TermBase.WinUI.Interop;
+using TermBase.WinUI.Theme;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace TermBase.WinUI.Controls;
+
+/// <summary>
+/// Unified native Rust terminal I/O backend driving either Windows ConPTY (`tb-pty`)
+/// or live interactive SSHv2 (`tb-ssh`) paired with Rust VT100/xterm-256color/truecolor `tb-term`.
+/// Matches apple/Sources/TermBaseMac/NativeTerminalCanvas.swift 1:1.
+/// </summary>
+public sealed class LiveTerminalBackend : IDisposable
+{
+    public nint TermHandle { get; private set; }
+    public nint PtyHandle { get; private set; }
+    public nint SshHandle { get; private set; }
+    public bool IsRemote { get; }
+    public string Protocol { get; }
+    private bool _disposed;
+
+    public LiveTerminalBackend(string protocol, string address, ushort port, string username, string? password, string? keyPem, ushort cols, ushort rows)
+    {
+        Protocol = protocol;
+        TermHandle = NativeBridge.TermNew(cols, rows);
+        if (string.Equals(protocol, "local_pty", StringComparison.OrdinalIgnoreCase))
+        {
+            IsRemote = false;
+            PtyHandle = NativeBridge.PtySpawn(null, cols, rows);
+            if (PtyHandle == nint.Zero)
+            {
+                FeedText("\x1B[38;2;229;72;77mFailed to spawn local ConPTY shell.\r\n\x1B[0m");
+            }
+        }
+        else if (string.Equals(protocol, "ssh", StringComparison.OrdinalIgnoreCase))
+        {
+            IsRemote = true;
+            var actualPort = port == 0 ? (ushort)22 : port;
+            var actualUser = string.IsNullOrWhiteSpace(username) ? Environment.UserName : username;
+            FeedText($"\x1B[38;2;142;142;142mConnecting SSHv2 to {actualUser}@{address}:{actualPort}…\r\n\x1B[0m");
+            SshHandle = NativeBridge.SshSessionOpen(address, actualPort, actualUser, password, keyPem, cols, rows);
+            if (SshHandle == nint.Zero)
+            {
+                FeedText("\x1B[38;2;229;72;77mFailed to allocate SSH session handle.\r\n\x1B[0m");
+            }
+        }
+        else
+        {
+            IsRemote = true;
+            FeedText($"\x1B[38;2;217;119;6mProtocol {protocol} session configured for {address}.\r\nUse `termbase` CLI (in cli\\termbase.exe) for external SSM/kubectl/Mosh/Serial attach.\r\n\x1B[0m");
+        }
+    }
+
+    public unsafe void FeedBytes(byte[] data, int len)
+    {
+        if (_disposed || TermHandle == nint.Zero || len <= 0) return;
+        fixed (byte* ptr = data)
+        {
+            NativeBridge.TermFeed(TermHandle, ptr, (nuint)len);
+        }
+    }
+
+    public void FeedText(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        FeedBytes(bytes, bytes.Length);
+    }
+
+    public unsafe int ReadIntoTerm(byte[] scratch)
+    {
+        if (_disposed) return 0;
+        nint n = 0;
+        fixed (byte* ptr = scratch)
+        {
+            if (PtyHandle != nint.Zero)
+                n = NativeBridge.PtyRead(PtyHandle, ptr, (nuint)scratch.Length);
+            else if (SshHandle != nint.Zero)
+                n = NativeBridge.SshSessionRead(SshHandle, ptr, (nuint)scratch.Length);
+        }
+        if (n > 0)
+        {
+            FeedBytes(scratch, (int)n);
+            return (int)n;
+        }
+        return 0;
+    }
+
+    public unsafe void WriteBytes(byte[] data)
+    {
+        if (_disposed || data.Length == 0) return;
+        fixed (byte* ptr = data)
+        {
+            if (PtyHandle != nint.Zero)
+                _ = NativeBridge.PtyWrite(PtyHandle, ptr, (nuint)data.Length);
+            else if (SshHandle != nint.Zero)
+                _ = NativeBridge.SshSessionWrite(SshHandle, ptr, (nuint)data.Length);
+        }
+    }
+
+    public void WriteText(string text) => WriteBytes(Encoding.UTF8.GetBytes(text));
+
+    public void Resize(ushort cols, ushort rows)
+    {
+        if (_disposed || TermHandle == nint.Zero) return;
+        NativeBridge.TermResize(TermHandle, cols, rows);
+        if (PtyHandle != nint.Zero) _ = NativeBridge.PtyResize(PtyHandle, cols, rows);
+        if (SshHandle != nint.Zero) _ = NativeBridge.SshSessionResize(SshHandle, cols, rows);
+    }
+
+    public bool IsLocalPtyClosed => PtyHandle != nint.Zero && NativeBridge.PtyIsClosed(PtyHandle) != 0;
+
+    public (bool closed, string? fingerprint, string? error)? GetRemoteStatus()
+    {
+        if (_disposed || SshHandle == nint.Zero) return null;
+        var closed = NativeBridge.SshSessionIsClosed(SshHandle) != 0;
+        string? fp = null;
+        string? err = null;
+        var raw = NativeBridge.ConsumeString(NativeBridge.SshSessionStatusJson(SshHandle));
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.TryGetProperty("fingerprint", out var fpEl) && fpEl.ValueKind == JsonValueKind.String)
+                    fp = fpEl.GetString();
+                if (doc.RootElement.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String)
+                    err = errEl.GetString();
+            }
+            catch { }
+        }
+        return (closed, fp, err);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (PtyHandle != nint.Zero) { NativeBridge.PtyFree(PtyHandle); PtyHandle = nint.Zero; }
+        if (SshHandle != nint.Zero) { NativeBridge.SshSessionFree(SshHandle); SshHandle = nint.Zero; }
+        if (TermHandle != nint.Zero) { NativeBridge.TermFree(TermHandle); TermHandle = nint.Zero; }
+    }
+}
+
+/// <summary>
+/// Zero-dependency native WinUI 3 + Win32 GDI ClearType zero-copy VT100/xterm-256color/truecolor
+/// terminal canvas locking Rust `tb-term` cells directly.
+/// Supports full keyboard input, Ctrl+A..Z, arrows, Home/End/Delete/Tab/Esc, mouse drag selection,
+/// Ctrl+Shift+C / Ctrl+Shift+V copy &amp; paste, dynamic resize, and Dark/Light pure-neutral palettes.
+/// </summary>
+public sealed class NativeTerminalCanvas : UserControl, IDisposable
+{
+    private static readonly uint[] Ansi16 =
+    [
+        0x1E1E1E, 0xE5484D, 0x22C55E, 0xD97706, 0x3B82F6, 0xA855F7, 0x06B6D4, 0xD4D4D4,
+        0x666666, 0xFF6B6E, 0x4ADE80, 0xFBBF24, 0x60A5FA, 0xC084FC, 0x22D3EE, 0xFFFFFF,
+    ];
+
+    private const int CellW = 8;
+    private const int CellH = 18;
+    private const int PadX = 12;
+    private const int PadY = 10;
+
+    private readonly LiveTerminalBackend _backend;
+    private readonly Image _surface;
+    private readonly ContentControl _focusHost;
+    private readonly DispatcherTimer _timer;
+    private readonly byte[] _readBuf = new byte[16384];
+    private ThemePalette _palette;
+    private WriteableBitmap? _bitmap;
+    private int _bmpW;
+    private int _bmpH;
+    private ushort _lastCols = 100;
+    private ushort _lastRows = 32;
+    private ulong _lastRenderedGen = ulong.MaxValue;
+    private bool _forceRedraw = true;
+    private bool _isFocused;
+    private bool _reportedClosed;
+    private bool _disposed;
+    private (int row, int col)? _selStart;
+    private (int row, int col)? _selEnd;
+    private bool _selecting;
+
+    public event Action<string>? FingerprintReceived;
+    public event Action<ushort, ushort>? DimensionsChanged;
+    public event Action<string?>? SessionClosed;
+
+    public LiveTerminalBackend Backend => _backend;
+
+    public NativeTerminalCanvas(LiveTerminalBackend backend, ThemePalette palette)
+    {
+        _backend = backend;
+        _palette = palette;
+
+        _surface = new Image
+        {
+            Stretch = Stretch.None,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        _focusHost = new ContentControl
+        {
+            IsTabStop = true,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            Background = PureNeutralTokens.Brush(palette.Canvas),
+            Content = _surface,
+        };
+
+        _focusHost.SizeChanged += OnSurfaceSizeChanged;
+        _focusHost.GotFocus += (_, _) => { _isFocused = true; _forceRedraw = true; };
+        _focusHost.LostFocus += (_, _) => { _isFocused = false; _forceRedraw = true; };
+        _focusHost.PointerPressed += OnPointerPressed;
+        _focusHost.PointerMoved += OnPointerMoved;
+        _focusHost.PointerReleased += OnPointerReleased;
+        _focusHost.KeyDown += OnKeyDown;
+        _focusHost.CharacterReceived += OnCharacterReceived;
+
+        Content = _focusHost;
+
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _timer.Tick += OnPollTick;
+        Loaded += (_, _) =>
+        {
+            if (!_disposed && !_reportedClosed) _timer.Start();
+            SyncResizeIfNeeded();
+            _focusHost.Focus(FocusState.Programmatic);
+        };
+        Unloaded += (_, _) => _timer.Stop();
+    }
+
+    public void UpdateTheme(ThemePalette palette)
+    {
+        _palette = palette;
+        _focusHost.Background = PureNeutralTokens.Brush(palette.Canvas);
+        _forceRedraw = true;
+    }
+
+    public void FocusTerminal()
+    {
+        _focusHost.Focus(FocusState.Programmatic);
+    }
+
+    private void OnSurfaceSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        SyncResizeIfNeeded();
+    }
+
+    private void SyncResizeIfNeeded()
+    {
+        var w = (int)Math.Floor(_focusHost.ActualWidth);
+        var h = (int)Math.Floor(_focusHost.ActualHeight);
+        if (w < 60 || h < 40) return;
+
+        var cols = (ushort)Math.Clamp((w - PadX * 2) / CellW, 20, 400);
+        var rows = (ushort)Math.Clamp((h - PadY * 2) / CellH, 6, 160);
+        if (cols != _lastCols || rows != _lastRows)
+        {
+            _lastCols = cols;
+            _lastRows = rows;
+            _backend.Resize(cols, rows);
+            DimensionsChanged?.Invoke(cols, rows);
+            _forceRedraw = true;
+        }
+        if (w != _bmpW || h != _bmpH)
+        {
+            _forceRedraw = true;
+        }
+    }
+
+    private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _focusHost.Focus(FocusState.Pointer);
+        var pt = e.GetCurrentPoint(_focusHost).Position;
+        var col = Math.Max(0, (int)((pt.X - PadX) / CellW));
+        var row = Math.Max(0, (int)((pt.Y - PadY) / CellH));
+        _selStart = (row, col);
+        _selEnd = (row, col);
+        _selecting = true;
+        _forceRedraw = true;
+    }
+
+    private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_selecting) return;
+        var pt = e.GetCurrentPoint(_focusHost).Position;
+        var col = Math.Max(0, (int)((pt.X - PadX) / CellW));
+        var row = Math.Max(0, (int)((pt.Y - PadY) / CellH));
+        _selEnd = (row, col);
+        _forceRedraw = true;
+    }
+
+    private void OnPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        _selecting = false;
+    }
+
+    private async void OnKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+        var shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+
+        if (ctrl && shift && e.Key == VirtualKey.C)
+        {
+            CopySelectionToClipboard();
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && shift && e.Key == VirtualKey.V)
+        {
+            await PasteClipboardAsync();
+            e.Handled = true;
+            return;
+        }
+
+        string? seq = e.Key switch
+        {
+            VirtualKey.Up => "\x1B[A",
+            VirtualKey.Down => "\x1B[B",
+            VirtualKey.Right => "\x1B[C",
+            VirtualKey.Left => "\x1B[D",
+            VirtualKey.Escape => "\x1B",
+            VirtualKey.Tab => "\t",
+            VirtualKey.Back => "\x7F",
+            VirtualKey.Delete => "\x1B[3~",
+            VirtualKey.Home => "\x1B[H",
+            VirtualKey.End => "\x1B[F",
+            VirtualKey.PageUp => "\x1B[5~",
+            VirtualKey.PageDown => "\x1B[6~",
+            VirtualKey.Enter => "\r",
+            VirtualKey.F1 => "\x1BOP",
+            VirtualKey.F2 => "\x1BOQ",
+            VirtualKey.F3 => "\x1BOR",
+            VirtualKey.F4 => "\x1BOS",
+            VirtualKey.F5 => "\x1B[15~",
+            VirtualKey.F6 => "\x1B[17~",
+            VirtualKey.F7 => "\x1B[18~",
+            VirtualKey.F8 => "\x1B[19~",
+            VirtualKey.F9 => "\x1B[20~",
+            VirtualKey.F10 => "\x1B[21~",
+            VirtualKey.F11 => "\x1B[23~",
+            VirtualKey.F12 => "\x1B[24~",
+            _ => null,
+        };
+        if (seq is not null)
+        {
+            _backend.WriteText(seq);
+            e.Handled = true;
+            return;
+        }
+
+        if (ctrl && !shift && e.Key >= VirtualKey.A && e.Key <= VirtualKey.Z)
+        {
+            // Keep app shortcuts Ctrl+K / Ctrl+W / Ctrl+T / Ctrl+B / Ctrl+D / Ctrl+N / Ctrl+, working unless terminal wants Ctrl+C/D/Z/L/R/A/E/U/W
+            // Wait: standard terminal Ctrl+A..Z sends 0x01..0x1A so users can Ctrl+C, Ctrl+D, Ctrl+L, Ctrl+Z, Ctrl+R in shell!
+            var code = (byte)(e.Key - VirtualKey.A + 1);
+            if (e.Key != VirtualKey.K && e.Key != VirtualKey.B && e.Key != VirtualKey.T && e.Key != VirtualKey.N)
+            {
+                _backend.WriteBytes([code]);
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void OnCharacterReceived(UIElement sender, CharacterReceivedRoutedEventArgs args)
+    {
+        var ch = args.Character;
+        if (ch < 0x20 || ch == 0x7F) return;
+        _backend.WriteText(ch.ToString());
+        args.Handled = true;
+    }
+
+    public unsafe void CopySelectionToClipboard()
+    {
+        if (_selStart is null || _selEnd is null || _selStart == _selEnd || _backend.TermHandle == nint.Zero) return;
+        var (s, e) = NormalizeSelection(_selStart.Value, _selEnd.Value);
+        var lease = NativeBridge.TermLockFrame(_backend.TermHandle);
+        try
+        {
+            if (lease.Cells == nint.Zero || lease.Cols == 0 || lease.Rows == 0) return;
+            var cells = (TbTermCell*)lease.Cells;
+            var sb = new StringBuilder();
+            var rMax = Math.Min(e.row, lease.Rows - 1);
+            for (var r = Math.Max(0, s.row); r <= rMax; r++)
+            {
+                var cStart = r == s.row ? Math.Clamp(s.col, 0, lease.Cols) : 0;
+                var cEnd = r == e.row ? Math.Clamp(e.col, 0, lease.Cols) : lease.Cols;
+                var line = new StringBuilder();
+                for (var c = cStart; c < cEnd; c++)
+                {
+                    var cp = cells[r * lease.Cols + c].Codepoint;
+                    line.Append(cp >= 0x20 && cp <= 0x10FFFF ? char.ConvertFromUtf32((int)cp) : " ");
+                }
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(line.ToString().TrimEnd());
+            }
+            var text = sb.ToString();
+            if (!string.IsNullOrEmpty(text))
+            {
+                var pkg = new DataPackage();
+                pkg.SetText(text);
+                Clipboard.SetContent(pkg);
+            }
+        }
+        finally
+        {
+            NativeBridge.TermUnlockFrame(lease);
+        }
+    }
+
+    public async Task PasteClipboardAsync()
+    {
+        try
+        {
+            var view = Clipboard.GetContent();
+            if (view.Contains(StandardDataFormats.Text))
+            {
+                var text = await view.GetTextAsync();
+                if (!string.IsNullOrEmpty(text))
+                {
+                    _backend.WriteText(text);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void OnPollTick(object? sender, object e)
+    {
+        if (_disposed) return;
+
+        var totalRead = 0;
+        for (var i = 0; i < 4; i++)
+        {
+            var n = _backend.ReadIntoTerm(_readBuf);
+            if (n <= 0) break;
+            totalRead += n;
+        }
+        if (totalRead > 0) _forceRedraw = true;
+
+        if (_backend.PtyHandle != nint.Zero && _backend.IsLocalPtyClosed && !_reportedClosed)
+        {
+            _backend.ReadIntoTerm(_readBuf);
+            _reportedClosed = true;
+            _timer.Stop();
+            RenderFrame();
+            SessionClosed?.Invoke(null);
+            return;
+        }
+
+        var st = _backend.GetRemoteStatus();
+        if (st is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(st.Value.fingerprint))
+                FingerprintReceived?.Invoke(st.Value.fingerprint!);
+            if (st.Value.closed && !_reportedClosed)
+            {
+                _reportedClosed = true;
+                _timer.Stop();
+                if (!string.IsNullOrWhiteSpace(st.Value.error))
+                {
+                    _backend.FeedText($"\r\n\x1B[38;2;229;72;77m[SSH closed: {st.Value.error}]\x1B[0m\r\n");
+                    _forceRedraw = true;
+                    RenderFrame();
+                    SessionClosed?.Invoke(st.Value.error);
+                }
+                else
+                {
+                    RenderFrame();
+                    SessionClosed?.Invoke(null);
+                }
+                return;
+            }
+        }
+
+        RenderFrame();
+    }
+
+    private unsafe void RenderFrame()
+    {
+        if (_disposed || _backend.TermHandle == nint.Zero) return;
+        var w = Math.Max(64, (int)Math.Floor(_focusHost.ActualWidth));
+        var h = Math.Max(64, (int)Math.Floor(_focusHost.ActualHeight));
+
+        var lease = NativeBridge.TermLockFrame(_backend.TermHandle);
+        try
+        {
+            if (lease.Cells == nint.Zero || lease.Cols == 0 || lease.Rows == 0) return;
+            if (!_forceRedraw && lease.DirtyGen == _lastRenderedGen && w == _bmpW && h == _bmpH)
+                return;
+            _lastRenderedGen = lease.DirtyGen;
+            _forceRedraw = false;
+
+            if (_bitmap is null || _bmpW != w || _bmpH != h)
+            {
+                _bitmap = new WriteableBitmap(w, h);
+                _bmpW = w;
+                _bmpH = h;
+                _surface.Source = _bitmap;
+            }
+
+            var bgRgb = PureNeutralTokens.ParseRgb24(_palette.Canvas);
+            var fgRgb = PureNeutralTokens.ParseRgb24(_palette.Text);
+            var selRgb = _palette.IsDark ? 0x4A4A4Au : 0xC8C8C8u;
+            var cursorRgb = 0x22C55Eu;
+
+            var hdc = Gdi32.CreateCompatibleDC(nint.Zero);
+            if (hdc == nint.Zero) return;
+
+            var bmi = new Gdi32.BITMAPINFO
+            {
+                biSize = Marshal.SizeOf<Gdi32.BITMAPINFOHEADER>(),
+                biWidth = w,
+                biHeight = -h, // top-down DIB
+                biPlanes = 1,
+                biBitCount = 32,
+                biCompression = 0, // BI_RGB
+            };
+            var hDib = Gdi32.CreateDIBSection(hdc, ref bmi, 0, out var dibBits, nint.Zero, 0);
+            if (hDib == nint.Zero || dibBits == nint.Zero)
+            {
+                Gdi32.DeleteDC(hdc);
+                return;
+            }
+
+            var oldBmp = Gdi32.SelectObject(hdc, hDib);
+            var hFontReg = Gdi32.CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0x31, "Cascadia Mono");
+            var hFontBold = Gdi32.CreateFontW(-15, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0x31, "Cascadia Mono");
+            var oldFont = Gdi32.SelectObject(hdc, hFontReg);
+            Gdi32.SetBkMode(hdc, 1); // TRANSPARENT
+
+            try
+            {
+                FillGdiRect(hdc, 0, 0, w, h, bgRgb);
+
+                var cells = (TbTermCell*)lease.Cells;
+                var cols = (int)lease.Cols;
+                var rows = (int)lease.Rows;
+                (int row, int col)? normStart = null;
+                (int row, int col)? normEnd = null;
+                if (_selStart is not null && _selEnd is not null && _selStart != _selEnd)
+                {
+                    var (ns, ne) = NormalizeSelection(_selStart.Value, _selEnd.Value);
+                    normStart = ns;
+                    normEnd = ne;
+                }
+
+                for (var r = 0; r < rows; r++)
+                {
+                    var y = PadY + r * CellH;
+                    if (y >= h) break;
+                    var rowBase = r * cols;
+
+                    // Draw cell backgrounds, selection, and cursor
+                    for (var c = 0; c < cols; c++)
+                    {
+                        var x = PadX + c * CellW;
+                        if (x >= w) break;
+                        var cell = cells[rowBase + c];
+                        var isSel = normStart is not null && normEnd is not null
+                            && !(r < normStart.Value.row || r > normEnd.Value.row
+                                || (r == normStart.Value.row && c < normStart.Value.col)
+                                || (r == normEnd.Value.row && c >= normEnd.Value.col));
+                        var isCursor = lease.CursorVisible != 0 && r == lease.CursorRow && c == lease.CursorCol;
+
+                        if (isCursor)
+                        {
+                            if (_isFocused)
+                            {
+                                FillGdiRect(hdc, x, y + 1, CellW, CellH - 2, cursorRgb);
+                            }
+                            else
+                            {
+                                FillGdiRect(hdc, x, y + 1, CellW, 1, cursorRgb);
+                                FillGdiRect(hdc, x, y + CellH - 2, CellW, 1, cursorRgb);
+                                FillGdiRect(hdc, x, y + 1, 1, CellH - 2, cursorRgb);
+                                FillGdiRect(hdc, x + CellW - 1, y + 1, 1, CellH - 2, cursorRgb);
+                            }
+                        }
+                        else if (isSel)
+                        {
+                            FillGdiRect(hdc, x, y, CellW, CellH, selRgb);
+                        }
+                        else
+                        {
+                            var bgMode = (byte)((cell.ColorMode >> 4) & 0x0F);
+                            if (bgMode != 0)
+                            {
+                                var cellBg = ResolveRgb(cell.BgRgb, bgMode, bgRgb);
+                                FillGdiRect(hdc, x, y, CellW, CellH, cellBg);
+                            }
+                        }
+                    }
+
+                    // Batch contiguous same-style text runs
+                    var cIdx = 0;
+                    while (cIdx < cols)
+                    {
+                        var first = cells[rowBase + cIdx];
+                        var fgMode = (byte)(first.ColorMode & 0x0F);
+                        var bold = (first.Flags & 1) != 0;
+                        var sb = new StringBuilder();
+                        var endIdx = cIdx;
+                        while (endIdx < cols)
+                        {
+                            var cur = cells[rowBase + endIdx];
+                            if ((byte)(cur.ColorMode & 0x0F) != fgMode || cur.FgRgb != first.FgRgb || ((cur.Flags & 1) != 0) != bold)
+                                break;
+                            var cp = cur.Codepoint;
+                            sb.Append(cp >= 0x20 && cp <= 0xFFFF ? (char)cp : ' ');
+                            endIdx++;
+                        }
+                        var runStr = sb.ToString().TrimEnd();
+                        if (runStr.Length > 0)
+                        {
+                            var fgColor = ResolveRgb(first.FgRgb, fgMode, fgRgb);
+                            Gdi32.SelectObject(hdc, bold ? hFontBold : hFontReg);
+                            Gdi32.SetTextColor(hdc, RgbToColorRef(fgColor));
+                            Gdi32.ExtTextOutW(hdc, PadX + cIdx * CellW, y + 1, 0, nint.Zero, runStr, (uint)runStr.Length, nint.Zero);
+                        }
+                        cIdx = endIdx;
+                    }
+                }
+
+                // Set alpha byte = 0xFF across DIB so WinUI premultiplied BGRA renders crisply opaque
+                var pixelCount = w * h;
+                var px = (uint*)dibBits;
+                for (var i = 0; i < pixelCount; i++)
+                {
+                    px[i] |= 0xFF000000u;
+                }
+
+                var byteLen = pixelCount * 4;
+                using (var stream = _bitmap.PixelBuffer.AsStream())
+                {
+                    stream.Position = 0;
+                    var managed = new byte[byteLen];
+                    Marshal.Copy(dibBits, managed, 0, byteLen);
+                    stream.Write(managed, 0, byteLen);
+                }
+                _bitmap.Invalidate();
+            }
+            finally
+            {
+                Gdi32.SelectObject(hdc, oldFont);
+                Gdi32.SelectObject(hdc, oldBmp);
+                Gdi32.DeleteObject(hFontReg);
+                Gdi32.DeleteObject(hFontBold);
+                Gdi32.DeleteObject(hDib);
+                Gdi32.DeleteDC(hdc);
+            }
+        }
+        finally
+        {
+            NativeBridge.TermUnlockFrame(lease);
+        }
+    }
+
+    private static uint ResolveRgb(uint val, byte mode, uint fallback)
+    {
+        if (mode == 2) return val & 0x00FFFFFFu;
+        if (mode == 1)
+        {
+            var idx = (int)(val & 0xFF);
+            if (idx < 16) return Ansi16[idx];
+            if (idx < 232)
+            {
+                var n = idx - 16;
+                var r = n / 36;
+                var g = (n % 36) / 6;
+                var b = n % 6;
+                var rc = r == 0 ? 0u : (uint)(55 + r * 40);
+                var gc = g == 0 ? 0u : (uint)(55 + g * 40);
+                var bc = b == 0 ? 0u : (uint)(55 + b * 40);
+                return (rc << 16) | (gc << 8) | bc;
+            }
+            var gray = (uint)(8 + (idx - 232) * 10);
+            return (gray << 16) | (gray << 8) | gray;
+        }
+        return fallback;
+    }
+
+    private static uint RgbToColorRef(uint rgb)
+    {
+        var r = (rgb >> 16) & 0xFF;
+        var g = (rgb >> 8) & 0xFF;
+        var b = rgb & 0xFF;
+        return r | (g << 8) | (b << 16);
+    }
+
+    private static void FillGdiRect(nint hdc, int x, int y, int w, int h, uint rgb)
+    {
+        var brush = Gdi32.CreateSolidBrush(RgbToColorRef(rgb));
+        var rect = new Gdi32.RECT { left = x, top = y, right = x + w, bottom = y + h };
+        Gdi32.FillRect(hdc, ref rect, brush);
+        Gdi32.DeleteObject(brush);
+    }
+
+    private static ((int row, int col), (int row, int col)) NormalizeSelection((int row, int col) a, (int row, int col) b)
+        => (a.row < b.row || (a.row == b.row && a.col <= b.col)) ? (a, b) : (b, a);
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _timer.Stop();
+        _backend.Dispose();
+    }
+
+    private static class Gdi32
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFOHEADER
+        {
+            public int biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BITMAPINFO
+        {
+            public int biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+            public uint bmiColors;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int left;
+            public int top;
+            public int right;
+            public int bottom;
+        }
+
+        [DllImport("gdi32.dll")]
+        public static extern nint CreateCompatibleDC(nint hdc);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteDC(nint hdc);
+
+        [DllImport("gdi32.dll")]
+        public static extern nint CreateDIBSection(nint hdc, ref BITMAPINFO pbmi, uint usage, out nint ppvBits, nint hSection, uint offset);
+
+        [DllImport("gdi32.dll")]
+        public static extern nint SelectObject(nint hdc, nint h);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool DeleteObject(nint ho);
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+        public static extern nint CreateFontW(int cHeight, int cWidth, int cEscapement, int cOrientation, int cWeight, uint bItalic, uint bUnderline, uint bStrikeOut, uint iCharSet, uint iOutPrecision, uint iClipPrecision, uint iQuality, uint iPitchAndFamily, string pszFaceName);
+
+        [DllImport("gdi32.dll")]
+        public static extern uint SetTextColor(nint hdc, uint color);
+
+        [DllImport("gdi32.dll")]
+        public static extern int SetBkMode(nint hdc, int mode);
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+        public static extern bool ExtTextOutW(nint hdc, int x, int y, uint options, nint lprect, string lpString, uint c, nint lpDx);
+
+        [DllImport("gdi32.dll")]
+        public static extern nint CreateSolidBrush(uint color);
+
+        [DllImport("user32.dll")]
+        public static extern int FillRect(nint hDC, ref RECT lprc, nint hbr);
+    }
+}

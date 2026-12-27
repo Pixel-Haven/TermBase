@@ -102,6 +102,17 @@ pub struct CloudScopeInfo {
     pub stopped: bool,
 }
 
+/// Incoming organization or team invitation fetched from `GET /v2/invitations`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudInvitationInfo {
+    pub id: String,
+    pub kind: String,
+    pub target_name: String,
+    pub role: String,
+    pub inviter_email: String,
+}
+
 /// Result of a coordinated cloud workspace refresh + sync pull/push.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -111,6 +122,7 @@ pub struct CloudWorkspaceSnapshot {
     pub orgs: Vec<CloudOrgInfo>,
     pub teams: Vec<CloudTeamInfo>,
     pub scopes: Vec<CloudScopeInfo>,
+    pub invitations: Vec<CloudInvitationInfo>,
     pub pulled_groups: Vec<Group>,
     pub pulled_hosts: Vec<Host>,
     pub pushed_count: usize,
@@ -132,6 +144,7 @@ pub struct LinuxWorkbenchState {
     pub orgs: Vec<CloudOrgInfo>,
     pub teams: Vec<CloudTeamInfo>,
     pub sync_scopes: Vec<CloudScopeInfo>,
+    pub invitations: Vec<CloudInvitationInfo>,
 }
 
 #[allow(dead_code)]
@@ -248,6 +261,7 @@ impl LinuxWorkbenchState {
             orgs: cached_orgs,
             teams: cached_teams,
             sync_scopes: Vec::new(),
+            invitations: Vec::new(),
         };
         let _ = wb.promote_direct_host_secrets_into_keychain();
         wb
@@ -377,6 +391,7 @@ impl LinuxWorkbenchState {
         self.orgs.clear();
         self.teams.clear();
         self.sync_scopes.clear();
+        self.invitations.clear();
         "personal".clone_into(&mut self.active_vault_scope);
         self.active_group_id = None;
         let _ = delete_local_secret(&self.vault_path, "cloud", "oauth-access-token");
@@ -414,6 +429,7 @@ impl LinuxWorkbenchState {
         self.orgs = snap.orgs;
         self.teams = snap.teams;
         self.sync_scopes = snap.scopes;
+        self.invitations = snap.invitations;
         let mut changed = false;
         for grp in snap.pulled_groups {
             if let Some(existing) = self.doc.groups.iter_mut().find(|g| g.id == grp.id) {
@@ -1035,12 +1051,15 @@ impl LinuxWorkbenchState {
         self.save()
     }
 
-    /// Creates a persisted host group (or subgroup) matching Termius hierarchy.
-    pub fn add_group(
+    /// Creates or updates a persisted host group (or subgroup) matching macOS 1:1.
+    pub fn upsert_group(
         &mut self,
+        existing_id: Option<&str>,
         name: &str,
         parent_group_id: Option<String>,
         environment: Option<EnvironmentTier>,
+        default_username: Option<String>,
+        tags: Vec<String>,
     ) -> tb_core::Result<Group> {
         let trimmed = name.trim().to_owned();
         if trimmed.is_empty() {
@@ -1048,12 +1067,24 @@ impl LinuxWorkbenchState {
                 "group name must not be empty",
             ));
         }
+        if let Some(eid) = existing_id
+            && let Some(slot) = self.doc.groups.iter_mut().find(|g| g.id == eid)
+        {
+            slot.name = trimmed;
+            slot.parent_group_id = parent_group_id;
+            slot.environment = environment;
+            slot.default_username = default_username;
+            slot.tags = tags;
+            let updated = slot.clone();
+            self.save()?;
+            return Ok(updated);
+        }
         let grp = Group {
             id: format!("grp-{}", self.doc.groups.len() + 1),
             vault_id: self.effective_write_vault(),
             parent_group_id,
             name: trimmed,
-            default_username: None,
+            default_username,
             default_keychain_item_id: None,
             environment,
             safe_mode: None,
@@ -1061,14 +1092,50 @@ impl LinuxWorkbenchState {
             jump_chain: Vec::new(),
             pre_connect_hook: None,
             post_disconnect_hook: None,
-            tags: Vec::new(),
+            tags,
         };
         self.doc.groups.push(grp.clone());
         self.save()?;
         Ok(grp)
     }
 
-    /// Parses and merges hosts & tunnels from any supported competitor export string
+    /// Creates a persisted host group (or subgroup) matching Termius hierarchy.
+    pub fn add_group(
+        &mut self,
+        name: &str,
+        parent_group_id: Option<String>,
+        environment: Option<EnvironmentTier>,
+    ) -> tb_core::Result<Group> {
+        self.upsert_group(None, name, parent_group_id, environment, None, Vec::new())
+    }
+
+    /// Saves a direct SSH private key PEM for a host inside TermBase's AES-256-GCM vault.
+    pub fn save_host_key_pem(&self, host_id: &str, key_pem: &str) -> tb_core::Result<()> {
+        if key_pem.trim().is_empty() {
+            return Ok(());
+        }
+        save_local_secret(
+            &self.vault_path,
+            "host-secrets",
+            &format!("host:{host_id}:key"),
+            key_pem.trim(),
+        )
+    }
+
+    /// Saves an encrypted AI provider setting/key in TermBase's AES-256-GCM vault.
+    pub fn save_ai_secret(&self, key: &str, val: &str) -> tb_core::Result<()> {
+        save_local_secret(&self.vault_path, "ai", key, val)
+    }
+
+    /// Loads an encrypted AI provider setting/key from TermBase's AES-256-GCM vault.
+    pub fn load_ai_secret(&self, key: &str) -> Option<String> {
+        load_local_secret(&self.vault_path, "ai", key)
+            .ok()
+            .flatten()
+            .map(|z| (*z).clone())
+    }
+
+    /// Parses and merges groups, hosts & tunnels from any supported competitor export string
     /// (Termius, OpenSSH, PuTTY, MobaXterm, Tabby, SecureCRT, Royal TSX, mRemoteNG,
     /// Electerm, iTerm2, or `.rdp`) and persists atomically.
     pub fn import_from_str(
@@ -1151,6 +1218,17 @@ impl LinuxWorkbenchState {
         self.import_from_str(format_slug, &content, fname)
     }
 
+    /// Creates or updates a port forwarding rule (`-L`, `-R`, or `-D`) and persists atomically.
+    pub fn upsert_tunnel(&mut self, rule: TunnelRule) -> tb_core::Result<()> {
+        validate_tunnel_rule(&rule)?;
+        if let Some(slot) = self.doc.tunnels.iter_mut().find(|t| t.id == rule.id) {
+            *slot = rule;
+        } else {
+            self.doc.tunnels.push(rule);
+        }
+        self.save()
+    }
+
     /// Adds a port forwarding rule and persists atomically.
     pub fn add_tunnel(
         &mut self,
@@ -1163,7 +1241,7 @@ impl LinuxWorkbenchState {
     ) -> tb_core::Result<()> {
         let rule = TunnelRule {
             id: format!("tun-{}", self.doc.tunnels.len() + 1),
-            vault_id: "personal".to_owned(),
+            vault_id: self.effective_write_vault(),
             host_id,
             label,
             direction,
@@ -1173,9 +1251,7 @@ impl LinuxWorkbenchState {
             target_port,
             auto_start: false,
         };
-        validate_tunnel_rule(&rule)?;
-        self.doc.tunnels.push(rule);
-        self.save()
+        self.upsert_tunnel(rule)
     }
 
     /// Adds a snippet and persists atomically.
@@ -1203,18 +1279,23 @@ impl LinuxWorkbenchState {
         )
     }
 
-    /// Runtime HTTPS-only server origin switch (supports air-gapped self-hosted servers).
+    /// Runtime HTTPS-only server origin switch (supports air-gapped self-hosted servers) and persists to disk.
     pub fn switch_origin(&mut self, origin: &str) -> bool {
         let trimmed = origin.trim().trim_end_matches('/');
-        if !trimmed.starts_with("https://") {
+        if !trimmed.starts_with("https://") && !trimmed.starts_with("http://127.0.0.1") {
             return false;
         }
         trimmed.clone_into(&mut self.server_origin);
+        let origin_path = self.vault_path.with_file_name("server_origin");
+        if let Some(parent) = origin_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(origin_path, &self.server_origin);
         true
     }
 
     /// Monotonic desktop build number matching release manifests.
-    pub const BUILD_NUMBER: u64 = 12;
+    pub const BUILD_NUMBER: u64 = 13;
 
     /// Fetches `/v2/me`, `/v2/orgs`, nested teams for each org, `/v2/sync/scopes`,
     /// registers this Linux device (`POST /v2/devices`), and pulls org/team vault changes.
@@ -1501,17 +1582,119 @@ impl LinuxWorkbenchState {
             }
         }
 
+        let mut invitations = Vec::new();
+        if let Ok(inv_val) = client.list_incoming_invitations(token).await
+            && let Some(arr) = inv_val
+                .get("invitations")
+                .and_then(serde_json::Value::as_array)
+        {
+            for row in arr {
+                let Some(id) = row.get("id").and_then(serde_json::Value::as_str) else {
+                    continue;
+                };
+                let kind = row
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("org")
+                    .to_owned();
+                let target_name = row
+                    .get("target_name")
+                    .or_else(|| row.get("org_name"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("Vault")
+                    .to_owned();
+                let role = row
+                    .get("role")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("member")
+                    .to_owned();
+                let inviter_email = row
+                    .get("inviter_email")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                invitations.push(CloudInvitationInfo {
+                    id: id.to_owned(),
+                    kind,
+                    target_name,
+                    role,
+                    inviter_email,
+                });
+            }
+        }
+
         Ok(CloudWorkspaceSnapshot {
             email,
             display_name,
             orgs,
             teams,
             scopes,
+            invitations,
             pulled_groups,
             pulled_hosts,
             pushed_count,
             pulled_count,
         })
+    }
+
+    /// Creates a new cloud organization via `POST /v2/orgs`.
+    pub async fn create_cloud_org(
+        origin: &str,
+        token: &str,
+        name: &str,
+        slug: &str,
+    ) -> tb_core::Result<()> {
+        let client = CloudApiClient::new(origin)?;
+        let _ = client
+            .create_org(token, &serde_json::json!({ "name": name, "slug": slug }))
+            .await?;
+        Ok(())
+    }
+
+    /// Creates a new nested team via `POST /v2/orgs/{org_id}/teams`.
+    pub async fn create_cloud_team(
+        origin: &str,
+        token: &str,
+        org_id: &str,
+        name: &str,
+        slug: &str,
+        parent_team_id: Option<&str>,
+    ) -> tb_core::Result<()> {
+        let client = CloudApiClient::new(origin)?;
+        let body = serde_json::json!({
+            "name": name,
+            "slug": slug,
+            "parent_team_id": parent_team_id,
+        });
+        let _ = client.create_team(token, org_id, &body).await?;
+        Ok(())
+    }
+
+    /// Accepts an incoming org or team invitation.
+    pub async fn accept_cloud_invitation(
+        origin: &str,
+        token: &str,
+        kind: &str,
+        invitation_id: &str,
+    ) -> tb_core::Result<()> {
+        let client = CloudApiClient::new(origin)?;
+        let _ = client
+            .accept_incoming_invitation(token, kind, invitation_id)
+            .await?;
+        Ok(())
+    }
+
+    /// Declines an incoming org or team invitation.
+    pub async fn decline_cloud_invitation(
+        origin: &str,
+        token: &str,
+        kind: &str,
+        invitation_id: &str,
+    ) -> tb_core::Result<()> {
+        let client = CloudApiClient::new(origin)?;
+        client
+            .decline_incoming_invitation(token, kind, invitation_id)
+            .await
     }
 
     /// Checks and cryptographically verifies the signed Ed25519 OTA manifest from the configured server origin.

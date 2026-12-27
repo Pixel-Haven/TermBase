@@ -523,17 +523,33 @@
       versionEls.forEach((el) => { el.textContent = `v${m.version}`; });
       const artifacts = Array.isArray(m.artifacts) ? m.artifacts : [];
       artifacts.forEach((a) => {
-        const sel = `[data-dl-platform="${a.platform}"][data-dl-arch="${a.arch}"][data-dl-ext="${(a.filename || "").split(".").pop()}"]`;
+        if (a.kind && a.kind !== "desktop") return;
+        const ext = String(a.filename || "").split(".").pop().toLowerCase();
+        const sel = `[data-dl-platform="${a.platform}"][data-dl-arch="${a.arch}"][data-dl-ext="${ext}"]`;
         const link = document.querySelector(sel);
         if (link && a.url) {
           link.href = a.url.startsWith("/") || a.url.startsWith("http") ? a.url : `/${a.url}`;
           if (a.size_human) link.setAttribute("data-size", a.size_human);
         }
       });
-      const macBtn = document.getElementById("hero-dl-btn");
-      const macDmg = artifacts.find((a) => a.platform === "macos" && a.arch === "arm64" && String(a.filename).endsWith(".dmg"));
-      if (macBtn && macDmg) {
-        macBtn.href = macDmg.url.startsWith("/") || macDmg.url.startsWith("http") ? macDmg.url : `/${macDmg.url}`;
+      const heroBtn = document.getElementById("hero-dl-btn");
+      if (heroBtn) {
+        const ua = (navigator.userAgent || "").toLowerCase();
+        let targetArt = null;
+        if (ua.includes("win")) {
+          targetArt = artifacts.find((a) => a.kind === "desktop" && a.platform === "windows" && String(a.filename).toLowerCase().endsWith(".exe"))
+            || artifacts.find((a) => a.kind === "desktop" && a.platform === "windows" && String(a.filename).toLowerCase().endsWith(".zip"));
+        } else if (ua.includes("linux") && !ua.includes("android")) {
+          const isArm = ua.includes("aarch64") || ua.includes("arm64");
+          const arch = isArm ? "arm64" : "amd64";
+          targetArt = artifacts.find((a) => a.kind === "desktop" && a.platform === "linux" && a.arch === arch && String(a.filename).toLowerCase().endsWith(".deb"))
+            || artifacts.find((a) => a.kind === "desktop" && a.platform === "linux" && a.arch === arch && String(a.filename).toLowerCase().endsWith(".appimage"));
+        } else {
+          targetArt = artifacts.find((a) => a.kind === "desktop" && a.platform === "macos" && a.arch === "arm64" && String(a.filename).toLowerCase().endsWith(".dmg"));
+        }
+        if (targetArt && targetArt.url) {
+          heroBtn.href = targetArt.url.startsWith("/") || targetArt.url.startsWith("http") ? targetArt.url : `/${targetArt.url}`;
+        }
       }
     } catch {}
   }

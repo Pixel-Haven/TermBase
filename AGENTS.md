@@ -40,6 +40,11 @@ Read the relevant specification documents in `docs/` before creating or modifyin
    - Never log private keys, passwords, tokens, recovery keys, or session command secrets. Wrap all sensitive buffers in `secrecy` / `zeroize` in Rust and explicitly zeroize buffers in Go.
    - **Production Safe Mode** MUST evaluate commands before transmission to the remote PTY on protected hosts (`rm -rf`, `mkfs`, `dd`, `shutdown`, `reboot`, `kubectl delete`, `DROP DATABASE`, custom regex rules) and require explicit confirmation (with optional biometric Touch ID / Face ID / Windows Hello / Polkit verification).
    - **Apple Signing & Keychain Access-Group Hygiene:** macOS release builds MUST use Developer ID signing with designated requirement pinned to bundle ID + Apple CA + Team OU and a consistent Keychain access group (`<TEAM_ID>.app.termbase.shared`) so OTA updates never trigger repeated macOS Keychain access prompts.
+7. **Strict Cross-Platform 1:1 UI/UX & Feature Parity (ZERO Half-Assing):**
+   - **EVERY platform — macOS, Windows, Linux, and all future platforms including mobile (iOS, iPadOS, Android) — MUST achieve full 1:1 parity in both UI/UX and functionality.**
+   - **NEVER** half-ass, stub, placeholder, defer, or ship a stripped-down version of any feature on Windows, Linux, or mobile while implementing the full version only on macOS (or vice versa).
+   - Every new screen, modal, protocol, tab type, split-pane capability, terminal/RDP canvas feature, SFTP transfer action, tunnel control, Safe Mode guard, AI composer, Command Palette, Org/Team Vault workflow, Settings panel, theme mode, keyboard shortcut, and native installer MUST be implemented to the same complete standard across ALL platforms in the same effort—never as a static text placeholder or "coming soon" stub.
+   - Every desktop platform MUST ship real native installers (macOS `.dmg` + `.zip`, Windows setup `.exe` + portable `.zip`, Linux `.deb`, `.rpm`, `.AppImage`, and `.tar.gz`), with the primary GUI binary cleanly named and smoke-tested in CI so it always launches its full native UI (never confused with the headless CLI binary).
 
 ---
 

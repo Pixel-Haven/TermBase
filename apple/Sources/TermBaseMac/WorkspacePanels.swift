@@ -134,6 +134,19 @@ struct SftpBrowserPanel: View {
                                         .foregroundStyle(p.text.swiftUIColor)
                                         .lineLimit(1)
                                     Spacer()
+                                    if !entry.isDir {
+                                        TBChromeIconButton(
+                                            systemImage: "arrow.up.circle",
+                                            tooltip: "Upload to Remote Folder",
+                                            palette: p,
+                                            accent: p.brandEmerald.swiftUIColor,
+                                            width: 24,
+                                            height: 22,
+                                            iconSize: 10
+                                        ) {
+                                            uploadLocalFile(entry.name)
+                                        }
+                                    }
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 5)
@@ -218,6 +231,17 @@ struct SftpBrowserPanel: View {
                                             .foregroundStyle(p.muted.swiftUIColor)
                                             .frame(width: 72, alignment: .trailing)
                                         if !entry.isDir {
+                                            TBChromeIconButton(
+                                                systemImage: "arrow.down.circle",
+                                                tooltip: "Download to Local Folder",
+                                                palette: p,
+                                                accent: p.brandEmerald.swiftUIColor,
+                                                width: 24,
+                                                height: 22,
+                                                iconSize: 10
+                                            ) {
+                                                downloadRemoteFile(entry)
+                                            }
                                             TBChromeIconButton(
                                                 systemImage: "trash",
                                                 tooltip: "Delete Remote File",
@@ -333,6 +357,84 @@ struct SftpBrowserPanel: View {
                 newFolderName = ""
                 statusIsError = false
                 loadRemote()
+            case let .failure(err):
+                statusIsError = true
+                statusText = err.localizedDescription
+            }
+        }
+    }
+
+    private func uploadLocalFile(_ name: String) {
+        guard let host = state.hosts.first(where: { $0.id == selectedHostId && $0.protocolKind == .ssh }) else {
+            statusIsError = true
+            statusText = "Select an SSH host first."
+            return
+        }
+        let localFile = URL(fileURLWithPath: localPath).appendingPathComponent(name).path
+        let baseRemote = remotePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "." : remotePath
+        let remoteFile = baseRemote.hasSuffix("/") ? "\(baseRemote)\(name)" : "\(baseRemote)/\(name)"
+        let pw = state.hostPassword(for: host.id)
+        let pem = state.hostKeyPem(for: host.id)
+        loading = true
+        statusIsError = false
+        statusText = "Uploading \(name)…"
+        Task {
+            let res = await Task.detached(priority: .userInitiated) {
+                NativeSFTP.uploadFile(
+                    host: host.address,
+                    port: host.port == 0 ? 22 : host.port,
+                    username: host.username.isEmpty ? NSUserName() : host.username,
+                    password: pw,
+                    keyPem: pem,
+                    localPath: localFile,
+                    remotePath: remoteFile
+                )
+            }.value
+            loading = false
+            switch res {
+            case let .success(bytes):
+                statusIsError = false
+                statusText = "Uploaded \(name) (\(bytes) B)"
+                state.showToast("Uploaded \(name)")
+                loadRemote()
+            case let .failure(err):
+                statusIsError = true
+                statusText = err.localizedDescription
+            }
+        }
+    }
+
+    private func downloadRemoteFile(_ entry: SftpEntryItem) {
+        guard let host = state.hosts.first(where: { $0.id == selectedHostId && $0.protocolKind == .ssh }) else {
+            statusIsError = true
+            statusText = "Select an SSH host first."
+            return
+        }
+        let localFile = URL(fileURLWithPath: localPath).appendingPathComponent(entry.name).path
+        let pw = state.hostPassword(for: host.id)
+        let pem = state.hostKeyPem(for: host.id)
+        loading = true
+        statusIsError = false
+        statusText = "Downloading \(entry.name)…"
+        Task {
+            let res = await Task.detached(priority: .userInitiated) {
+                NativeSFTP.downloadFile(
+                    host: host.address,
+                    port: host.port == 0 ? 22 : host.port,
+                    username: host.username.isEmpty ? NSUserName() : host.username,
+                    password: pw,
+                    keyPem: pem,
+                    remotePath: entry.path,
+                    localPath: localFile
+                )
+            }.value
+            loading = false
+            switch res {
+            case let .success(bytes):
+                statusIsError = false
+                statusText = "Downloaded \(entry.name) (\(bytes) B)"
+                state.showToast("Downloaded \(entry.name)")
+                loadLocal()
             case let .failure(err):
                 statusIsError = true
                 statusText = err.localizedDescription

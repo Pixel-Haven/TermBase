@@ -164,6 +164,72 @@ headerbar, .tb-tab-strip {{
     font-size: 12px;
     color: {muted};
 }}
+.tb-tab-pill {{
+    padding: 3px 8px;
+    border-radius: 7px;
+    background-color: {toolbar};
+    color: {muted};
+    border: 1px solid {border};
+    border-bottom: 2px solid transparent;
+}}
+.tb-tab-pill-active {{
+    background-color: {active_tab};
+    color: {text};
+    border-bottom-color: {brand};
+}}
+.tb-tab-pill-prod {{
+    border-bottom-color: #E5484D;
+}}
+.tb-tab-pill-stg {{
+    border-bottom-color: #D97706;
+}}
+.tb-btn-ai {{
+    background-color: {ai_bg};
+    color: {ai_fg};
+    border: 1px solid {ai_border};
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-weight: 600;
+}}
+.tb-toast {{
+    background-color: #134E2A;
+    color: #FFFFFF;
+    border-bottom: 1px solid #22C55E;
+    padding: 5px 12px;
+    font-size: 12px;
+    font-weight: 600;
+}}
+.tb-status-bar {{
+    background-color: {rail};
+    border-top: 1px solid {border};
+    padding: 3px 10px;
+    font-size: 11px;
+    color: {muted};
+}}
+.tb-multiexec-bar {{
+    background-color: #2A1F0A;
+    border-top: 1px solid #D97706;
+    padding: 6px 10px;
+}}
+.tb-danger-btn {{
+    color: #E5484D;
+}}
+.tb-proto-badge {{
+    border-radius: 5px;
+    padding: 2px 6px;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: monospace;
+    color: #FFFFFF;
+    background-color: #16A34A;
+}}
+.tb-proto-rdp {{ background-color: #0284C7; }}
+.tb-proto-mosh {{ background-color: #7C3AED; }}
+.tb-proto-telnet {{ background-color: #D97706; }}
+.tb-proto-serial {{ background-color: #B45309; }}
+.tb-proto-local {{ background-color: #3F3F46; }}
+.tb-proto-ssm {{ background-color: #EA580C; }}
+.tb-proto-k8s {{ background-color: #2563EB; }}
 ",
         canvas = p.canvas,
         text = p.text,
@@ -180,6 +246,21 @@ headerbar, .tb-tab-strip {{
         stg_border = stg.border,
         local_banner = local.banner,
         brand = p.brand_accent,
+        ai_bg = if variant == ThemeVariant::Dark {
+            "#221E33"
+        } else {
+            "#F3EFFE"
+        },
+        ai_fg = if variant == ThemeVariant::Dark {
+            "#DDD6FE"
+        } else {
+            "#5B21B6"
+        },
+        ai_border = if variant == ThemeVariant::Dark {
+            "#6D53B8"
+        } else {
+            "#8B5CF6"
+        },
     )
 }
 

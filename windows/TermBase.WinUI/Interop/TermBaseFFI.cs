@@ -70,6 +70,24 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_term_unlock_frame")]
     public static partial void TermUnlockFrame(TbTermFrameLease lease);
 
+    [LibraryImport(LibName, EntryPoint = "tb_pty_spawn", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint PtySpawn(string? shellUtf8, ushort cols, ushort rows);
+
+    [LibraryImport(LibName, EntryPoint = "tb_pty_read")]
+    public static unsafe partial nint PtyRead(nint handle, byte* outBuf, nuint cap);
+
+    [LibraryImport(LibName, EntryPoint = "tb_pty_write")]
+    public static unsafe partial int PtyWrite(nint handle, byte* data, nuint len);
+
+    [LibraryImport(LibName, EntryPoint = "tb_pty_resize")]
+    public static partial int PtyResize(nint handle, ushort cols, ushort rows);
+
+    [LibraryImport(LibName, EntryPoint = "tb_pty_is_closed")]
+    public static partial byte PtyIsClosed(nint handle);
+
+    [LibraryImport(LibName, EntryPoint = "tb_pty_free")]
+    public static partial void PtyFree(nint handle);
+
     [LibraryImport(LibName, EntryPoint = "tb_safemode_evaluate_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint SafeModeEvaluateJson(string commandUtf8, byte envTier, byte safeModeLevel, byte biometricPolicy);
 
@@ -138,6 +156,12 @@ public static partial class NativeBridge
 
     [LibraryImport(LibName, EntryPoint = "tb_sftp_remove_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint SftpRemoveJson(string host, ushort port, string user, string? password, string? keyPem, string remotePath);
+
+    [LibraryImport(LibName, EntryPoint = "tb_sftp_upload_file_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SftpUploadFileJson(string host, ushort port, string user, string? password, string? keyPem, string localPath, string remotePath);
+
+    [LibraryImport(LibName, EntryPoint = "tb_sftp_download_file_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint SftpDownloadFileJson(string host, ushort port, string user, string? password, string? keyPem, string remotePath, string localPath);
 
     [LibraryImport(LibName, EntryPoint = "tb_tunnel_start", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint TunnelStart(string host, ushort port, string user, string? password, string? keyPem, string bindAddr, string? targetHost, ushort targetPort);

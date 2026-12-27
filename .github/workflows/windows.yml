@@ -49,6 +49,9 @@ jobs:
         with:
           dotnet-version: "9.0.x"
 
+      - name: Build release tb_ffi.dll
+        run: cargo build --release -p tb-ffi
+
       - name: Build Windows WinUI 3 solution (when present)
         shell: pwsh
         run: |
@@ -73,6 +76,13 @@ jobs:
                 -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 `
                 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
                 -p:PublishAot=false
+            }
+            $binOut = "windows/TermBase.WinUI/bin/x64/Release/net9.0-windows10.0.19041.0/win-x64"
+            foreach ($f in @("TermBase.exe", "App.xbf", "MainWindow.xbf")) {
+              if (-not (Test-Path (Join-Path $binOut $f))) {
+                Write-Error "Missing expected WinUI build output: $binOut\$f"
+                exit 1
+              }
             }
           } else {
             Write-Host "windows/ solution not yet initialized (scheduled for Milestone 4)."

@@ -18,7 +18,7 @@ export default {
       if (!filename || filename.includes("/") || filename.includes("..")) {
         return new Response("Invalid download artifact", { status: 400 });
       }
-      const verMatch = filename.match(/^[A-Za-z0-9._-]+-(\d+\.\d+\.\d+)-[A-Za-z0-9._-]+\.(dmg|zip|tar\.gz|msix|deb|rpm|AppImage|exe)$/);
+      const verMatch = filename.match(/^[A-Za-z0-9._-]+-(\d+\.\d+\.\d+)-[A-Za-z0-9._-]+\.(dmg|zip|tar\.gz|msix|deb|rpm|AppImage|exe)(\.asc)?$/);
       if (verMatch) {
         return Response.redirect(
           `https://github.com/Pixel-Haven/TermBase/releases/download/v${verMatch[1]}/${encodeURIComponent(filename)}`,
@@ -41,6 +41,9 @@ export default {
       path === "/llms.txt" ||
       path === "/llms-full.txt" ||
       path === "/robots.txt" ||
+      path === "/gpg.asc" ||
+      path.startsWith("/.well-known/") ||
+      path.endsWith(".asc") ||
       path.endsWith(".svg") ||
       path.endsWith(".png") ||
       path.endsWith(".ico") ||

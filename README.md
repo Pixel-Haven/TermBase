@@ -43,6 +43,19 @@
 
 ---
 
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- **Windows:** Authenticode signing via SignPath Foundation (`Pixel-Haven/TermBase` GitHub Actions provenance).
+- **macOS:** Signed with Apple Developer ID (`PIXEL HAVEN PVT LTD`, Team `7F88H7T599`) and notarized by Apple.
+- **Linux:** OpenPGP-signed releases (embedded RPM signatures + detached `.asc` signatures on packages and `SHA256SUMS.txt.asc`) with key fingerprint `1EC1 B293 C9F2 216F 8F2B A7B9 C750 5A6C 1D3F 7ED1` ([`https://termbase.app/gpg.asc`](https://termbase.app/gpg.asc)).
+- **Privacy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for full signing roles, verification commands, and security details.
+
+---
+
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).

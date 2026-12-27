@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.termbase.TermBase</id>
+  <name>TermBase</name>
+  <summary>Native SSH, SFTP, RDP, Mosh, Serial &amp; Zero-Knowledge E2EE Vault client</summary>
+  <developer id="mv.pixelhaven">
+    <name>Pixel Haven Pvt Ltd</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <url type="homepage">https://termbase.app</url>
+  <url type="bugtracker">https://github.com/Pixel-Haven/TermBase/issues</url>
+  <url type="vcs-browser">https://github.com/Pixel-Haven/TermBase</url>
+  <launchable type="desktop-id">app.termbase.TermBase.desktop</launchable>
+  <description>
+    <p>
+      TermBase is an open-source, clean-room native SSH, SFTP, RDP, Mosh, Telnet, Serial,
+      and Zero-Knowledge End-to-End Encrypted Vault platform built in Rust and GTK 4 + libadwaita
+      with zero Electron or WebView terminals.
+    </p>
+    <ul>
+      <li>Full native VT100/xterm-256color/truecolor terminal and pure-Rust RDP canvas</li>
+      <li>Dual-pane SFTP file manager and visual Local/Remote/Dynamic SOCKS5 port forwarding</li>
+      <li>Production Safe Mode destructive command guard and Inline AI Shell Composer</li>
+      <li>Suite v1 (tb1) zero-knowledge E2EE Personal, Organization, and Team Vault sync</li>
+      <li>Optional self-hosted air-gapped termbase-cloud backend</li>
+    </ul>
+  </description>
+  <categories>
+    <category>Development</category>
+    <category>System</category>
+    <category>Network</category>
+    <category>TerminalEmulator</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-27">
+      <description>
+        <p>Initial native release with SSH, SFTP, RDP, Mosh, Serial, Port Forwarding, Snippets, Workspaces, Suite tb1 E2EE sync, and signed OTA self-updates.</p>
+      </description>
+    </release>
+  </releases>
+</component>

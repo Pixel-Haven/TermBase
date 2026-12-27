@@ -1,0 +1,45 @@
+app-id: app.termbase.TermBase
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: termbase-desktop
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --filesystem=home
+  - --talk-name=org.freedesktop.secrets
+modules:
+  - name: termbase
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/termbase/cargo
+    build-commands:
+      - cargo build --manifest-path linux/Cargo.toml --features gtk4-ui --release --offline
+      - cargo build --manifest-path Cargo.toml --release -p tb-cli --offline
+      - install -Dm755 linux/target/release/termbase-linux /app/bin/termbase-desktop
+      - install -Dm755 target/release/termbase /app/bin/termbase
+      - install -Dm644 brand/icons/generated/termbase-icon-512.png /app/share/icons/hicolor/512x512/apps/app.termbase.TermBase.png
+      - install -Dm644 linux/packaging/flathub/app.termbase.TermBase.metainfo.xml /app/share/metainfo/app.termbase.TermBase.metainfo.xml
+      - |
+        install -Dm644 /dev/stdin /app/share/applications/app.termbase.TermBase.desktop <<'DESKTOP'
+        [Desktop Entry]
+        Type=Application
+        Name=TermBase
+        Comment=Native SSH, SFTP, RDP, Mosh, Serial & Zero-Knowledge E2EE Vault
+        Exec=termbase-desktop %U
+        Icon=app.termbase.TermBase
+        Terminal=false
+        Categories=Development;System;Network;TerminalEmulator;
+        MimeType=x-scheme-handler/app.termbase;
+        DESKTOP
+    sources:
+      - type: git
+        url: https://github.com/Pixel-Haven/TermBase.git
+        tag: v0.1.0

@@ -342,6 +342,92 @@ jobs:
           Copy-Item "core/crates/tb-ffi/include/termbase_ffi.h" (Join-Path $cliDir "termbase_ffi.h") -Force
           Copy-Item "LICENSE" (Join-Path $cliDir "LICENSE") -Force
 
+          # Stage unsigned PE binaries for optional SignPath Foundation OSS EV signing
+          $spIn = Join-Path $stage "signpath-in-binaries"
+          $spInCli = Join-Path $spIn "cli"
+          New-Item -ItemType Directory -Force -Path $spIn, $spInCli | Out-Null
+          Copy-Item (Join-Path $appDir "TermBase.exe") (Join-Path $spIn "TermBase.exe") -Force
+          Copy-Item (Join-Path $appDir "tb_ffi.dll") (Join-Path $spIn "tb_ffi.dll") -Force
+          Copy-Item (Join-Path $cliSubDir "termbase.exe") (Join-Path $spInCli "termbase.exe") -Force
+
+      - name: Upload unsigned Windows binaries for SignPath
+        id: upload-unsigned-binaries
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: termbase-win-binaries-unsigned-${{ needs.prepare.outputs.version }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/termbase-win/signpath-in-binaries
+          retention-days: 1
+
+      - name: Sign Windows binaries with SignPath Foundation (Free OSS EV)
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'termbase' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ${{ runner.temp }}/termbase-win/signpath-out-binaries
+
+      - name: Apply SignPath-signed Windows binaries
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path $env:RUNNER_TEMP "termbase-win"
+          $appDir = Join-Path $stage "TermBase-$env:VERSION-windows-x86_64"
+          $cliSubDir = Join-Path $appDir "cli"
+          $cliDir = Join-Path $stage "termbase-cli-$env:VERSION-windows-x86_64"
+          $spOut = Join-Path $stage "signpath-out-binaries"
+
+          Get-ChildItem -Path $spOut -Filter "*.zip" -Recurse | ForEach-Object {
+            Expand-Archive -Path $_.FullName -DestinationPath (Join-Path $spOut "extracted") -Force
+          }
+
+          $signedGui = Get-ChildItem -Path $spOut -Recurse -File | Where-Object { $_.Name -ceq "TermBase.exe" -and $_.Directory.Name -ine "cli" } | Select-Object -First 1
+          $signedFfi = Get-ChildItem -Path $spOut -Recurse -File | Where-Object { $_.Name -ieq "tb_ffi.dll" } | Select-Object -First 1
+          $signedCli = Get-ChildItem -Path $spOut -Recurse -File | Where-Object { $_.Name -ceq "termbase.exe" -and $_.Directory.Name -ieq "cli" } | Select-Object -First 1
+
+          if (-not $signedGui -or -not $signedFfi -or -not $signedCli) {
+            Get-ChildItem -Path $spOut -Recurse | Format-Table FullName, Length
+            Write-Error "SignPath output did not contain expected TermBase.exe, tb_ffi.dll, and cli/termbase.exe"
+            exit 1
+          }
+
+          Copy-Item $signedGui.FullName (Join-Path $appDir "TermBase.exe") -Force
+          Copy-Item $signedFfi.FullName (Join-Path $appDir "tb_ffi.dll") -Force
+          Copy-Item $signedFfi.FullName (Join-Path $cliDir "tb_ffi.dll") -Force
+          Copy-Item $signedCli.FullName (Join-Path $cliSubDir "termbase.exe") -Force
+          Copy-Item $signedCli.FullName (Join-Path $cliDir "termbase.exe") -Force
+
+          foreach ($bin in @((Join-Path $appDir "TermBase.exe"), (Join-Path $appDir "tb_ffi.dll"), (Join-Path $cliSubDir "termbase.exe"))) {
+            $sig = Get-AuthenticodeSignature -FilePath $bin
+            Write-Host "Authenticode [$bin]: Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") {
+              Write-Error "Invalid Authenticode signature on $bin (Status=$($sig.Status))"
+              exit 1
+            }
+          }
+
+      - name: Build Inno Setup installer (.exe) & portable archives (.zip)
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path $env:RUNNER_TEMP "termbase-win"
+          $appDir = Join-Path $stage "TermBase-$env:VERSION-windows-x86_64"
+          $cliDir = Join-Path $stage "termbase-cli-$env:VERSION-windows-x86_64"
+
           # Build native Inno Setup Windows Installer (.exe)
           $distDir = Join-Path $PWD "dist-windows"
           New-Item -ItemType Directory -Force -Path $distDir | Out-Null
@@ -363,20 +449,20 @@ jobs:
             Write-Error "Inno Setup compiler (ISCC.exe) not found!"
             exit 1
           }
-          # Optional Authenticode signing of TermBase.exe (when WINDOWS_CERT_PFX_B64 is configured)
+          # Optional PFX Authenticode fallback (when SignPath is not configured and WINDOWS_CERT_PFX_B64 is set)
           $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match "\\x64\\" } |
             Sort-Object FullName -Descending |
             Select-Object -First 1
           $pfxPath = $null
-          if ($env:WINDOWS_CERT_PFX_B64 -and $signtool) {
+          if (-not $env:SIGNPATH_ORGANIZATION_ID -and $env:WINDOWS_CERT_PFX_B64 -and $signtool) {
             $pfxPath = Join-Path $env:RUNNER_TEMP "termbase-win-sign.pfx"
             [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
             Write-Host "Authenticode-signing TermBase.exe with $($signtool.FullName)"
             & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Join-Path $appDir "TermBase.exe")
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } else {
-            Write-Host "WINDOWS_CERT_PFX_B64 not set; Windows binaries will be unsigned (configure Azure Trusted Signing or a code-signing PFX to clear SmartScreen)."
+          } elseif (-not $env:SIGNPATH_ORGANIZATION_ID) {
+            Write-Host "Neither SIGNPATH_ORGANIZATION_ID nor WINDOWS_CERT_PFX_B64 is set; Windows binaries will be unsigned."
           }
 
           Write-Host "Building Windows installer with $iscc"
@@ -411,6 +497,58 @@ jobs:
           [System.IO.Compression.ZipFile]::CreateFromDirectory($cliDir, $cliZip, [System.IO.Compression.CompressionLevel]::Optimal, $true)
 
           Get-ChildItem $distDir | Format-Table Name, Length
+
+      - name: Upload unsigned Windows installer for SignPath
+        id: upload-unsigned-installer
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: termbase-win-installer-unsigned-${{ needs.prepare.outputs.version }}-${{ github.run_id }}
+          path: dist-windows/TermBase-${{ needs.prepare.outputs.version }}-windows-x86_64-setup.exe
+          retention-days: 1
+
+      - name: Sign Windows installer with SignPath Foundation (Free OSS EV)
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'termbase' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || '' }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ${{ runner.temp }}/termbase-win/signpath-out-installer
+
+      - name: Apply SignPath-signed Windows installer & verify Authenticode
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $spOut = Join-Path $env:RUNNER_TEMP "termbase-win\signpath-out-installer"
+          $setupExe = Join-Path $PWD "dist-windows\TermBase-$env:VERSION-windows-x86_64-setup.exe"
+
+          Get-ChildItem -Path $spOut -Filter "*.zip" -Recurse | ForEach-Object {
+            Expand-Archive -Path $_.FullName -DestinationPath (Join-Path $spOut "extracted") -Force
+          }
+
+          $signedSetup = Get-ChildItem -Path $spOut -Recurse -File -Filter "TermBase-*-setup.exe" | Select-Object -First 1
+          if (-not $signedSetup) {
+            Get-ChildItem -Path $spOut -Recurse | Format-Table FullName, Length
+            Write-Error "SignPath output did not contain signed TermBase setup installer"
+            exit 1
+          }
+
+          Copy-Item $signedSetup.FullName $setupExe -Force
+          $sig = Get-AuthenticodeSignature -FilePath $setupExe
+          Write-Host "Authenticode [$setupExe]: Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") {
+            Write-Error "Invalid Authenticode signature on $setupExe (Status=$($sig.Status))"
+            exit 1
+          }
       - name: Upload Windows installer & archives to GitHub Release
         shell: pwsh
         env:
@@ -443,7 +581,7 @@ jobs:
       - name: Install GTK 4, libadwaita & packaging tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config rpm desktop-file-utils file
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config rpm desktop-file-utils file gnupg
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.100.1"
@@ -475,6 +613,60 @@ jobs:
           rpm -qp --info "dist-linux/TermBase-${VERSION}-linux-${ARCH}.rpm"
           file "dist-linux/TermBase-${VERSION}-linux-${ARCH}.AppImage"
           test -x "dist-linux/TermBase-${VERSION}-linux-${ARCH}.AppImage"
+      - name: Sign Linux packages with Pixel Haven OpenPGP key
+        env:
+          LINUX_GPG_PRIVATE_KEY_B64: ${{ secrets.LINUX_GPG_PRIVATE_KEY_B64 }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LINUX_GPG_PRIVATE_KEY_B64:-}" ]; then
+            echo "LINUX_GPG_PRIVATE_KEY_B64 not set; skipping OpenPGP signing."
+            exit 0
+          fi
+
+          export GNUPGHOME="$(mktemp -d)"
+          chmod 700 "${GNUPGHOME}"
+          PASS_FILE="$(mktemp)"
+          chmod 600 "${PASS_FILE}"
+          trap 'rm -rf "${GNUPGHOME}" "${PASS_FILE}" "${HOME}/.rpmmacros"' EXIT
+
+          printf '%s' "${LINUX_GPG_PASSPHRASE}" > "${PASS_FILE}"
+          printf '%s' "${LINUX_GPG_PRIVATE_KEY_B64}" | base64 --decode | gpg --batch --import
+          KEY_ID="${LINUX_GPG_KEY_ID:-}"
+          if [ -z "${KEY_ID}" ]; then
+            KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+          fi
+
+          # Embed OpenPGP signature in RPM package header and verify against temp RPM DB
+          cat > "${HOME}/.rpmmacros" <<EOF
+          %_signature gpg
+          %_gpg_path ${GNUPGHOME}
+          %_gpg_name ${KEY_ID}
+          %__gpg /usr/bin/gpg
+          %__gpg_sign_cmd %{__gpg} --batch --yes --no-verbose --no-armor --pinentry-mode loopback --passphrase-file ${PASS_FILE} -u "%{_gpg_name}" -sbo %{__signature_filename} --digest-algo sha256 %{__plaintext_filename}
+          EOF
+          RPM_FILE="dist-linux/TermBase-${VERSION}-linux-${ARCH}.rpm"
+          rpmsign --addsign "${RPM_FILE}"
+          gpg --armor --export "${KEY_ID}" > "${GNUPGHOME}/pub.asc"
+          mkdir -p "${GNUPGHOME}/rpmdb"
+          rpm --dbpath "${GNUPGHOME}/rpmdb" --import "${GNUPGHOME}/pub.asc"
+          rpm --dbpath "${GNUPGHOME}/rpmdb" --checksig -v "${RPM_FILE}"
+
+          # Detached ASCII-armored OpenPGP signatures (.asc) for every Linux artifact
+          for f in \
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.deb" \
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.rpm" \
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.AppImage" \
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.tar.gz" \
+            "dist-linux/termbase-cli-${VERSION}-linux-${ARCH}.tar.gz"; do
+            gpg --batch --yes --pinentry-mode loopback --passphrase-file "${PASS_FILE}" \
+              --local-user "${KEY_ID}" --digest-algo SHA256 \
+              --armor --detach-sign --output "${f}.asc" "${f}"
+            gpg --batch --verify "${f}.asc" "${f}"
+          done
       - name: Upload Linux installers & archives to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -482,13 +674,19 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           ARCH: ${{ matrix.arch }}
         run: |
-          gh release upload "${TAG}" \
-            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.deb" \
-            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.rpm" \
-            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.AppImage" \
-            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.tar.gz" \
-            "dist-linux/termbase-cli-${VERSION}-linux-${ARCH}.tar.gz" \
-            --clobber
+          FILES=(
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.deb"
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.rpm"
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.AppImage"
+            "dist-linux/TermBase-${VERSION}-linux-${ARCH}.tar.gz"
+            "dist-linux/termbase-cli-${VERSION}-linux-${ARCH}.tar.gz"
+          )
+          for f in "${FILES[@]}"; do
+            if [ -f "${f}.asc" ]; then
+              FILES+=("${f}.asc")
+            fi
+          done
+          gh release upload "${TAG}" "${FILES[@]}" --clobber
 
   build-cloud:
     name: Build Self-Hosted termbase-cloud (linux/amd64 & arm64)
@@ -622,7 +820,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Download release assets and upload SHA256SUMS.txt & manifest.json
+      - name: Download release assets and upload SHA256SUMS.txt & manifest.json (GPG-signed)
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -630,17 +828,45 @@ jobs:
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
           COMMIT_SHORT: ${{ needs.prepare.outputs.commit_short }}
           SUMMARY_LINE: ${{ needs.prepare.outputs.summary_line }}
+          LINUX_GPG_PRIVATE_KEY_B64: ${{ secrets.LINUX_GPG_PRIVATE_KEY_B64 }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID }}
         run: |
           set -euo pipefail
           mkdir -p release-assets
           gh release download "${TAG}" --dir release-assets
-          rm -f release-assets/SHA256SUMS.txt release-assets/manifest.json
+          rm -f release-assets/SHA256SUMS.txt release-assets/SHA256SUMS.txt.asc \
+                release-assets/manifest.json release-assets/manifest.json.asc
           python3 scripts/generate-manifest.py release-assets \
             --version "${VERSION}" \
             --build-number "${BUILD_NUMBER}" \
             --commit "${COMMIT_SHORT}" \
             --release-notes "${SUMMARY_LINE}"
-          gh release upload "${TAG}" \
-            release-assets/SHA256SUMS.txt \
-            release-assets/manifest.json \
-            --clobber
+
+          UPLOAD_FILES=(
+            release-assets/SHA256SUMS.txt
+            release-assets/manifest.json
+          )
+
+          if [ -n "${LINUX_GPG_PRIVATE_KEY_B64:-}" ]; then
+            export GNUPGHOME="$(mktemp -d)"
+            chmod 700 "${GNUPGHOME}"
+            PASS_FILE="$(mktemp)"
+            chmod 600 "${PASS_FILE}"
+            trap 'rm -rf "${GNUPGHOME}" "${PASS_FILE}"' EXIT
+            printf '%s' "${LINUX_GPG_PASSPHRASE}" > "${PASS_FILE}"
+            printf '%s' "${LINUX_GPG_PRIVATE_KEY_B64}" | base64 --decode | gpg --batch --import
+            KEY_ID="${LINUX_GPG_KEY_ID:-}"
+            if [ -z "${KEY_ID}" ]; then
+              KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')"
+            fi
+            for f in release-assets/SHA256SUMS.txt release-assets/manifest.json; do
+              gpg --batch --yes --pinentry-mode loopback --passphrase-file "${PASS_FILE}" \
+                --local-user "${KEY_ID}" --digest-algo SHA256 \
+                --armor --detach-sign --output "${f}.asc" "${f}"
+              gpg --batch --verify "${f}.asc" "${f}"
+              UPLOAD_FILES+=("${f}.asc")
+            done
+          fi
+
+          gh release upload "${TAG}" "${UPLOAD_FILES[@]}" --clobber

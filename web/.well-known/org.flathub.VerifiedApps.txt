@@ -1,0 +1,3 @@
+# Flathub Verified Publisher Token Placeholder for app.termbase.TermBase
+# Replace this line with the UUID token issued by https://flathub.org/apps/manage/app.termbase.TermBase
+# after submitting linux/packaging/flathub/app.termbase.TermBase.yml to https://github.com/flathub/flathub.

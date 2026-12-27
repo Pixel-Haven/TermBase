@@ -1,0 +1,13 @@
+PackageIdentifier: PixelHaven.TermBase
+PackageVersion: 0.1.0
+InstallerType: inno
+Scope: user
+UpgradeBehavior: install
+Protocols:
+  - app.termbase
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/Pixel-Haven/TermBase/releases/download/v0.1.0/TermBase-0.1.0-windows-x86_64-setup.exe
+    InstallerSha256: REPLACE_WITH_RELEASE_SHA256
+ManifestType: installer
+ManifestVersion: 1.6.0

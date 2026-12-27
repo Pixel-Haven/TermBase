@@ -1728,7 +1728,7 @@ fn launch_gtk_app() -> ExitCode {
                     stk_r.remove(&w);
                 }
                 if active_r.borrow().as_deref() == Some(tid) {
-                    *active_r.borrow_mut() = next_active.clone();
+                    (*active_r.borrow_mut()).clone_from(&next_active);
                     if let Some(nid) = next_active {
                         stk_r.set_visible_child_name(&nid);
                     } else {
@@ -2683,12 +2683,12 @@ fn launch_gtk_app() -> ExitCode {
                         jump_chain: Vec::new(),
                         agent_forwarding: existing.as_ref().is_some_and(|h| h.agent_forwarding),
                         startup_snippet_id: None,
-                        pre_connect_hook: (!pre_txt.is_empty()).then(|| tb_core::HookSpec {
+                        pre_connect_hook: (!pre_txt.is_empty()).then_some(tb_core::HookSpec {
                             command: pre_txt,
                             timeout_seconds: 30,
                             abort_on_failure: false,
                         }),
-                        post_disconnect_hook: (!post_txt.is_empty()).then(|| tb_core::HookSpec {
+                        post_disconnect_hook: (!post_txt.is_empty()).then_some(tb_core::HookSpec {
                             command: post_txt,
                             timeout_seconds: 30,
                             abort_on_failure: false,
@@ -3547,7 +3547,7 @@ fn launch_gtk_app() -> ExitCode {
                             let lp_c = Rc::clone(&lp_ref);
                             let ll_c = Rc::clone(&self_l);
                             ob.connect_clicked(move |_| {
-                                *lp_c.borrow_mut() = full_p.clone();
+                                (*lp_c.borrow_mut()).clone_from(&full_p);
                                 if let Some(f) = ll_c.borrow().as_ref() {
                                     f();
                                 }

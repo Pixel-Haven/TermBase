@@ -270,6 +270,7 @@ fn launch_gtk_app() -> ExitCode {
             let new_rdp_b = new_rdp_btn.clone();
             let new_grp_b = new_group_btn.clone();
             let imp_b = import_btn.clone();
+            let open_term_tab_slot = Rc::clone(&open_term_tab_slot);
             ctx_click.connect_pressed(move |_, _, x, y| {
                 let pop = gtk4::Popover::new();
                 pop.set_parent(&scroll_parent);
@@ -835,6 +836,9 @@ fn launch_gtk_app() -> ExitCode {
             let self_ref = Rc::clone(&render_hosts);
             let win_slot = Rc::clone(&window_slot);
             let edit_host_slot = Rc::clone(&open_host_editor);
+            let open_term_tab_slot = Rc::clone(&open_term_tab_slot);
+            let last_rdp_host = Rc::clone(&last_rdp_host);
+            let rdp_nla_override = Rc::clone(&rdp_nla_override);
             Rc::new(move |filter: &str| {
                 while let Some(child) = breadcrumb_bar.first_child() {
                     breadcrumb_bar.remove(&child);
@@ -1744,6 +1748,7 @@ fn launch_gtk_app() -> ExitCode {
             let v_btn = vaults_tab_btn.clone();
             let stk_r = stack.clone();
             let close_r = Rc::clone(&close_tab_fn);
+            let rebuild_tabs_slot = Rc::clone(&rebuild_tabs_slot);
             Rc::new(move || {
                 while let Some(c) = box_r.first_child() {
                     box_r.remove(&c);

@@ -20,8 +20,22 @@ use tb_term::{TerminalDimensions, TerminalEmulator, cell_flags, color_mode};
 use crate::runtime::LiveSshHandle;
 
 const ANSI_16: [u32; 16] = [
-    0x1E1E1E, 0xE5484D, 0x22C55E, 0xD97706, 0x3B82F6, 0xA855F7, 0x06B6D4, 0xD4D4D4, 0x666666,
-    0xFF6B6E, 0x4ADE80, 0xFBBF24, 0x60A5FA, 0xC084FC, 0x22D3EE, 0xFFFFFF,
+    0x001E_1E1E,
+    0x00E5_484D,
+    0x0022_C55E,
+    0x00D9_7706,
+    0x003B_82F6,
+    0x00A8_55F7,
+    0x0006_B6D4,
+    0x00D4_D4D4,
+    0x0066_6666,
+    0x00FF_6B6E,
+    0x004A_DE80,
+    0x00FB_BF24,
+    0x0060_A5FA,
+    0x00C0_84FC,
+    0x0022_D3EE,
+    0x00FF_FFFF,
 ];
 
 const CELL_W: f64 = 8.0;
@@ -182,8 +196,8 @@ impl NativeTerminalPane {
                 } else {
                     (1.0, 1.0, 1.0)
                 };
-                let default_fg = if is_dark { 0xE5E5E5 } else { 0x1A1A1A };
-                let default_bg = if is_dark { 0x1E1E1E } else { 0xFFFFFF };
+                let default_fg = if is_dark { 0x00E5_E5E5 } else { 0x001A_1A1A };
+                let default_bg = if is_dark { 0x001E_1E1E } else { 0x00FF_FFFF };
 
                 cr.set_source_rgb(bg_r, bg_g, bg_b);
                 let _ = cr.paint();

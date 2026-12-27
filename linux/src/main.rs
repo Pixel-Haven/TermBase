@@ -1902,8 +1902,8 @@ fn launch_gtk_app() -> ExitCode {
                         cnt_o.set(cnt_o.get() + 1);
                         hooks_o.borrow_mut().arm_and_run_pre(
                             &id,
-                            h.pre_connect_hook.as_deref(),
-                            h.post_disconnect_hook.as_deref(),
+                            h.pre_connect_hook.as_ref().map(|hk| hk.command.as_str()),
+                            h.post_disconnect_hook.as_ref().map(|hk| hk.command.as_str()),
                         );
                         (
                             id,
@@ -2422,7 +2422,13 @@ fn launch_gtk_app() -> ExitCode {
                     "kubectl exec",
                 ]);
                 let addr_e = gtk4::Entry::new();
-                addr_e.set_placeholder_text(Some("Host / IP / Serial port (e.g. /dev/ttyUSB0)"));
+                let serial_hint = tb_serial::list_ports()
+                    .ok()
+                    .and_then(|p| p.into_iter().next().map(|sp| sp.path))
+                    .unwrap_or_else(|| "/dev/ttyUSB0".to_owned());
+                addr_e.set_placeholder_text(Some(&format!(
+                    "Host / IP / Serial port (e.g. {serial_hint})"
+                )));
                 let port_e = gtk4::Entry::new();
                 port_e.set_placeholder_text(Some("Port"));
                 let user_e = gtk4::Entry::new();
@@ -2548,10 +2554,10 @@ fn launch_gtk_app() -> ExitCode {
                         SafeModeLevel::Guarded => 2,
                     });
                     if let Some(ref pre) = h.pre_connect_hook {
-                        pre_hook_e.set_text(pre);
+                        pre_hook_e.set_text(&pre.command);
                     }
                     if let Some(ref post) = h.post_disconnect_hook {
-                        post_hook_e.set_text(post);
+                        post_hook_e.set_text(&post.command);
                     }
                 } else {
                     port_e.set_text(if default_proto == Protocol::Rdp { "3389" } else { "22" });
@@ -2672,8 +2678,16 @@ fn launch_gtk_app() -> ExitCode {
                         jump_chain: Vec::new(),
                         agent_forwarding: existing.as_ref().is_some_and(|h| h.agent_forwarding),
                         startup_snippet_id: None,
-                        pre_connect_hook: (!pre_txt.is_empty()).then_some(pre_txt),
-                        post_disconnect_hook: (!post_txt.is_empty()).then_some(post_txt),
+                        pre_connect_hook: (!pre_txt.is_empty()).then(|| tb_core::HookSpec {
+                            command: pre_txt,
+                            timeout_seconds: 30,
+                            abort_on_failure: false,
+                        }),
+                        post_disconnect_hook: (!post_txt.is_empty()).then(|| tb_core::HookSpec {
+                            command: post_txt,
+                            timeout_seconds: 30,
+                            abort_on_failure: false,
+                        }),
                         serial: None,
                         rdp: if proto == Protocol::Rdp {
                             existing.as_ref().and_then(|h| h.rdp.clone()).or_else(|| Some(tb_core::RdpConfig::default()))
@@ -2904,7 +2918,7 @@ fn launch_gtk_app() -> ExitCode {
                             |e| format!(" · ERR: {e}"),
                         )
                     });
-                    let dst_str = if r.direction == TunnelDirection::Dynamic {
+                    let dst_str = if r.direction == TunnelDirection::DynamicSocks5 {
                         "SOCKS5".to_owned()
                     } else {
                         format!(
@@ -2960,7 +2974,7 @@ fn launch_gtk_app() -> ExitCode {
                             let kh = st_c.borrow().vault_path.with_file_name("known_hosts.json");
                             if let Some(rt_in) = rt_c.as_ref() {
                                 let bind = format!("{}:{}", rule_c.bind_address, rule_c.bind_port);
-                                let tgt_h = if rule_c.direction == TunnelDirection::Dynamic {
+                                let tgt_h = if rule_c.direction == TunnelDirection::DynamicSocks5 {
                                     None
                                 } else {
                                     rule_c.target_host.clone()
@@ -3090,10 +3104,10 @@ fn launch_gtk_app() -> ExitCode {
                     };
                     let dir = match dir_dd.selected() {
                         1 => TunnelDirection::Remote,
-                        2 => TunnelDirection::Dynamic,
+                        2 => TunnelDirection::DynamicSocks5,
                         _ => TunnelDirection::Local,
                     };
-                    let (t_host, t_port) = if dir == TunnelDirection::Dynamic {
+                    let (t_host, t_port) = if dir == TunnelDirection::DynamicSocks5 {
                         (None, None)
                     } else {
                         let Ok(rp) = remote_port_entry.text().trim().parse::<u16>() else {

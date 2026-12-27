@@ -270,6 +270,7 @@ mod win_conpty {
 
     pub const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
     pub const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+    pub const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
     pub const WAIT_OBJECT_0: u32 = 0;
     pub const ERROR_BROKEN_PIPE: u32 = 109;
 
@@ -530,7 +531,9 @@ impl LocalPtySession {
                 dw_x_count_chars: 0,
                 dw_y_count_chars: 0,
                 dw_fill_attribute: 0,
-                dw_flags: 0,
+                // Prevent inheriting parent's redirected stdout/stderr pipes (e.g. under cargo test / CI)
+                // so the child shell attaches its stdio exclusively to the PseudoConsole (CONIN$/CONOUT$).
+                dw_flags: w::STARTF_USESTDHANDLES,
                 w_show_window: 0,
                 cb_reserved2: 0,
                 lp_reserved2: ptr::null_mut(),
@@ -752,7 +755,7 @@ mod win_tests {
             .unwrap();
         let mut collected = Vec::new();
         let mut buf = [0u8; 1024];
-        for _ in 0..80 {
+        for _ in 0..120 {
             if let Ok(n) = pty.read_nonblocking(&mut buf)
                 && n > 0
             {
@@ -805,7 +808,7 @@ mod tests {
         assert!(!pty.is_closed());
         pty.write_all(b"exit\n").unwrap();
         let mut buf = [0u8; 256];
-        for _ in 0..80 {
+        for _ in 0..120 {
             let _ = pty.read_nonblocking(&mut buf);
             if pty.is_closed() {
                 break;

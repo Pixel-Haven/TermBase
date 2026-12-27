@@ -443,6 +443,7 @@ public sealed partial class MainWindow
 
     private void RenderActiveWorkspace()
     {
+        if (!_uiReady || ActiveSessionContainer is null || VaultsArea is null) return;
         var p = CurrentPalette;
         if (_activeTabId is null)
         {

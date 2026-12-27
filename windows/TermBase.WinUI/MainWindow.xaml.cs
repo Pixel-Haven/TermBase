@@ -52,6 +52,7 @@ public sealed partial class MainWindow : Window
     private readonly List<CloudScopeRecord> _syncScopes = new();
     private readonly List<CloudInvitationRecord> _invitations = new();
 
+    private bool _uiReady;
     private ThemePalette CurrentPalette => ThemePalette.ForMode(_isDarkTheme);
 
     public MainWindow()
@@ -59,8 +60,13 @@ public sealed partial class MainWindow : Window
         LoadThemePreference();
         LoadPersistedCloudSession();
         InitializeComponent();
-        ExtendsContentIntoTitleBar = true;
-        SetTitleBar(TopDragRegion);
+        _uiReady = true;
+        try
+        {
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(TopDragRegion);
+        }
+        catch { }
 
         try
         {
@@ -1808,7 +1814,11 @@ public sealed partial class MainWindow : Window
     private void OnVaultsTabClick(object sender, RoutedEventArgs e) => SelectTab(null);
     private void OnNewLocalShellClick(object sender, RoutedEventArgs e) => OpenLocalShellTab();
     private void OnSignOutClick(object sender, RoutedEventArgs e) => SignOutAccount();
-    private void OnSearchChanged(object sender, TextChangedEventArgs e) => RenderSection();
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_uiReady) return;
+        RenderSection();
+    }
     private async void OnNewHostClick(object sender, RoutedEventArgs e) => await ShowHostEditorDialogAsync(null);
     private async void OnNewGroupClick(object sender, RoutedEventArgs e) => await ShowGroupEditorDialogAsync(null);
     private async void OnImportHostsClick(object sender, RoutedEventArgs e) => await ShowImportWizardDialogAsync();
@@ -1826,7 +1836,7 @@ public sealed partial class MainWindow : Window
 
     private void OnVaultScopeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_suppressVaultSelectorEvent) return;
+        if (!_uiReady || _suppressVaultSelectorEvent) return;
         if (VaultScopeSelector.SelectedItem is not ComboBoxItem ci || ci.Tag is not string tag) return;
         if (tag == "manage")
         {

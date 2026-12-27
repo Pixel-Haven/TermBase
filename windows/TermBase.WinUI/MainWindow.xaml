@@ -163,7 +163,7 @@
           <!-- Always-Displayed Bottom Footer: Vault Scope Switcher + Account Card + OTA -->
           <StackPanel Grid.Row="2" Spacing="7" Margin="0,8,0,0">
             <Border x:Name="SidebarBottomDivider" Height="1" Background="#333333" />
-            <ComboBox x:Name="VaultScopeSelector" HorizontalAlignment="Stretch" SelectedIndex="0" Background="#1E1E1E" BorderBrush="#333333" SelectionChanged="OnVaultScopeChanged">
+            <ComboBox x:Name="VaultScopeSelector" HorizontalAlignment="Stretch" Background="#1E1E1E" BorderBrush="#333333" SelectionChanged="OnVaultScopeChanged">
               <ComboBoxItem Content="Personal Vault" Tag="personal" />
               <ComboBoxItem Content="Manage Orgs &amp; Teams…" Tag="manage" />
             </ComboBox>

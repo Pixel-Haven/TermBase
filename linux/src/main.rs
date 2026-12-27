@@ -4091,11 +4091,7 @@ fn launch_gtk_app() -> ExitCode {
                         btn.set_sensitive(true);
                         lbl.remove_css_class("tb-muted");
                         lbl.add_css_class("tb-accent");
-                        let pct = if *total > 0 {
-                            received.saturating_mul(100) / *total
-                        } else {
-                            0
-                        };
+                        let pct = received.saturating_mul(100).checked_div(*total).unwrap_or(0);
                         lbl.set_text(&format!("Downloading {}%", pct.min(100)));
                     }
                     LinuxOtaState::Verifying { .. } => {
@@ -4129,8 +4125,9 @@ fn launch_gtk_app() -> ExitCode {
             })
         };
 
+        type OtaCheckFn = Rc<dyn Fn(bool)>;
         let ota_refresh_modal_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
-        let trigger_ota_check_slot: Rc<RefCell<Option<Rc<dyn Fn(bool)>>>> =
+        let trigger_ota_check_slot: Rc<RefCell<Option<OtaCheckFn>>> =
             Rc::new(RefCell::new(None));
         let trigger_ota_download_slot: Rc<RefCell<Option<RefreshFn>>> =
             Rc::new(RefCell::new(None));
@@ -4300,11 +4297,7 @@ fn launch_gtk_app() -> ExitCode {
                                 bar.set_fraction(frac);
                             }
                             if let Some(pct_l) = w.pct_label.borrow().as_ref() {
-                                let pct = if t > 0 {
-                                    r.saturating_mul(100) / t
-                                } else {
-                                    0
-                                };
+                                let pct = r.saturating_mul(100).checked_div(t).unwrap_or(0);
                                 pct_l.set_text(&format!("{}%", pct.min(100)));
                             }
                             if let Some(b_l) = w.bytes_label.borrow().as_ref() {
@@ -4543,11 +4536,7 @@ fn launch_gtk_app() -> ExitCode {
                         t.set_xalign(0.0);
                         t.set_hexpand(true);
                         t.add_css_class("heading");
-                        let pct = if total > 0 {
-                            received.saturating_mul(100) / total
-                        } else {
-                            0
-                        };
+                        let pct = received.saturating_mul(100).checked_div(total).unwrap_or(0);
                         let pct_lbl = gtk4::Label::new(Some(&format!("{}%", pct.min(100))));
                         pct_lbl.add_css_class("tb-accent");
                         top.append(&t);

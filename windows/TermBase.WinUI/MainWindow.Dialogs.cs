@@ -314,6 +314,7 @@ public sealed partial class MainWindow
                 ("\uE89F", p.Text, "Split Active Terminal", "Open or close side-by-side split pane", "Ctrl+D", () => ToggleSplitOnActiveTab()),
                 ("\uE8B7", p.Text, "Open Dual-Pane SFTP", "Transfer files between local disk and remote SSH host", "", () => OpenSftpTab(null)),
                 ("\uE77B", p.BrandEmerald, "Account & Cloud Sync", string.IsNullOrEmpty(_cachedAccountEmail) ? "Sign in to sync encrypted vaults" : _cachedAccountEmail, "", () => _ = ShowAccountModalAsync()),
+                ("\uE895", p.BrandEmerald, "Sync Vaults Now", string.IsNullOrWhiteSpace(_accessToken) ? "Sign in first to sync vaults" : SyncBadgeText.Text, "Ctrl+Shift+S", () => _ = TriggerManualSyncAsync()),
                 (_isDarkTheme ? "\uE706" : "\uE708", p.Text, "Switch Appearance", _isDarkTheme ? "Currently Dark — switch to Light" : "Currently Light — switch to Dark", "", () => ToggleTheme()),
                 ("\uE895", p.Text, "Check for Software Updates", $"Installed v{AppVersion} (build {AppBuildNumber})", "", () => OpenSoftwareUpdatesModal()),
             };
@@ -2221,6 +2222,33 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(closeBtn, "Close (Esc)");
         closeBtn.Click += (_, _) => CloseFloatingOverlay();
 
+        async Task RunPkceAsync(string? prov)
+        {
+            oauthCts?.Cancel();
+            oauthCts = new CancellationTokenSource();
+            statusLine.Text = "Waiting for sign-in in your browser…";
+            statusLine.Visibility = Visibility.Visible;
+            var res = await OAuthLoopbackService.SignInInteractiveAsync(_serverOrigin, prov, oauthCts.Token);
+            if (res.Ok && !string.IsNullOrWhiteSpace(res.AccessToken))
+            {
+                _accessToken = res.AccessToken;
+                SetVaultSecret("cloud", "oauth-access-token", res.AccessToken);
+                if (!string.IsNullOrWhiteSpace(res.RefreshToken))
+                {
+                    _refreshToken = res.RefreshToken;
+                    SetVaultSecret("cloud", "oauth-refresh-token", res.RefreshToken);
+                }
+                _syncState = "idle";
+                _syncErrorMessage = "";
+                CloseFloatingOverlay();
+                await RefreshCloudWorkspaceAsync(interactive: true);
+            }
+            else
+            {
+                statusLine.Text = res.Error ?? "Sign-in failed.";
+            }
+        }
+
         if (signedIn)
         {
             var initials = string.IsNullOrWhiteSpace(_cachedAccountEmail) ? "TB" : _cachedAccountEmail[..Math.Min(2, _cachedAccountEmail.Length)].ToUpperInvariant();
@@ -2238,17 +2266,87 @@ public sealed partial class MainWindow
             var titleStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             var nameBadgeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
             nameBadgeRow.Children.Add(new TextBlock { Text = "TermBase Account", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 15.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+
+            var (pillText, pillFg, pillBg) = _syncState switch
+            {
+                "expired" => ("● Session Expired", "#D97706", "#29D97706"),
+                "error" => ("● Sync Offline", "#E5484D", "#29E5484D"),
+                "syncing" => ("● Syncing…", p.BrandEmerald, "#2422C55E"),
+                "synced" => ("● Synced", p.BrandEmerald, "#2422C55E"),
+                _ => ("● Connecting…", p.Muted, "#248E8E8E"),
+            };
             nameBadgeRow.Children.Add(new Border
             {
-                Background = PureNeutralTokens.Brush("#2422C55E"),
+                Background = PureNeutralTokens.Brush(pillBg),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(7, 2, 7, 2),
-                Child = new TextBlock { Text = "● Synced", Foreground = PureNeutralTokens.Brush(p.BrandEmerald), FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                Child = new TextBlock { Text = pillText, Foreground = PureNeutralTokens.Brush(pillFg), FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
             });
             titleStack.Children.Add(nameBadgeRow);
             titleStack.Children.Add(new TextBlock { Text = string.IsNullOrEmpty(_cachedAccountEmail) ? "Signed In" : _cachedAccountEmail, Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5 });
             headerRow.Children.Add(titleStack);
             panel.Children.Add(headerRow);
+
+            // Surface real expired/error state with 1-click reconnect (NEVER hide behind a fake Synced badge!)
+            if (_syncState is "expired" or "error")
+            {
+                var alertBg = _syncState == "expired" ? "#26D97706" : "#26E5484D";
+                var alertBd = _syncState == "expired" ? "#73D97706" : "#73E5484D";
+                var alertFg = _syncState == "expired" ? "#F59E0B" : "#F87171";
+                var alertBox = new Border
+                {
+                    Background = PureNeutralTokens.Brush(alertBg),
+                    BorderBrush = PureNeutralTokens.Brush(alertBd),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(12, 10, 12, 10),
+                };
+                var alertStack = new StackPanel { Spacing = 8 };
+                alertStack.Children.Add(new TextBlock
+                {
+                    Text = string.IsNullOrWhiteSpace(_syncErrorMessage)
+                        ? "Your sign-in session expired. Reconnect to resume encrypted vault sync."
+                        : _syncErrorMessage,
+                    Foreground = PureNeutralTokens.Brush(alertFg),
+                    FontSize = 11.5,
+                    TextWrapping = TextWrapping.Wrap,
+                });
+                if (_syncState == "expired")
+                {
+                    var reconnectRow = new Grid { ColumnSpacing = 8 };
+                    reconnectRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    reconnectRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                    var gReInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, HorizontalAlignment = HorizontalAlignment.Center };
+                    gReInner.Children.Add(BuildGoogleLogoMark(14));
+                    gReInner.Children.Add(new TextBlock { Text = "Reconnect Google", Foreground = PureNeutralTokens.Brush("#141414"), FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                    var gReBtn = new Button { Content = gReInner, HorizontalAlignment = HorizontalAlignment.Stretch, Height = 34, Background = PureNeutralTokens.Brush("#F5F5F5"), CornerRadius = new CornerRadius(7) };
+                    gReBtn.Click += async (_, _) => await RunPkceAsync("google");
+
+                    var eReBtn = new Button
+                    {
+                        Content = "Email / Passkey",
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        Height = 34,
+                        Background = PureNeutralTokens.Brush(p.BrandEmerald),
+                        Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg),
+                        FontSize = 12,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                        CornerRadius = new CornerRadius(7),
+                    };
+                    eReBtn.Click += async (_, _) => await RunPkceAsync(null);
+
+                    Grid.SetColumn(gReBtn, 0);
+                    Grid.SetColumn(eReBtn, 1);
+                    reconnectRow.Children.Add(gReBtn);
+                    reconnectRow.Children.Add(eReBtn);
+                    alertStack.Children.Add(reconnectRow);
+                    statusLine.Visibility = Visibility.Collapsed;
+                    alertStack.Children.Add(statusLine);
+                }
+                alertBox.Child = alertStack;
+                panel.Children.Add(alertBox);
+            }
 
             // 3-Column Metrics Strip (matching macOS signedInBody 1:1)
             var metrics = new Grid { ColumnSpacing = 8 };
@@ -2312,7 +2410,7 @@ public sealed partial class MainWindow
                 b.Click += (_, _) => onClick();
                 return b;
             }
-            groupList.Children.Add(MakeActionRow("\uE895", "Sync Vaults & Organizations Now", false, () => { CloseFloatingOverlay(); _ = RefreshCloudWorkspaceAsync(); }));
+            groupList.Children.Add(MakeActionRow("\uE895", "Sync Vaults & Organizations Now", false, () => { CloseFloatingOverlay(); _ = RefreshCloudWorkspaceAsync(interactive: true); }));
             groupList.Children.Add(new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border) });
             var portalUrl = _serverOrigin.Contains("api.termbase.app", StringComparison.OrdinalIgnoreCase) ? "https://account.termbase.app" : _serverOrigin.TrimEnd('/');
             groupList.Children.Add(MakeActionRow("\uE8A7", "Open Web Account Portal", false, () => { if (Uri.TryCreate(portalUrl, UriKind.Absolute, out var u)) _ = Windows.System.Launcher.LaunchUriAsync(u); }));
@@ -2326,7 +2424,7 @@ public sealed partial class MainWindow
             // Centered Brand Hero (1:1 macOS signedOutBody: 48px TermBase App Mark + bold title + centered subtitle)
             var hero = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 2) };
             var mark = BuildTermBaseAppMark(48);
-            if (mark is FrameworkElement mfe) mfe.HorizontalAlignment = HorizontalAlignment.Center;
+            mark.HorizontalAlignment = HorizontalAlignment.Center;
             hero.Children.Add(mark);
             hero.Children.Add(new TextBlock { Text = "Sign in to TermBase", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center });
             hero.Children.Add(new TextBlock
@@ -2339,27 +2437,6 @@ public sealed partial class MainWindow
                 MaxWidth = 340,
             });
             panel.Children.Add(hero);
-
-            async Task RunPkceAsync(string? prov)
-            {
-                oauthCts?.Cancel();
-                oauthCts = new CancellationTokenSource();
-                statusLine.Text = "Waiting for sign-in in your browser…";
-                statusLine.Visibility = Visibility.Visible;
-                var res = await OAuthLoopbackService.SignInInteractiveAsync(_serverOrigin, prov, oauthCts.Token);
-                if (res.Ok && !string.IsNullOrWhiteSpace(res.AccessToken))
-                {
-                    _accessToken = res.AccessToken;
-                    SetVaultSecret("cloud", "oauth-access-token", res.AccessToken);
-                    CloseFloatingOverlay();
-                    await RefreshCloudWorkspaceAsync();
-                    ShowToast("Signed in to TermBase");
-                }
-                else
-                {
-                    statusLine.Text = res.Error ?? "Sign-in failed.";
-                }
-            }
 
             // Continue with Google (authentic 4-color Google "G" SVG mark!)
             var googleInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
@@ -2432,9 +2509,13 @@ public sealed partial class MainWindow
                 var tok = tokenBox.Password?.Trim();
                 if (string.IsNullOrEmpty(tok)) return;
                 _accessToken = tok;
+                _refreshToken = null;
+                DeleteVaultSecret("cloud", "oauth-refresh-token");
                 SetVaultSecret("cloud", "oauth-access-token", tok);
+                _syncState = "idle";
+                _syncErrorMessage = "";
                 CloseFloatingOverlay();
-                await RefreshCloudWorkspaceAsync();
+                await RefreshCloudWorkspaceAsync(interactive: true);
             };
             var tokenHdr = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             tokenHdr.Children.Add(new FontIcon { Glyph = "\uE8D7", FontSize = 12, Foreground = PureNeutralTokens.Brush(p.Muted) });

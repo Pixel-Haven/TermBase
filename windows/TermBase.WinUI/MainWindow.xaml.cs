@@ -20,7 +20,7 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int DefaultBuildNumber = 15;
+    private const int DefaultBuildNumber = 16;
     private static readonly int AppBuildNumber = ResolveAppBuildNumber();
     private const string VaultResourceName = "app.termbase.cloud";
 
@@ -34,6 +34,7 @@ public sealed partial class MainWindow : Window
 
     private readonly HookRunner _hookRunner = new();
     private readonly DispatcherTimer _tunnelPollTimer;
+    private readonly DispatcherTimer _cloudSyncTimer;
     private readonly DispatcherTimer _toastTimer;
     private readonly Dictionary<string, ActiveTunnelRuntime> _activeTunnels = new();
 
@@ -46,11 +47,15 @@ public sealed partial class MainWindow : Window
     private bool _suppressVaultSelectorEvent = false;
     private bool _cardGridMode = true;
     private string? _accessToken = null;
+    private string? _refreshToken = null;
     private string _cachedAccountEmail = "";
     private string? _selectedOrgId = null;
     private bool _closingConfirmed = false;
     private bool _isInstallingUpdate = false;
     private bool _syncInFlight = false;
+    private string _syncState = "idle"; // idle | syncing | synced | expired | error
+    private string _syncErrorMessage = "";
+    private string _lastSyncSummary = "";
     private Action? _activeOverlayDismiss = null;
 
     // Signed Ed25519 OTA Updater state (1:1 parity with macOS TermBaseUpdater)
@@ -110,6 +115,16 @@ public sealed partial class MainWindow : Window
         _tunnelPollTimer.Tick += OnTunnelPollTick;
         _tunnelPollTimer.Start();
 
+        _cloudSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        _cloudSyncTimer.Tick += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_accessToken) && !_syncInFlight && _syncState != "expired")
+            {
+                _ = RefreshCloudWorkspaceAsync(interactive: false);
+            }
+        };
+        _cloudSyncTimer.Start();
+
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
         _toastTimer.Tick += (_, _) => { ToastBanner.Visibility = Visibility.Collapsed; _toastTimer.Stop(); };
 
@@ -146,6 +161,7 @@ public sealed partial class MainWindow : Window
     private async void OnAccelImport(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { e.Handled = true; await ShowImportWizardDialogAsync(); }
     private async void OnAccelPalette(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { e.Handled = true; await ShowCommandPaletteAsync(); }
     private async void OnAccelAiComposer(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { e.Handled = true; await ShowAiComposerDialogAsync(_openTabs.FirstOrDefault(t => t.Id == _activeTabId)); }
+    private async void OnAccelSyncNow(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { e.Handled = true; await TriggerManualSyncAsync(); }
     private void OnAccelSplitTab(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { e.Handled = true; ToggleSplitOnActiveTab(); }
     private void OnAccelVaultsTab(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e) { e.Handled = true; SelectTab(null); }
     private void OnAccelCloseTab(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
@@ -803,6 +819,7 @@ public sealed partial class MainWindow : Window
                 }
             }
             _accessToken = GetVaultSecret("cloud", "oauth-access-token");
+            _refreshToken = GetVaultSecret("cloud", "oauth-refresh-token");
         }
         catch { }
     }
@@ -819,32 +836,62 @@ public sealed partial class MainWindow : Window
 
     private void RefreshAccountCardChrome()
     {
+        var p = CurrentPalette;
         var signedIn = !string.IsNullOrWhiteSpace(_accessToken);
         SignedOutButtonsGrid.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
         SignedInButtonsGrid.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
         SidebarAccountMenuBtn.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
+        SidebarSyncNowBtn.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
         if (signedIn)
         {
             SidebarAccountTitle.Text = string.IsNullOrEmpty(_cachedAccountEmail) ? "Signed In" : _cachedAccountEmail;
-            SyncBadgeText.Text = "Synced · Encrypted";
+            switch (_syncState)
+            {
+                case "syncing":
+                    SyncBadgeText.Text = "Syncing vaults…";
+                    SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
+                    break;
+                case "synced":
+                    SyncBadgeText.Text = string.IsNullOrWhiteSpace(_lastSyncSummary) ? "Synced · Encrypted" : _lastSyncSummary;
+                    SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
+                    break;
+                case "expired":
+                    SyncBadgeText.Text = "Session expired · Sign in";
+                    SyncBadgeText.Foreground = PureNeutralTokens.Brush("#D97706");
+                    break;
+                case "error":
+                    SyncBadgeText.Text = "Sync offline · Retry";
+                    SyncBadgeText.Foreground = PureNeutralTokens.Brush("#D97706");
+                    break;
+                default:
+                    SyncBadgeText.Text = "Encrypted · Connecting…";
+                    SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.Muted);
+                    break;
+            }
         }
         else
         {
             SidebarAccountTitle.Text = "Not signed in";
             SyncBadgeText.Text = "Local Vault";
+            SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.Muted);
         }
     }
 
     private void SignOutAccount()
     {
         _accessToken = null;
+        _refreshToken = null;
         _cachedAccountEmail = "";
+        _syncState = "idle";
+        _syncErrorMessage = "";
+        _lastSyncSummary = "";
         _orgs.Clear();
         _teams.Clear();
         _invitations.Clear();
         _syncScopes.Clear();
         _activeVaultScope = "personal";
         DeleteVaultSecret("cloud", "oauth-access-token");
+        DeleteVaultSecret("cloud", "oauth-refresh-token");
         SavePersistedCloudCache();
         RefreshAccountCardChrome();
         RebuildVaultSelector();
@@ -875,13 +922,40 @@ public sealed partial class MainWindow : Window
         finally { _suppressVaultSelectorEvent = false; }
     }
 
-    private async Task RefreshCloudWorkspaceAsync()
+    private async Task TriggerManualSyncAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_accessToken))
+        {
+            await ShowAccountModalAsync();
+            return;
+        }
+        if (_syncState == "expired" && string.IsNullOrWhiteSpace(_refreshToken))
+        {
+            ShowToast("Session expired — sign in again to resume encrypted sync");
+            await ShowAccountModalAsync();
+            return;
+        }
+        await RefreshCloudWorkspaceAsync(interactive: true);
+    }
+
+    private async Task RefreshCloudWorkspaceAsync(bool interactive = false)
     {
         var token = _accessToken;
-        if (string.IsNullOrWhiteSpace(token) || _syncInFlight) return;
+        if (string.IsNullOrWhiteSpace(token))
+        {
+            if (interactive) await ShowAccountModalAsync();
+            return;
+        }
+        if (_syncInFlight)
+        {
+            if (interactive) ShowToast("Sync already in progress…");
+            return;
+        }
         _syncInFlight = true;
         var origin = _serverOrigin;
-        SyncBadgeText.Text = "Syncing vaults…";
+        var refreshTok = _refreshToken;
+        _syncState = "syncing";
+        RefreshAccountCardChrome();
 
         // Snapshot local vault before entering worker thread
         var localVaultJson = LoadOrCreateVaultObject().ToJsonString();
@@ -899,20 +973,74 @@ public sealed partial class MainWindow : Window
             var pulledCount = 0;
             var pushedCount = 0;
             var email = "";
+            string? rotatedAccess = null;
+            string? rotatedRefresh = null;
 
-            var meRaw = NativeBridge.ConsumeString(NativeBridge.CloudGetMeJson(origin, token));
-            if (string.IsNullOrWhiteSpace(meRaw)) return (ok: false, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
-            try
+            static (bool ok, bool authExpired, string email, string err) ParseMe(string? raw)
             {
-                using var meDoc = JsonDocument.Parse(meRaw);
-                if (meDoc.RootElement.TryGetProperty("ok", out var ok) && !ok.GetBoolean())
-                    return (ok: false, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
-                if (meDoc.RootElement.TryGetProperty("email", out var em) && em.ValueKind == JsonValueKind.String) email = em.GetString() ?? "";
+                if (string.IsNullOrWhiteSpace(raw)) return (false, false, "", "Empty response from server");
+                try
+                {
+                    using var meDoc = JsonDocument.Parse(raw);
+                    var r = meDoc.RootElement;
+                    if (r.TryGetProperty("ok", out var okProp) && !okProp.GetBoolean())
+                    {
+                        var err = r.TryGetProperty("error", out var eProp) && eProp.ValueKind == JsonValueKind.String
+                            ? eProp.GetString() ?? "Request failed"
+                            : "Request failed";
+                        var isAuth = err.Contains("401", StringComparison.OrdinalIgnoreCase)
+                            || err.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+                            || err.Contains("expired", StringComparison.OrdinalIgnoreCase)
+                            || err.Contains("invalid token", StringComparison.OrdinalIgnoreCase);
+                        return (false, isAuth, "", err);
+                    }
+                    var em = r.TryGetProperty("email", out var emEl) && emEl.ValueKind == JsonValueKind.String
+                        ? emEl.GetString() ?? ""
+                        : "";
+                    return (true, false, em, "");
+                }
+                catch (Exception ex)
+                {
+                    return (false, false, "", ex.Message);
+                }
             }
-            catch
+
+            var meCheck = ParseMe(NativeBridge.ConsumeString(NativeBridge.CloudGetMeJson(origin, token)));
+
+            // If 1-hour access token expired, transparently rotate the 30-day refresh_token and retry!
+            if (!meCheck.ok && meCheck.authExpired && !string.IsNullOrWhiteSpace(refreshTok))
             {
-                return (ok: false, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
+                var refRaw = NativeBridge.ConsumeString(NativeBridge.OAuthRefreshJson(origin, "termbase-windows", refreshTok));
+                if (!string.IsNullOrWhiteSpace(refRaw))
+                {
+                    try
+                    {
+                        using var rdoc = JsonDocument.Parse(refRaw);
+                        var rr = rdoc.RootElement;
+                        if (rr.TryGetProperty("access_token", out var atEl) && atEl.ValueKind == JsonValueKind.String)
+                        {
+                            var nextAccess = atEl.GetString();
+                            var nextRefresh = rr.TryGetProperty("refresh_token", out var rtEl) && rtEl.ValueKind == JsonValueKind.String
+                                ? rtEl.GetString()
+                                : null;
+                            if (!string.IsNullOrWhiteSpace(nextAccess))
+                            {
+                                token = nextAccess;
+                                rotatedAccess = nextAccess;
+                                rotatedRefresh = nextRefresh;
+                                meCheck = ParseMe(NativeBridge.ConsumeString(NativeBridge.CloudGetMeJson(origin, token)));
+                            }
+                        }
+                    }
+                    catch { }
+                }
             }
+
+            if (!meCheck.ok)
+            {
+                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
+            }
+            email = meCheck.email;
 
             // Orgs
             var orgsRaw = NativeBridge.ConsumeString(NativeBridge.CloudListOrgsJson(origin, token));
@@ -1086,7 +1214,9 @@ public sealed partial class MainWindow : Window
                                         }
                                     }
                                     var hasMore = pr.TryGetProperty("has_more", out var hmEl) && hmEl.ValueKind == JsonValueKind.True;
-                                    var nextCur = pr.TryGetProperty("next_cursor", out var ncEl) && ncEl.ValueKind == JsonValueKind.String ? ncEl.GetString() : null;
+                                    string? nextCur = null;
+                                    if (pr.TryGetProperty("cursor", out var curEl) && curEl.ValueKind == JsonValueKind.String) nextCur = curEl.GetString();
+                                    else if (pr.TryGetProperty("next_cursor", out var ncEl) && ncEl.ValueKind == JsonValueKind.String) nextCur = ncEl.GetString();
                                     if (!hasMore || string.IsNullOrWhiteSpace(nextCur) || nextCur == cursor) break;
                                     cursor = nextCur;
                                 }
@@ -1166,11 +1296,22 @@ public sealed partial class MainWindow : Window
                 catch { }
             }
 
-            return (ok: true, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
+            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
         });
 
         try
         {
+            if (!string.IsNullOrWhiteSpace(result.rotatedAccess))
+            {
+                _accessToken = result.rotatedAccess;
+                SetVaultSecret("cloud", "oauth-access-token", result.rotatedAccess);
+            }
+            if (!string.IsNullOrWhiteSpace(result.rotatedRefresh))
+            {
+                _refreshToken = result.rotatedRefresh;
+                SetVaultSecret("cloud", "oauth-refresh-token", result.rotatedRefresh);
+            }
+
             if (result.ok)
             {
                 _cachedAccountEmail = result.email;
@@ -1225,17 +1366,35 @@ public sealed partial class MainWindow : Window
                     LoadVaultHosts();
                 }
 
+                _syncState = "synced";
+                _syncErrorMessage = "";
+                _lastSyncSummary = $"Synced · {_orgs.Count} org(s) · ↑{result.pushedCount} ↓{result.pulledCount}";
                 SavePersistedCloudCache();
                 RefreshAccountCardChrome();
-                SyncBadgeText.Text = $"Synced · {_orgs.Count} org(s) · ↑{result.pushedCount} ↓{result.pulledCount}";
                 RebuildVaultSelector();
                 RebuildSidebarNavigation();
                 RebuildSidebarHostList();
                 RenderActiveWorkspace();
+                if (interactive) ShowToast(_lastSyncSummary);
             }
             else
             {
-                SyncBadgeText.Text = "Sync paused";
+                if (result.authExpired)
+                {
+                    _syncState = "expired";
+                    _syncErrorMessage = "Your sign-in session expired. Sign in again to resume encrypted sync.";
+                }
+                else
+                {
+                    _syncState = "error";
+                    _syncErrorMessage = string.IsNullOrWhiteSpace(result.error) ? "Unable to reach TermBase Cloud." : result.error;
+                }
+                RefreshAccountCardChrome();
+                if (interactive)
+                {
+                    ShowToast(result.authExpired ? "Session expired — sign in again to resume sync" : $"Sync failed: {_syncErrorMessage}");
+                    if (result.authExpired) await ShowAccountModalAsync();
+                }
             }
         }
         finally
@@ -2146,7 +2305,7 @@ public sealed partial class MainWindow : Window
         var newTeamBtn = new Button { Content = "+ New Nested Team", IsEnabled = _orgs.Count > 0 };
         newTeamBtn.Click += async (_, _) => await ShowCreateTeamDialogAsync();
         var syncBtn = new Button { Content = "Sync & Refresh" };
-        syncBtn.Click += async (_, _) => await RefreshCloudWorkspaceAsync();
+        syncBtn.Click += async (_, _) => await TriggerManualSyncAsync();
         actions.Children.Add(newOrgBtn);
         actions.Children.Add(newTeamBtn);
         actions.Children.Add(syncBtn);
@@ -2254,6 +2413,7 @@ public sealed partial class MainWindow : Window
     private async void OnOpenPaletteClick(object sender, RoutedEventArgs e) => await ShowCommandPaletteAsync();
     private async void OnOpenAiClick(object sender, RoutedEventArgs e) => await ShowAiComposerDialogAsync(_openTabs.FirstOrDefault(t => t.Id == _activeTabId));
     private async void OnOpenAccountClick(object sender, RoutedEventArgs e) => await ShowAccountModalAsync();
+    private async void OnSyncNowClick(object sender, RoutedEventArgs e) => await TriggerManualSyncAsync();
     private void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
     {
         OpenSoftwareUpdatesModal();

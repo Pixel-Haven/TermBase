@@ -1405,6 +1405,14 @@ struct TermBaseMacApp: App {
                     if appState.accessToken != nil {
                         appState.refreshCloudAccount()
                     }
+                    Task {
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .seconds(60))
+                            if appState.isSignedIn && !appState.syncSessionExpired && !appState.cloudLoading {
+                                appState.refreshCloudAccount()
+                            }
+                        }
+                    }
                     if appState.autoCheckUpdates {
                         Task {
                             try? await Task.sleep(for: .seconds(1.2))
@@ -2198,15 +2206,24 @@ struct MacWorkspaceRootView: View {
                                 .foregroundStyle(p.text.swiftUIColor)
                                 .lineLimit(1)
                             Circle()
-                                .fill(p.brandEmerald.swiftUIColor)
+                                .fill(state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.brandEmerald.swiftUIColor)
                                 .frame(width: 5, height: 5)
                         }
-                        Text(acct.email)
+                        Text(state.syncSessionExpired ? "Session expired · Sign in" : acct.email)
                             .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(p.muted.swiftUIColor)
+                            .foregroundStyle(state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.muted.swiftUIColor)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 2)
+                    Button {
+                        state.refreshCloudAccount(interactive: true)
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.brandEmerald.swiftUIColor)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Sync Vaults Now")
                     Image(systemName: "ellipsis")
                         .font(.system(size: 11))
                         .foregroundStyle(p.muted.swiftUIColor)
@@ -2240,8 +2257,8 @@ struct MacWorkspaceRootView: View {
                         state.accountModalVisible = true
                         showUserPopover = false
                     }
-                    popoverActionRow(title: "Refresh Orgs & Teams", icon: "arrow.clockwise", selected: false, palette: p) {
-                        state.refreshCloudAccount()
+                    popoverActionRow(title: "Sync Vaults & Organizations", icon: "arrow.clockwise", selected: false, palette: p) {
+                        state.refreshCloudAccount(interactive: true)
                         showUserPopover = false
                     }
                     popoverActionRow(title: "Open Web Account Portal ↗", icon: "safari", selected: false, palette: p) {

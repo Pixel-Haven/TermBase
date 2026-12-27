@@ -98,6 +98,7 @@ public final class TermBaseAppState {
     // Cloud / Account / Org / Team / Invitations
     public var authProviders: AuthProvidersInfo = AuthProvidersInfo(google: true, password: true)
     public var accessToken: String?
+    public var refreshToken: String?
     public var account: CloudAccountInfo?
     public var orgs: [CloudOrgSummary] = []
     public var selectedOrgId: String?
@@ -107,10 +108,13 @@ public final class TermBaseAppState {
     public var syncScopes: [CloudSyncScopeInfo] = []
     public var cloudLoading: Bool = false
     public var cloudError: String?
+    public var syncSessionExpired: Bool = false
     public var pendingOAuthState: String?
     public var pendingOAuthVerifier: String?
     private var syncRecordVersions: [String: Int64] = [:]
     private var lastRegisteredAccountId: String?
+    private var isApplyingCloudSync: Bool = false
+    private var pendingAutoSyncTask: Task<Void, Never>?
 
     public var isSignedIn: Bool {
         if let tok = accessToken, !tok.isEmpty { return true }
@@ -175,6 +179,11 @@ public final class TermBaseAppState {
             legacyService: "app.termbase.cloud"
         ), !savedToken.isEmpty {
             self.accessToken = savedToken
+            self.refreshToken = self.loadVaultSecret(
+                account: "oauth-refresh-token",
+                namespace: "cloud",
+                legacyService: "app.termbase.cloud"
+            )
             self.syncStatusText = "Signed in (tb1)"
             self.restoreCachedCloudProfile()
         }
@@ -717,6 +726,17 @@ public final class TermBaseAppState {
         if NativeStorage.saveJSON(doc, path: vaultPath) {
             if accessToken == nil {
                 syncStatusText = "Local Vault"
+            } else if !isApplyingCloudSync && !syncSessionExpired && !isCustomTestVault {
+                pendingAutoSyncTask?.cancel()
+                pendingAutoSyncTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(600))
+                    guard !Task.isCancelled, let self, self.isSignedIn, !self.syncSessionExpired else { return }
+                    if self.syncScopes.isEmpty {
+                        self.refreshCloudAccount()
+                    } else {
+                        self.syncAllVaults()
+                    }
+                }
             }
         } else {
             showToast("Failed to persist vault.json")
@@ -1406,9 +1426,15 @@ public final class TermBaseAppState {
             self.pendingOAuthState = nil
             self.pendingOAuthVerifier = nil
             switch res {
-            case let .success(token):
-                self.accessToken = token
-                self.saveVaultSecret(token, account: "oauth-access-token", namespace: "cloud")
+            case let .success(bundle):
+                self.accessToken = bundle.accessToken
+                self.saveVaultSecret(bundle.accessToken, account: "oauth-access-token", namespace: "cloud")
+                if let rt = bundle.refreshToken, !rt.isEmpty {
+                    self.refreshToken = rt
+                    self.saveVaultSecret(rt, account: "oauth-refresh-token", namespace: "cloud")
+                }
+                self.syncSessionExpired = false
+                self.cloudError = nil
                 self.syncStatusText = "Signed in (tb1)"
                 self.refreshCloudAccount()
             case let .failure(err):
@@ -1475,86 +1501,147 @@ public final class TermBaseAppState {
             return
         }
         accessToken = trimmed
+        refreshToken = nil
+        deleteVaultSecret(account: "oauth-refresh-token", namespace: "cloud", legacyService: "app.termbase.cloud")
         saveVaultSecret(trimmed, account: "oauth-access-token", namespace: "cloud")
+        syncSessionExpired = false
         syncStatusText = "Signed in (tb1)"
         cloudError = nil
         refreshCloudAccount()
     }
 
-    public func refreshCloudAccount() {
-        guard let token = accessToken, !token.isEmpty else { return }
+    public func refreshCloudAccount(interactive: Bool = false) {
+        guard let initialToken = accessToken, !initialToken.isEmpty else { return }
+        if cloudLoading { return }
         let origin = serverOrigin
         let vPath = vaultPath
         let appVer = TermBaseUpdater.currentAppVersion
+        let initialRefresh = refreshToken
+        let clientId = Self.oauthClientId
         cloudLoading = true
         cloudError = nil
         Task {
             let payload = await Task.detached(priority: .userInitiated) {
-                let me = NativeCloud.getMe(origin: origin, token: token)
-                let orgs = NativeCloud.listOrgs(origin: origin, token: token)
-                let invs = NativeCloud.listInvitations(origin: origin, token: token)
-                let scopes = NativeCloud.listSyncScopes(origin: origin, token: token)
+                var activeToken = initialToken
+                var rotatedAccess: String? = nil
+                var rotatedRefresh: String? = nil
+
+                var meRes = NativeCloud.getMeDetailed(origin: origin, token: activeToken)
+                if meRes.account == nil, meRes.authExpired, let rt = initialRefresh, !rt.isEmpty {
+                    if case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: origin, clientId: clientId, refreshToken: rt) {
+                        activeToken = bundle.accessToken
+                        rotatedAccess = bundle.accessToken
+                        rotatedRefresh = bundle.refreshToken
+                        meRes = NativeCloud.getMeDetailed(origin: origin, token: activeToken)
+                    }
+                }
+
+                guard let me = meRes.account else {
+                    return (
+                        me: CloudAccountInfo?.none,
+                        authExpired: meRes.authExpired,
+                        err: meRes.error,
+                        rotatedAccess: rotatedAccess,
+                        rotatedRefresh: rotatedRefresh,
+                        orgs: [CloudOrgSummary](),
+                        invs: [CloudIncomingInvitation](),
+                        scopes: [CloudSyncScopeInfo](),
+                        teamsAll: [CloudTeamSummary](),
+                        dskSeed: String?.none
+                    )
+                }
+
+                let orgs = NativeCloud.listOrgs(origin: origin, token: activeToken)
+                let invs = NativeCloud.listInvitations(origin: origin, token: activeToken)
+                let scopes = NativeCloud.listSyncScopes(origin: origin, token: activeToken)
                 var teamsAll: [CloudTeamSummary] = []
                 for org in orgs {
-                    let tList = NativeCloud.listTeams(origin: origin, token: token, orgId: org.id)
+                    let tList = NativeCloud.listTeams(origin: origin, token: activeToken, orgId: org.id)
                     teamsAll.append(contentsOf: tList)
                 }
-                let dskSeed: String?
-                if me != nil {
-                    dskSeed = Self.ensureDeviceIdentityAndRegister(
-                        origin: origin,
-                        token: token,
-                        vaultPath: vPath,
-                        appVersion: appVer
-                    )
-                } else {
-                    dskSeed = nil
-                }
-                return (me, orgs, invs, scopes, teamsAll, dskSeed)
+                let dskSeed = Self.ensureDeviceIdentityAndRegister(
+                    origin: origin,
+                    token: activeToken,
+                    vaultPath: vPath,
+                    appVersion: appVer
+                )
+                return (
+                    me: Optional(me),
+                    authExpired: false,
+                    err: String?.none,
+                    rotatedAccess: rotatedAccess,
+                    rotatedRefresh: rotatedRefresh,
+                    orgs: orgs,
+                    invs: invs,
+                    scopes: scopes,
+                    teamsAll: teamsAll,
+                    dskSeed: dskSeed
+                )
             }.value
             self.cloudLoading = false
-            if let acct = payload.0 {
+            if let nextAccess = payload.rotatedAccess, !nextAccess.isEmpty {
+                self.accessToken = nextAccess
+                self.saveVaultSecret(nextAccess, account: "oauth-access-token", namespace: "cloud")
+            }
+            if let nextRefresh = payload.rotatedRefresh, !nextRefresh.isEmpty {
+                self.refreshToken = nextRefresh
+                self.saveVaultSecret(nextRefresh, account: "oauth-refresh-token", namespace: "cloud")
+            }
+            if let acct = payload.me {
+                self.syncSessionExpired = false
+                self.cloudError = nil
                 self.account = acct
-                self.orgs = payload.1
-                self.incomingInvitations = payload.2
-                self.allTeams = payload.4
-                let enrichedScopes = payload.3.map { sc -> CloudSyncScopeInfo in
+                self.orgs = payload.orgs
+                self.incomingInvitations = payload.invs
+                self.allTeams = payload.teamsAll
+                let enrichedScopes = payload.scopes.map { sc -> CloudSyncScopeInfo in
                     if sc.scope == "personal" {
                         return CloudSyncScopeInfo(scope: sc.scope, name: "Personal Vault", role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
                     }
                     if sc.scope.hasPrefix("org:") {
                         let oid = String(sc.scope.dropFirst(4))
-                        let label = payload.1.first(where: { $0.id == oid })?.name ?? sc.name
+                        let label = payload.orgs.first(where: { $0.id == oid })?.name ?? sc.name
                         return CloudSyncScopeInfo(scope: sc.scope, name: label, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
                     }
                     if sc.scope.hasPrefix("team:") {
                         let tid = String(sc.scope.dropFirst(5))
-                        let label = payload.4.first(where: { $0.id == tid })?.name ?? sc.name
+                        let label = payload.teamsAll.first(where: { $0.id == tid })?.name ?? sc.name
                         return CloudSyncScopeInfo(scope: sc.scope, name: label, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
                     }
                     return sc
                 }
                 self.syncScopes = enrichedScopes
-                let chosenOrgId = self.selectedOrgId.flatMap { id in payload.1.contains(where: { $0.id == id }) ? id : nil } ?? payload.1.first?.id
+                let chosenOrgId = self.selectedOrgId.flatMap { id in payload.orgs.contains(where: { $0.id == id }) ? id : nil } ?? payload.orgs.first?.id
                 self.selectedOrgId = chosenOrgId
                 if let oid = chosenOrgId {
-                    self.orgTeams = payload.4.filter { $0.organizationId == oid }
+                    self.orgTeams = payload.teamsAll.filter { $0.organizationId == oid }
                 } else {
                     self.orgTeams = []
                 }
                 self.lastRegisteredAccountId = acct.id
                 self.saveCachedCloudProfile()
-                self.syncStatusText = "E2EE Synced · \(payload.1.count) org(s)"
-                self.syncAllVaults(preloadedDskSeed: payload.5)
+                self.syncStatusText = "E2EE Synced · \(payload.orgs.count) org(s)"
+                self.syncAllVaults(preloadedDskSeed: payload.dskSeed, interactive: interactive)
+            } else if payload.authExpired {
+                self.syncSessionExpired = true
+                self.syncStatusText = "Session expired · Sign in"
+                self.cloudError = "Your sign-in session expired. Sign in again to resume encrypted sync."
+                if interactive {
+                    self.showToast("Session expired — sign in again to resume sync")
+                    self.accountModalVisible = true
+                }
             } else if self.account != nil {
                 self.syncStatusText = "Offline · cached (tb1)"
+                if interactive {
+                    self.showToast(payload.err ?? "Unable to reach \(origin)")
+                }
             } else {
-                self.cloudError = "Unable to reach \(origin) or session token expired."
+                self.cloudError = payload.err ?? "Unable to reach \(origin) or session token expired."
             }
         }
     }
 
-    public func syncAllVaults(preloadedDskSeed: String? = nil) {
+    public func syncAllVaults(preloadedDskSeed: String? = nil, interactive: Bool = false) {
         guard let token = accessToken, !token.isEmpty else { return }
         let origin = serverOrigin
         let vPath = vaultPath
@@ -1590,33 +1677,39 @@ public final class TermBaseAppState {
                 var pushedCount = 0
 
                 for sc in scopesSnapshot {
-                    // 1. Pull records for this scope
-                    if let page = NativeCloud.syncPull(origin: origin, token: token, scope: sc.scope, cursor: nil),
-                       let records = page["records"] as? [[String: Any]]
-                    {
-                        for rec in records {
-                            guard let kind = rec["kind"] as? String,
-                                  let recId = rec["record_id"] as? String
-                            else { continue }
-                            let ver = (rec["version"] as? NSNumber)?.int64Value ?? 0
-                            let deleted = (rec["deleted"] as? Bool) ?? false
-                            versions["\(sc.scope)|\(kind)|\(recId)"] = ver
-                            if deleted {
-                                if kind == "group" { deletedGroupIds.insert(recId) }
-                                if kind == "host" { deletedHostIds.insert(recId) }
-                                continue
-                            }
-                            guard var fields = rec["fields"] as? [String: Any] else { continue }
-                            fields["id"] = recId
-                            fields["vault_id"] = sc.scope
-                            if kind == "group", let grp = SavedGroup.fromRustDict(fields) {
-                                pulledGroups.append(grp)
-                                pulledCount += 1
-                            } else if kind == "host", let host = SavedHost.fromRustDict(fields) {
-                                pulledHosts.append(host)
-                                pulledCount += 1
+                    // 1. Pull records for this scope (paginating all pages via cursor / next_cursor)
+                    var cursor: String? = nil
+                    for _ in 0 ..< 20 {
+                        guard let page = NativeCloud.syncPull(origin: origin, token: token, scope: sc.scope, cursor: cursor) else { break }
+                        if let records = page["records"] as? [[String: Any]] {
+                            for rec in records {
+                                guard let kind = rec["kind"] as? String,
+                                      let recId = rec["record_id"] as? String
+                                else { continue }
+                                let ver = (rec["version"] as? NSNumber)?.int64Value ?? 0
+                                let deleted = (rec["deleted"] as? Bool) ?? false
+                                versions["\(sc.scope)|\(kind)|\(recId)"] = ver
+                                if deleted {
+                                    if kind == "group" { deletedGroupIds.insert(recId) }
+                                    if kind == "host" { deletedHostIds.insert(recId) }
+                                    continue
+                                }
+                                guard var fields = rec["fields"] as? [String: Any] else { continue }
+                                fields["id"] = recId
+                                fields["vault_id"] = sc.scope
+                                if kind == "group", let grp = SavedGroup.fromRustDict(fields) {
+                                    pulledGroups.append(grp)
+                                    pulledCount += 1
+                                } else if kind == "host", let host = SavedHost.fromRustDict(fields) {
+                                    pulledHosts.append(host)
+                                    pulledCount += 1
+                                }
                             }
                         }
+                        let hasMore = (page["has_more"] as? Bool) ?? false
+                        let nextCur = (page["cursor"] as? String) ?? (page["next_cursor"] as? String)
+                        if !hasMore || nextCur == nil || nextCur == "" || nextCur == cursor { break }
+                        cursor = nextCur
                     }
 
                     // 2. Push local records belonging to this writable scope
@@ -1717,10 +1810,15 @@ public final class TermBaseAppState {
             }
             self.syncRecordVersions = outcome.versions
             if changed {
+                self.isApplyingCloudSync = true
                 self.saveVault()
+                self.isApplyingCloudSync = false
             }
             self.saveCachedCloudProfile()
             self.syncStatusText = "Synced \(scopesSnapshot.count) vault(s) · ↑\(outcome.pushedCount) ↓\(outcome.pulledCount)"
+            if interactive {
+                self.showToast(self.syncStatusText)
+            }
         }
     }
 
@@ -1845,7 +1943,10 @@ public final class TermBaseAppState {
     }
 
     public func signOut() {
+        pendingAutoSyncTask?.cancel()
         accessToken = nil
+        refreshToken = nil
+        syncSessionExpired = false
         account = nil
         orgs = []
         orgTeams = []
@@ -1860,6 +1961,7 @@ public final class TermBaseAppState {
         syncStatusText = "Local Vault"
         clearCachedCloudProfile()
         deleteVaultSecret(account: "oauth-access-token", namespace: "cloud", legacyService: "app.termbase.cloud")
+        deleteVaultSecret(account: "oauth-refresh-token", namespace: "cloud", legacyService: "app.termbase.cloud")
     }
 
     // MARK: - Inline AI Shell Composer (`tb-ai` + `tb-safemode`)

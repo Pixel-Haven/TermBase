@@ -74,6 +74,7 @@ char *tb_sftp_download_file_json(const char *host_utf8, uint16_t port, const cha
 char *tb_ai_complete_json(const char *provider_utf8, const char *api_key_utf8, const char *base_url_utf8, const char *prompt_utf8, uint8_t env_tier);
 char *tb_pkce_generate_json(const char *api_origin_utf8, const char *client_id_utf8, const char *redirect_uri_utf8, const char *provider_utf8);
 char *tb_pkce_exchange_json(const char *api_origin_utf8, const char *client_id_utf8, const char *code_utf8, const char *redirect_uri_utf8, const char *verifier_utf8);
+char *tb_oauth_refresh_json(const char *api_origin_utf8, const char *client_id_utf8, const char *refresh_token_utf8);
 char *tb_updates_check_json(const char *api_origin_utf8, const char *platform_utf8, const char *arch_utf8, const char *current_version_utf8);
 char *tb_updates_check_verified_json(const char *api_origin_utf8, const char *platform_utf8, const char *arch_utf8, const char *current_version_utf8, uint64_t current_build, const char *preferred_format_utf8);
 char *tb_cloud_auth_providers_json(const char *api_origin_utf8);

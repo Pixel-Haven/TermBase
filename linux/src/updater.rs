@@ -130,7 +130,7 @@ pub const fn current_build_number() -> u64 {
             return val;
         }
     }
-    15
+    16
 }
 
 /// Formats byte counts cleanly (`12.4 MB`, `940 KB`, `512 B`).

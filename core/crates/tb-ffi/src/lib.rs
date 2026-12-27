@@ -729,6 +729,36 @@ pub unsafe extern "C" fn tb_pkce_exchange_json(
     }
 }
 
+/// Rotates a single-use OAuth2 refresh token via `POST /oauth/token` (`grant_type=refresh_token`).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_oauth_refresh_json(
+    api_origin_utf8: *const c_char,
+    client_id_utf8: *const c_char,
+    refresh_token_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(cid), Some(refresh_tok)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(client_id_utf8),
+        c_str_to_rust(refresh_token_utf8),
+    ) else {
+        return err_json("origin, client_id, and refresh_token are required");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.refresh_token(&cid, &refresh_tok).await
+    });
+    match res {
+        Ok(tok) => serde_json::to_string(&tok).map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
 /// Checks for signed Ed25519 OTA updates via `GET /v2/updates/check`.
 ///
 /// # Safety

@@ -127,6 +127,8 @@ pub struct CloudWorkspaceSnapshot {
     pub pulled_hosts: Vec<Host>,
     pub pushed_count: usize,
     pub pulled_count: usize,
+    pub rotated_access_token: Option<String>,
+    pub rotated_refresh_token: Option<String>,
 }
 
 /// Persistent workbench state backed by atomic `0600` `tb-storage`.
@@ -141,6 +143,8 @@ pub struct LinuxWorkbenchState {
     pub active_group_id: Option<String>,
     pub active_vault_scope: String,
     pub access_token: Option<String>,
+    pub refresh_token: Option<String>,
+    pub sync_session_expired: bool,
     pub account_email: Option<String>,
     pub orgs: Vec<CloudOrgInfo>,
     pub teams: Vec<CloudTeamInfo>,
@@ -237,6 +241,10 @@ impl LinuxWorkbenchState {
                 }
                 legacy
             });
+        let refresh_token = load_local_secret(&vault_path, "cloud", "oauth-refresh-token")
+            .ok()
+            .flatten()
+            .map(|s| (*s).clone());
         let account_email = if access_token.is_some() {
             std::fs::read_to_string(config_dir.join("account_email"))
                 .ok()
@@ -263,6 +271,8 @@ impl LinuxWorkbenchState {
             active_group_id: None,
             active_vault_scope: "personal".to_owned(),
             access_token,
+            refresh_token,
+            sync_session_expired: false,
             account_email,
             orgs: cached_orgs,
             teams: cached_teams,
@@ -379,6 +389,15 @@ impl LinuxWorkbenchState {
 
     /// Saves a pasted or OAuth-exchanged bearer token into TermBase's encrypted vault.
     pub fn sign_in_with_token(&mut self, token: &str) -> tb_core::Result<()> {
+        self.sign_in_with_tokens(token, None)
+    }
+
+    /// Saves OAuth2 access + optional rotating refresh token in the encrypted local secret vault.
+    pub fn sign_in_with_tokens(
+        &mut self,
+        token: &str,
+        refresh: Option<&str>,
+    ) -> tb_core::Result<()> {
         let trimmed = token.trim().to_owned();
         if trimmed.is_empty() {
             return Err(tb_core::TermBaseError::invalid_input(
@@ -387,12 +406,22 @@ impl LinuxWorkbenchState {
         }
         save_local_secret(&self.vault_path, "cloud", "oauth-access-token", &trimmed)?;
         self.access_token = Some(trimmed);
+        if let Some(rt) = refresh.map(str::trim).filter(|s| !s.is_empty()) {
+            save_local_secret(&self.vault_path, "cloud", "oauth-refresh-token", rt)?;
+            self.refresh_token = Some(rt.to_owned());
+        } else {
+            let _ = delete_local_secret(&self.vault_path, "cloud", "oauth-refresh-token");
+            self.refresh_token = None;
+        }
+        self.sync_session_expired = false;
         Ok(())
     }
 
-    /// Clears local cloud session and encrypted token.
+    /// Clears local cloud session and encrypted tokens.
     pub fn sign_out(&mut self) {
         self.access_token = None;
+        self.refresh_token = None;
+        self.sync_session_expired = false;
         self.account_email = None;
         self.orgs.clear();
         self.teams.clear();
@@ -401,6 +430,7 @@ impl LinuxWorkbenchState {
         "personal".clone_into(&mut self.active_vault_scope);
         self.active_group_id = None;
         let _ = delete_local_secret(&self.vault_path, "cloud", "oauth-access-token");
+        let _ = delete_local_secret(&self.vault_path, "cloud", "oauth-refresh-token");
         if let Some(dir) = self.vault_path.parent() {
             let _ = std::fs::remove_file(dir.join("account_email"));
             let _ = std::fs::remove_file(dir.join("cloud_cache.json"));
@@ -431,6 +461,15 @@ impl LinuxWorkbenchState {
 
     /// Applies a refreshed cloud workspace snapshot and merges any pulled org/team records.
     pub fn apply_cloud_snapshot(&mut self, snap: CloudWorkspaceSnapshot) {
+        if let Some(at) = snap.rotated_access_token {
+            let _ = save_local_secret(&self.vault_path, "cloud", "oauth-access-token", &at);
+            self.access_token = Some(at);
+        }
+        if let Some(rt) = snap.rotated_refresh_token {
+            let _ = save_local_secret(&self.vault_path, "cloud", "oauth-refresh-token", &rt);
+            self.refresh_token = Some(rt);
+        }
+        self.sync_session_expired = false;
         self.account_email = Some(snap.email);
         self.orgs = snap.orgs;
         self.teams = snap.teams;
@@ -1316,17 +1355,38 @@ impl LinuxWorkbenchState {
     pub const BUILD_NUMBER: u64 = crate::updater::current_build_number();
 
     /// Fetches `/v2/me`, `/v2/orgs`, nested teams for each org, `/v2/sync/scopes`,
-    /// registers this Linux device (`POST /v2/devices`), and pulls org/team vault changes.
+    /// registers this Linux device (`POST /v2/devices`), transparently rotates expired OAuth
+    /// access tokens via `refresh_token`, and pulls/pushes all vault scopes.
     #[allow(clippy::too_many_lines)]
     pub async fn fetch_cloud_workspace(
         origin: &str,
         token: &str,
+        refresh_token: Option<&str>,
         vault_path: &std::path::Path,
         local_groups: Vec<Group>,
         local_hosts: Vec<Host>,
     ) -> tb_core::Result<CloudWorkspaceSnapshot> {
         let client = CloudApiClient::new(origin)?;
-        let me = client.get_me(token).await?;
+        let mut active_token = token.to_owned();
+        let mut rotated_access_token: Option<String> = None;
+        let mut rotated_refresh_token: Option<String> = None;
+
+        let me = match client.get_me(&active_token).await {
+            Ok(v) => v,
+            Err(err)
+                if err.code == tb_core::ErrorCode::AuthFailed
+                    && refresh_token.is_some_and(|rt| !rt.trim().is_empty()) =>
+            {
+                let rt = refresh_token.unwrap_or_default().trim();
+                let refreshed = client.refresh_token("termbase-linux", rt).await?;
+                active_token.clone_from(&refreshed.access_token);
+                rotated_access_token = Some(refreshed.access_token);
+                rotated_refresh_token = refreshed.refresh_token;
+                client.get_me(&active_token).await?
+            }
+            Err(err) => return Err(err),
+        };
+        let token = active_token.as_str();
         let email = me
             .get("email")
             .and_then(serde_json::Value::as_str)
@@ -1481,48 +1541,70 @@ impl LinuxWorkbenchState {
         let mut pushed_count = 0usize;
         for sc in scopes.iter().filter(|s| !s.stopped) {
             let mut server_versions = std::collections::HashMap::<String, i64>::new();
-            if let Ok(page) = client.pull_sync_changes(token, &sc.scope, None).await
-                && let Some(recs) = page.get("records").and_then(serde_json::Value::as_array)
-            {
-                for rec in recs {
-                    let kind = rec
-                        .get("kind")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("");
-                    let rid = rec
-                        .get("record_id")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("");
-                    let ver = rec
-                        .get("version")
-                        .and_then(serde_json::Value::as_i64)
-                        .unwrap_or(0);
-                    server_versions.insert(format!("{kind}|{rid}"), ver);
-                    if rec
-                        .get("deleted")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    if let Some(fields) = rec.get("fields").and_then(serde_json::Value::as_object) {
-                        let mut full = fields.clone();
-                        full.insert("id".to_owned(), serde_json::json!(rid));
-                        full.insert("vault_id".to_owned(), serde_json::json!(sc.scope));
-                        let obj = serde_json::Value::Object(full);
-                        if kind == "group" {
-                            if let Ok(g) = serde_json::from_value::<Group>(obj) {
-                                pulled_groups.push(g);
+            let mut cursor: Option<String> = None;
+            for _ in 0..20 {
+                let Ok(page) = client
+                    .pull_sync_changes(token, &sc.scope, cursor.as_deref())
+                    .await
+                else {
+                    break;
+                };
+                if let Some(recs) = page.get("records").and_then(serde_json::Value::as_array) {
+                    for rec in recs {
+                        let kind = rec
+                            .get("kind")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let rid = rec
+                            .get("record_id")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("");
+                        let ver = rec
+                            .get("version")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(0);
+                        server_versions.insert(format!("{kind}|{rid}"), ver);
+                        if rec
+                            .get("deleted")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        if let Some(fields) =
+                            rec.get("fields").and_then(serde_json::Value::as_object)
+                        {
+                            let mut full = fields.clone();
+                            full.insert("id".to_owned(), serde_json::json!(rid));
+                            full.insert("vault_id".to_owned(), serde_json::json!(sc.scope));
+                            let obj = serde_json::Value::Object(full);
+                            if kind == "group" {
+                                if let Ok(g) = serde_json::from_value::<Group>(obj) {
+                                    pulled_groups.push(g);
+                                    pulled_count += 1;
+                                }
+                            } else if kind == "host"
+                                && let Ok(h) = serde_json::from_value::<Host>(obj)
+                            {
+                                pulled_hosts.push(h);
                                 pulled_count += 1;
                             }
-                        } else if kind == "host"
-                            && let Ok(h) = serde_json::from_value::<Host>(obj)
-                        {
-                            pulled_hosts.push(h);
-                            pulled_count += 1;
                         }
                     }
                 }
+                let has_more = page
+                    .get("has_more")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let next_cur = page
+                    .get("cursor")
+                    .or_else(|| page.get("next_cursor"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                if !has_more || next_cur.is_none() || next_cur == cursor {
+                    break;
+                }
+                cursor = next_cur;
             }
             if sc.role.eq_ignore_ascii_case("readonly") {
                 continue;
@@ -1652,6 +1734,8 @@ impl LinuxWorkbenchState {
             pulled_hosts,
             pushed_count,
             pulled_count,
+            rotated_access_token,
+            rotated_refresh_token,
         })
     }
 

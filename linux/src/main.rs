@@ -1579,8 +1579,17 @@ fn launch_gtk_app() -> ExitCode {
                 .clone()
                 .unwrap_or_else(|| "Not signed in".to_owned())
         };
+        let user_hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let user_lbl = gtk4::Label::new(Some(&user_status_text));
         user_lbl.set_xalign(0.0);
+        user_lbl.set_hexpand(true);
+        user_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        let sync_now_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
+        sync_now_btn.add_css_class("tb-nav-btn");
+        sync_now_btn.set_tooltip_text(Some("Sync Vaults Now"));
+        sync_now_btn.set_visible(state.borrow().access_token.is_some());
+        user_hdr.append(&user_lbl);
+        user_hdr.append(&sync_now_btn);
         let user_sub_lbl = gtk4::Label::new(Some(if state.borrow().account_email.is_some() {
             "Synced · End-to-end encrypted"
         } else {
@@ -1588,7 +1597,7 @@ fn launch_gtk_app() -> ExitCode {
         }));
         user_sub_lbl.add_css_class("tb-muted");
         user_sub_lbl.set_xalign(0.0);
-        user_card.append(&user_lbl);
+        user_card.append(&user_hdr);
         user_card.append(&user_sub_lbl);
         let auth_btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let sign_in_btn = gtk4::Button::with_label("Sign In");
@@ -5265,15 +5274,18 @@ fn launch_gtk_app() -> ExitCode {
             let u_lbl = user_lbl.clone();
             let u_sub = user_sub_lbl.clone();
             let so_btn = sign_out_btn.clone();
+            let sn_btn = sync_now_btn.clone();
             let sw_fn = Rc::clone(&rebuild_vault_switcher);
             let org_fn = Rc::clone(&render_orgs_page);
             let host_fn = Rc::clone(&render_hosts_fn);
+            let toast_s = Rc::clone(&show_toast);
             Rc::new(move || {
-                let (origin, token_opt, vpath, local_groups, local_hosts) = {
+                let (origin, token_opt, refresh_opt, vpath, local_groups, local_hosts) = {
                     let st = st_s.borrow();
                     (
                         st.server_origin.clone(),
                         st.access_token.clone(),
+                        st.refresh_token.clone(),
                         st.vault_path.clone(),
                         st.doc.groups.clone(),
                         st.doc.hosts.clone(),
@@ -5281,23 +5293,29 @@ fn launch_gtk_app() -> ExitCode {
                 };
                 let Some(tok) = token_opt else {
                     so_btn.set_visible(false);
+                    sn_btn.set_visible(false);
                     return;
                 };
                 so_btn.set_visible(true);
+                sn_btn.set_visible(true);
                 u_sub.set_text("Syncing organizations & vaults…");
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let out = tokio::runtime::Runtime::new().map_or_else(
-                        |e| Err(format!("runtime error: {e}")),
+                        |e| Err((false, format!("runtime error: {e}"))),
                         |rt| {
                             rt.block_on(LinuxWorkbenchState::fetch_cloud_workspace(
                                 &origin,
                                 &tok,
+                                refresh_opt.as_deref(),
                                 &vpath,
                                 local_groups,
                                 local_hosts,
                             ))
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| {
+                                let expired = e.code == tb_core::ErrorCode::AuthFailed;
+                                (expired, e.to_string())
+                            })
                         },
                     );
                     let _ = tx.send(out);
@@ -5306,9 +5324,11 @@ fn launch_gtk_app() -> ExitCode {
                 let email_label = u_lbl.clone();
                 let sync_subtitle = u_sub.clone();
                 let so_btn_c = so_btn.clone();
+                let sn_btn_c = sn_btn.clone();
                 let switcher_refresh = Rc::clone(&sw_fn);
                 let orgs_refresh = Rc::clone(&org_fn);
                 let hosts_refresh = Rc::clone(&host_fn);
+                let toast_c = Rc::clone(&toast_s);
                 gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
                     match rx.try_recv() {
                         Ok(Ok(snap)) => {
@@ -5323,13 +5343,20 @@ fn launch_gtk_app() -> ExitCode {
                                 "Synced · {org_cnt} org(s), {team_cnt} team(s) · ↑{up} ↓{down}"
                             ));
                             so_btn_c.set_visible(true);
+                            sn_btn_c.set_visible(true);
                             switcher_refresh();
                             orgs_refresh();
                             hosts_refresh("");
                             gtk4::glib::ControlFlow::Break
                         }
-                        Ok(Err(err)) => {
-                            sync_subtitle.set_text(&format!("Offline · {err}"));
+                        Ok(Err((expired, err))) => {
+                            if expired {
+                                state_apply.borrow_mut().sync_session_expired = true;
+                                sync_subtitle.set_text("Session expired · Sign in again");
+                                toast_c("Session expired — click Sign In to resume sync");
+                            } else {
+                                sync_subtitle.set_text(&format!("Offline · {err}"));
+                            }
                             gtk4::glib::ControlFlow::Break
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -5560,12 +5587,29 @@ fn launch_gtk_app() -> ExitCode {
                 dlg.present(Some(&win_t));
             });
         }
-        // Wire sidebar Sign Out button
+        // Wire sidebar Sync Now & Sign Out buttons
+        {
+            let st_sn = Rc::clone(&state);
+            let run_sync = Rc::clone(&trigger_cloud_sync);
+            let si_btn = sign_in_btn.clone();
+            sync_now_btn.connect_clicked(move |_| {
+                let needs_signin = {
+                    let s = st_sn.borrow();
+                    s.sync_session_expired && s.refresh_token.is_none()
+                };
+                if needs_signin {
+                    si_btn.emit_clicked();
+                } else {
+                    run_sync();
+                }
+            });
+        }
         {
             let st_so = Rc::clone(&state);
             let u_lbl = user_lbl.clone();
             let u_sub = user_sub_lbl.clone();
             let so_btn = sign_out_btn.clone();
+            let sn_btn = sync_now_btn.clone();
             let sw_fn = Rc::clone(&rebuild_vault_switcher);
             let org_fn = Rc::clone(&render_orgs_page);
             let host_fn = Rc::clone(&render_hosts_fn);
@@ -5575,6 +5619,7 @@ fn launch_gtk_app() -> ExitCode {
                 u_lbl.set_text("Not signed in");
                 u_sub.set_text("Local Vault");
                 so_btn.set_visible(false);
+                sn_btn.set_visible(false);
                 sw_fn();
                 org_fn();
                 host_fn("");
@@ -5585,6 +5630,20 @@ fn launch_gtk_app() -> ExitCode {
             let run_sync = Rc::clone(&trigger_cloud_sync);
             gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
                 run_sync();
+            });
+        }
+        {
+            let st_bg = Rc::clone(&state);
+            let run_sync = Rc::clone(&trigger_cloud_sync);
+            gtk4::glib::timeout_add_seconds_local(60, move || {
+                let should_sync = {
+                    let s = st_bg.borrow();
+                    s.access_token.is_some() && !s.sync_session_expired
+                };
+                if should_sync {
+                    run_sync();
+                }
+                gtk4::glib::ControlFlow::Continue
             });
         }
 
@@ -5672,8 +5731,15 @@ fn launch_gtk_app() -> ExitCode {
                         gtk4::glib::timeout_add_local(
                             std::time::Duration::from_millis(100),
                             move || match rx.try_recv() {
-                                Ok(Ok(tok)) => {
-                                    if st2.borrow_mut().sign_in_with_token(&tok).is_ok() {
+                                Ok(Ok(pair)) => {
+                                    if st2
+                                        .borrow_mut()
+                                        .sign_in_with_tokens(
+                                            &pair.access_token,
+                                            pair.refresh_token.as_deref(),
+                                        )
+                                        .is_ok()
+                                    {
                                         dl2.close();
                                         tc2("Signed in to TermBase Cloud");
                                         rs2();
@@ -5830,6 +5896,7 @@ fn launch_gtk_app() -> ExitCode {
             let acct_p = sign_in_btn.clone();
             let th_p = theme_btn.clone();
             let ota_p = ota_btn.clone();
+            let sync_p = sync_now_btn.clone();
             Rc::new(move || {
                 let dlg = adw::Dialog::builder().content_width(540).build();
 
@@ -5898,6 +5965,7 @@ fn launch_gtk_app() -> ExitCode {
                     let acctc = acct_p.clone();
                     let thc = th_p.clone();
                     let ota_p_c = ota_p.clone();
+                    let sync_p_c = sync_p.clone();
                     let hs = hosts_snap.clone();
                     Rc::new(move |query: &str| {
                         while let Some(c) = rb.first_child() {
@@ -5936,13 +6004,14 @@ fn launch_gtk_app() -> ExitCode {
                             });
                             rb.append(&b);
                         }
-                        let actions: [(&str, &str, &str, &str); 8] = [
+                        let actions: [(&str, &str, &str, &str); 9] = [
                             ("shell", "utilities-terminal-symbolic", "New Local Shell", "Ctrl+T"),
                             ("host", "list-add-symbolic", "New Host Connection", "Ctrl+N"),
                             ("import", "document-open-symbolic", "Import Connections…", "Ctrl+Shift+I"),
                             ("ai", "starred-symbolic", "AI Shell Composer", "Ctrl+Shift+K"),
                             ("sidebar", "sidebar-show-symbolic", "Toggle Side Panel", "Ctrl+B"),
                             ("account", "avatar-default-symbolic", "Account & Cloud Sync", "Ctrl+,"),
+                            ("sync", "view-refresh-symbolic", "Sync Vaults Now", ""),
                             ("theme", "weather-clear-symbolic", "Switch Appearance", ""),
                             ("updates", "software-update-available-symbolic", "Check for Software Updates", ""),
                         ];
@@ -5972,6 +6041,7 @@ fn launch_gtk_app() -> ExitCode {
                             let acct_i = acctc.clone();
                             let th_i = thc.clone();
                             let ota_i = ota_p_c.clone();
+                            let sync_i = sync_p_c.clone();
                             b.connect_clicked(move |_| {
                                 dc.close();
                                 match key {
@@ -5989,6 +6059,7 @@ fn launch_gtk_app() -> ExitCode {
                                     }
                                     "sidebar" => sb_i.set_visible(!sb_i.is_visible()),
                                     "account" => acct_i.emit_clicked(),
+                                    "sync" => sync_i.emit_clicked(),
                                     "theme" => th_i.emit_clicked(),
                                     "updates" => ota_i.emit_clicked(),
                                     _ => {}

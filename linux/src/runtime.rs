@@ -461,11 +461,19 @@ pub async fn test_tcp_connection(host: &str, port: u16) -> Result<u128> {
     Ok(start.elapsed().as_millis())
 }
 
+/// OAuth2 access + rotating refresh token pair returned by PKCE sign-in.
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct OAuthTokenPair {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+}
+
 /// RFC 8252 loopback OAuth2 PKCE flow: starts an ephemeral `127.0.0.1` callback listener,
 /// launches the user's browser via `xdg-open`, awaits the authorization code callback,
-/// verifies `state`, and exchanges the code with `code_verifier` for a verified access token.
+/// verifies `state`, and exchanges the code with `code_verifier` for verified OAuth tokens.
 #[allow(dead_code)]
-pub async fn pkce_sign_in_loopback(origin: &str, provider: Option<&str>) -> Result<String> {
+pub async fn pkce_sign_in_loopback(origin: &str, provider: Option<&str>) -> Result<OAuthTokenPair> {
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
         TermBaseError::new(
             ErrorCode::TransportError,
@@ -556,7 +564,10 @@ pub async fn pkce_sign_in_loopback(origin: &str, provider: Option<&str>) -> Resu
             &req.code_verifier,
         )
         .await?;
-    Ok(tok.access_token)
+    Ok(OAuthTokenPair {
+        access_token: tok.access_token,
+        refresh_token: tok.refresh_token,
+    })
 }
 
 fn url_decode_basic(s: &str) -> String {

@@ -744,7 +744,17 @@ public enum NativeCloud {
         return (url, state, verifier)
     }
 
-    public static func exchangePKCE(origin: String, clientId: String, code: String, redirectUri: String, verifier: String) -> Result<String, Error> {
+    public struct OAuthTokenBundle: Sendable {
+        public let accessToken: String
+        public let refreshToken: String?
+
+        public init(accessToken: String, refreshToken: String?) {
+            self.accessToken = accessToken
+            self.refreshToken = refreshToken
+        }
+    }
+
+    public static func exchangePKCE(origin: String, clientId: String, code: String, redirectUri: String, verifier: String) -> Result<OAuthTokenBundle, Error> {
         let raw = origin.withCString { cOrigin in
             clientId.withCString { cCid in
                 code.withCString { cCode in
@@ -760,7 +770,24 @@ public enum NativeCloud {
             let err = (parseJSONDict(raw)?["error"] as? String) ?? "OAuth code exchange failed"
             return .failure(NSError(domain: "TermBase.Cloud", code: 1, userInfo: [NSLocalizedDescriptionKey: err]))
         }
-        return .success(accessToken)
+        let refreshToken = dict["refresh_token"] as? String
+        return .success(OAuthTokenBundle(accessToken: accessToken, refreshToken: refreshToken))
+    }
+
+    public static func refreshOAuthToken(origin: String, clientId: String, refreshToken: String) -> Result<OAuthTokenBundle, Error> {
+        let raw = origin.withCString { cOrigin in
+            clientId.withCString { cCid in
+                refreshToken.withCString { cRef in
+                    consumeCString(tb_oauth_refresh_json(cOrigin, cCid, cRef))
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw), let accessToken = dict["access_token"] as? String else {
+            let err = (parseJSONDict(raw)?["error"] as? String) ?? "OAuth token refresh failed"
+            return .failure(NSError(domain: "TermBase.Cloud", code: 1, userInfo: [NSLocalizedDescriptionKey: err]))
+        }
+        let nextRefresh = dict["refresh_token"] as? String
+        return .success(OAuthTokenBundle(accessToken: accessToken, refreshToken: nextRefresh))
     }
 
     public static func checkUpdates(origin: String, platform: String = "macos", arch: String = "arm64", currentVersion: String) -> OtaUpdateState {
@@ -791,13 +818,29 @@ public enum NativeCloud {
     }
 
     public static func getMe(origin: String, token: String) -> CloudAccountInfo? {
+        getMeDetailed(origin: origin, token: token).account
+    }
+
+    public static func getMeDetailed(origin: String, token: String) -> (account: CloudAccountInfo?, authExpired: Bool, error: String?) {
         let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_get_me_json(cO, cT)) } }
-        guard let dict = parseJSONDict(raw), let email = dict["email"] as? String else { return nil }
-        return CloudAccountInfo(
+        guard let dict = parseJSONDict(raw) else {
+            return (nil, false, "Unable to reach \(origin)")
+        }
+        if (dict["ok"] as? Bool) == false {
+            let err = (dict["error"] as? String) ?? "Request failed"
+            let lower = err.lowercased()
+            let expired = lower.contains("401") || lower.contains("unauthorized") || lower.contains("expired") || lower.contains("invalid token")
+            return (nil, expired, err)
+        }
+        guard let email = dict["email"] as? String else {
+            return (nil, false, "Missing account email")
+        }
+        let acct = CloudAccountInfo(
             id: (dict["account_id"] as? String) ?? (dict["id"] as? String) ?? "",
             email: email,
             displayName: (dict["display_name"] as? String) ?? email
         )
+        return (acct, false, nil)
     }
 
     public static func listOrgs(origin: String, token: String) -> [CloudOrgSummary] {

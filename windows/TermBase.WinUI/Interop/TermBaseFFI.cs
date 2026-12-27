@@ -181,6 +181,9 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_pkce_exchange_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint PkceExchangeJson(string apiOrigin, string clientId, string code, string redirectUri, string verifier);
 
+    [LibraryImport(LibName, EntryPoint = "tb_oauth_refresh_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint OAuthRefreshJson(string apiOrigin, string clientId, string refreshToken);
+
     [LibraryImport(LibName, EntryPoint = "tb_updates_check_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint UpdatesCheckJson(string apiOrigin, string platform, string arch, string currentVersion);
 

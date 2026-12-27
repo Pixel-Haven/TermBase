@@ -13,7 +13,7 @@ namespace TermBase.WinUI.Services;
 /// </summary>
 public static class OAuthLoopbackService
 {
-    public sealed record OAuthResult(bool Ok, string? AccessToken, string? Error);
+    public sealed record OAuthResult(bool Ok, string? AccessToken, string? RefreshToken, string? Error);
 
     private static int GetFreeLoopbackPort()
     {
@@ -30,7 +30,7 @@ public static class OAuthLoopbackService
         var redirectUri = $"http://127.0.0.1:{port}/oauth/callback";
         var pkceRaw = NativeBridge.ConsumeString(NativeBridge.PkceGenerateJson(serverOrigin, "termbase-windows", redirectUri, provider));
         if (string.IsNullOrWhiteSpace(pkceRaw))
-            return new OAuthResult(false, null, "Failed to initialize PKCE sign-in request.");
+            return new OAuthResult(false, null, null, "Failed to initialize PKCE sign-in request.");
 
         string authUrl;
         string verifier;
@@ -40,18 +40,18 @@ public static class OAuthLoopbackService
             using var doc = JsonDocument.Parse(pkceRaw);
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var okEl) && !okEl.GetBoolean())
-                return new OAuthResult(false, null, root.TryGetProperty("error", out var eEl) ? eEl.GetString() : "PKCE generation failed.");
+                return new OAuthResult(false, null, null, root.TryGetProperty("error", out var eEl) ? eEl.GetString() : "PKCE generation failed.");
             authUrl = root.TryGetProperty("authorize_url", out var uEl) ? uEl.GetString() ?? "" : "";
             verifier = root.TryGetProperty("code_verifier", out var vEl) ? vEl.GetString() ?? "" : "";
             expectedState = root.TryGetProperty("state", out var sEl) ? sEl.GetString() ?? "" : "";
         }
         catch (Exception ex)
         {
-            return new OAuthResult(false, null, ex.Message);
+            return new OAuthResult(false, null, null, ex.Message);
         }
 
         if (string.IsNullOrWhiteSpace(authUrl) || string.IsNullOrWhiteSpace(verifier))
-            return new OAuthResult(false, null, "Incomplete PKCE payload.");
+            return new OAuthResult(false, null, null, "Incomplete PKCE payload.");
 
         using var listener = new HttpListener();
         listener.Prefixes.Add($"http://127.0.0.1:{port}/");
@@ -68,7 +68,7 @@ public static class OAuthLoopbackService
             var completed = await Task.WhenAny(ctxTask, Task.Delay(TimeSpan.FromMinutes(3), ct));
             if (completed != ctxTask)
             {
-                return new OAuthResult(false, null, "Sign-in timed out waiting for browser callback.");
+                return new OAuthResult(false, null, null, "Sign-in timed out waiting for browser callback.");
             }
             var ctx = await ctxTask;
             var query = HttpUtility.ParseQueryString(ctx.Request.Url?.Query ?? "");
@@ -86,34 +86,35 @@ public static class OAuthLoopbackService
             ctx.Response.OutputStream.Close();
 
             if (!string.IsNullOrWhiteSpace(errParam))
-                return new OAuthResult(false, null, $"Authorization error: {errParam}");
+                return new OAuthResult(false, null, null, $"Authorization error: {errParam}");
             if (string.IsNullOrWhiteSpace(code))
-                return new OAuthResult(false, null, "Callback did not contain an authorization code.");
+                return new OAuthResult(false, null, null, "Callback did not contain an authorization code.");
             if (!string.IsNullOrWhiteSpace(expectedState) && !string.Equals(state, expectedState, StringComparison.Ordinal))
-                return new OAuthResult(false, null, "OAuth state mismatch.");
+                return new OAuthResult(false, null, null, "OAuth state mismatch.");
 
             var exchangeRaw = await Task.Run(() =>
                 NativeBridge.ConsumeString(NativeBridge.PkceExchangeJson(serverOrigin, "termbase-windows", code, redirectUri, verifier)), ct);
             if (string.IsNullOrWhiteSpace(exchangeRaw))
-                return new OAuthResult(false, null, "Token exchange returned an empty response.");
+                return new OAuthResult(false, null, null, "Token exchange returned an empty response.");
 
             using var exDoc = JsonDocument.Parse(exchangeRaw);
             var er = exDoc.RootElement;
             if (er.TryGetProperty("ok", out var ok2) && !ok2.GetBoolean())
-                return new OAuthResult(false, null, er.TryGetProperty("error", out var err2) ? err2.GetString() : "Token exchange failed.");
+                return new OAuthResult(false, null, null, er.TryGetProperty("error", out var err2) ? err2.GetString() : "Token exchange failed.");
             var token = er.TryGetProperty("access_token", out var tokEl) ? tokEl.GetString() : null;
+            var refresh = er.TryGetProperty("refresh_token", out var refEl) && refEl.ValueKind == JsonValueKind.String ? refEl.GetString() : null;
             if (string.IsNullOrWhiteSpace(token))
-                return new OAuthResult(false, null, "No access_token returned by server.");
+                return new OAuthResult(false, null, null, "No access_token returned by server.");
 
-            return new OAuthResult(true, token, null);
+            return new OAuthResult(true, token, refresh, null);
         }
         catch (OperationCanceledException)
         {
-            return new OAuthResult(false, null, "Sign-in cancelled.");
+            return new OAuthResult(false, null, null, "Sign-in cancelled.");
         }
         catch (Exception ex)
         {
-            return new OAuthResult(false, null, ex.Message);
+            return new OAuthResult(false, null, null, ex.Message);
         }
         finally
         {

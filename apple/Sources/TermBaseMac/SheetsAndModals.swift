@@ -1849,14 +1849,16 @@ struct AccountModalSheet: View {
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(p.text.swiftUIColor)
                         HStack(spacing: 4) {
-                            Circle().fill(p.brandEmerald.swiftUIColor).frame(width: 6, height: 6)
-                            Text("Synced")
+                            Circle()
+                                .fill(state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.brandEmerald.swiftUIColor)
+                                .frame(width: 6, height: 6)
+                            Text(state.syncSessionExpired ? "Session Expired" : (state.cloudLoading ? "Syncing…" : "Synced"))
                                 .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(p.brandEmerald.swiftUIColor)
+                                .foregroundStyle(state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.brandEmerald.swiftUIColor)
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(p.brandEmerald.swiftUIColor.opacity(0.14))
+                        .background((state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.brandEmerald.swiftUIColor).opacity(0.14))
                         .clipShape(Capsule())
                     }
                     Text(acct.email)
@@ -1873,7 +1875,34 @@ struct AccountModalSheet: View {
                 accountStatTile(title: "Server", value: state.isSelfHosted ? "Self-Hosted" : "Cloud", icon: "cloud", p: p)
             }
 
-            if let err = state.cloudError {
+            if state.syncSessionExpired {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Your sign-in session expired. Reconnect to resume encrypted vault sync.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(EnvironmentTier.staging.accentHex.swiftUIColor)
+                    HStack(spacing: 8) {
+                        if state.authProviders.google {
+                            Button("Reconnect Google") {
+                                if let url = state.beginOAuthSignIn(provider: "google") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
+                            .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                        }
+                        Button("Email / Passkey") {
+                            if let url = state.beginOAuthSignIn(provider: nil) {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(TBOutlineButtonStyle(palette: p))
+                    }
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(EnvironmentTier.staging.accentHex.swiftUIColor.opacity(0.12))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(EnvironmentTier.staging.accentHex.swiftUIColor.opacity(0.4), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else if let err = state.cloudError {
                 Text(err)
                     .font(.system(size: 12))
                     .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
@@ -1882,7 +1911,7 @@ struct AccountModalSheet: View {
             // Grouped Action Rows
             VStack(spacing: 0) {
                 accountActionRow(title: "Sync Vaults & Organizations", icon: "arrow.triangle.2.circlepath", p: p) {
-                    state.refreshCloudAccount()
+                    state.refreshCloudAccount(interactive: true)
                 }
                 Rectangle().fill(p.border.swiftUIColor.opacity(0.7)).frame(height: 1).padding(.leading, 38)
                 accountActionRow(title: "Open Web Account Portal", icon: "arrow.up.right.square", p: p) {

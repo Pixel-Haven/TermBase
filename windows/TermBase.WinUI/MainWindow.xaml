@@ -12,6 +12,7 @@
       <KeyboardAccelerator Key="I" Modifiers="Control,Shift" Invoked="OnAccelImport" />
       <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="OnAccelPalette" />
       <KeyboardAccelerator Key="K" Modifiers="Control,Shift" Invoked="OnAccelAiComposer" />
+      <KeyboardAccelerator Key="S" Modifiers="Control,Shift" Invoked="OnAccelSyncNow" />
       <KeyboardAccelerator Key="D" Modifiers="Control" Invoked="OnAccelSplitTab" />
       <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="OnAccelVaultsTab" />
       <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="OnAccelCloseTab" />
@@ -191,9 +192,14 @@
                     <TextBlock x:Name="SidebarAccountTitle" Text="Not signed in" Foreground="#E5E5E5" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="SyncBadgeText" Text="Local Vault" Foreground="#8E8E8E" FontSize="10.5" TextTrimming="CharacterEllipsis" />
                   </StackPanel>
-                  <Button x:Name="SidebarAccountMenuBtn" Grid.Column="1" Visibility="Collapsed" Click="OnOpenAccountClick" ToolTipService.ToolTip="Account &amp; Sync Settings (Ctrl+,)" Background="Transparent" Foreground="#8E8E8E" Width="24" Height="24" Padding="0">
-                    <FontIcon Glyph="&#xE713;" FontSize="12" />
-                  </Button>
+                  <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
+                    <Button x:Name="SidebarSyncNowBtn" Visibility="Collapsed" Click="OnSyncNowClick" ToolTipService.ToolTip="Sync Vaults Now (Ctrl+Shift+S)" Background="Transparent" Foreground="#22C55E" Width="24" Height="24" Padding="0">
+                      <FontIcon Glyph="&#xE895;" FontSize="11.5" />
+                    </Button>
+                    <Button x:Name="SidebarAccountMenuBtn" Visibility="Collapsed" Click="OnOpenAccountClick" ToolTipService.ToolTip="Account &amp; Sync Settings (Ctrl+,)" Background="Transparent" Foreground="#8E8E8E" Width="24" Height="24" Padding="0">
+                      <FontIcon Glyph="&#xE713;" FontSize="12" />
+                    </Button>
+                  </StackPanel>
                 </Grid>
                 <Grid x:Name="SignedOutButtonsGrid" ColumnSpacing="6">
                   <Grid.ColumnDefinitions>
@@ -219,7 +225,7 @@
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
               <Button Grid.Column="0" Click="OnCheckUpdatesClick" Background="Transparent" BorderThickness="0" Padding="2,1" HorizontalAlignment="Left">
-                <TextBlock x:Name="OtaStatusText" Text="v0.1.0 · b15" Foreground="#8E8E8E" FontSize="10" FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <TextBlock x:Name="OtaStatusText" Text="v0.1.0 · b16" Foreground="#8E8E8E" FontSize="10" FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
               </Button>
               <Button Grid.Column="1" Click="OnCheckUpdatesClick" ToolTipService.ToolTip="Check for Software Updates" Background="Transparent" Foreground="#8E8E8E" Width="24" Height="22" Padding="0">
                 <FontIcon Glyph="&#xE895;" FontSize="11" />

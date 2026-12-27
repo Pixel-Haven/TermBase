@@ -137,6 +137,12 @@ pub struct OtaArtifact {
 pub struct OtaUpdateCheckResponse {
     /// Whether a newer release is available.
     pub update_available: bool,
+    /// True when the server has disabled automatic updates (air-gapped/managed).
+    #[serde(default)]
+    pub updates_disabled: Option<bool>,
+    /// Optional human-readable server status message.
+    #[serde(default)]
+    pub message: Option<String>,
     /// Latest semantic version.
     pub latest_version: String,
     /// Monotonic build number.

@@ -86,7 +86,8 @@ public static class TermBaseUpdaterService
                 CurrentArch,
                 currentVersion,
                 (ulong)Math.Max(0, currentBuild),
-                null)));
+                null)))
+            ?? throw new InvalidOperationException("Failed to contact update service.");
 
         using var doc = JsonDocument.Parse(rawJson);
         var root = doc.RootElement;

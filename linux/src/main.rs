@@ -4390,7 +4390,9 @@ fn launch_gtk_app() -> ExitCode {
                         let hide_b = gtk4::Button::with_label("Hide");
                         hide_b.add_css_class("tb-btn-neutral");
                         let d = widgets.dialog.clone();
-                        hide_b.connect_clicked(move |_| d.close());
+                        hide_b.connect_clicked(move |_| {
+                            d.close();
+                        });
                         widgets.footer_host.append(&hide_b);
                     }
                     LinuxOtaState::UpToDate => {
@@ -4584,7 +4586,9 @@ fn launch_gtk_app() -> ExitCode {
                         let hide_b = gtk4::Button::with_label("Hide");
                         hide_b.add_css_class("tb-btn-neutral");
                         let d = widgets.dialog.clone();
-                        hide_b.connect_clicked(move |_| d.close());
+                        hide_b.connect_clicked(move |_| {
+                            d.close();
+                        });
                         widgets.footer_host.append(&hide_b);
                     }
                     LinuxOtaState::Verifying { stage } => {
@@ -4608,7 +4612,9 @@ fn launch_gtk_app() -> ExitCode {
                         let hide_b = gtk4::Button::with_label("Hide");
                         hide_b.add_css_class("tb-btn-neutral");
                         let d = widgets.dialog.clone();
-                        hide_b.connect_clicked(move |_| d.close());
+                        hide_b.connect_clicked(move |_| {
+                            d.close();
+                        });
                         widgets.footer_host.append(&hide_b);
                     }
                     LinuxOtaState::ReadyToInstall { staged } => {
@@ -4637,7 +4643,9 @@ fn launch_gtk_app() -> ExitCode {
                         let later_b = gtk4::Button::with_label("Later");
                         later_b.add_css_class("tb-btn-neutral");
                         let d = widgets.dialog.clone();
-                        later_b.connect_clicked(move |_| d.close());
+                        later_b.connect_clicked(move |_| {
+                            d.close();
+                        });
                         let install_b = gtk4::Button::with_label("Install & Relaunch");
                         install_b.add_css_class("tb-btn-primary");
                         let i_fn = Rc::clone(&inst_fn);
@@ -4724,7 +4732,9 @@ fn launch_gtk_app() -> ExitCode {
                 close_btn.set_tooltip_text(Some("Close (Esc)"));
                 {
                     let d = dialog.clone();
-                    close_btn.connect_clicked(move |_| d.close());
+                    close_btn.connect_clicked(move |_| {
+                        d.close();
+                    });
                 }
                 hdr.append(&close_btn);
                 root.append(&hdr);

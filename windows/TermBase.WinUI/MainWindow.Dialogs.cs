@@ -23,7 +23,7 @@ public sealed partial class MainWindow
 {
     private bool _dialogActive;
 
-    private static UIElement BuildTermBaseAppMark(double size)
+    private static FrameworkElement BuildTermBaseAppMark(double size)
     {
         var corner = Math.Round(size * 0.26, 1);
         var inner = Math.Round(size * 0.56, 1);
@@ -45,7 +45,7 @@ public sealed partial class MainWindow
               </Viewbox>
             </Border>
             """;
-        return (UIElement)XamlReader.Load(xaml);
+        return (FrameworkElement)XamlReader.Load(xaml);
     }
 
     private static UIElement BuildGoogleLogoMark(double size)

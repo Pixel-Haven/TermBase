@@ -171,11 +171,17 @@ public sealed partial class MainWindow
         var user = GetStr(host, "username", Environment.UserName);
         var env = GetStr(host, "environment", "default").ToLowerInvariant();
         var domain = GetStr(host, "domain", "");
-        var safeLevel = GetStr(host, "safe_mode", env == "production" ? "guarded" : "alert").ToLowerInvariant();
-        var preHook = GetStr(host, "pre_connect_hook", "");
-        var postHook = GetStr(host, "post_disconnect_hook", "");
         var enableTls = !host.TryGetProperty("rdp_enable_tls", out var tlsEl) || tlsEl.ValueKind != JsonValueKind.False;
         var enableNla = !host.TryGetProperty("rdp_enable_nla", out var nlaEl) || nlaEl.ValueKind != JsonValueKind.False;
+        if (host.TryGetProperty("rdp", out var rdpObj) && rdpObj.ValueKind == JsonValueKind.Object)
+        {
+            if (string.IsNullOrEmpty(domain)) domain = GetStr(rdpObj, "domain", "");
+            if (rdpObj.TryGetProperty("enable_tls", out var rtEl)) enableTls = rtEl.ValueKind != JsonValueKind.False;
+            if (rdpObj.TryGetProperty("enable_nla", out var rnEl)) enableNla = rnEl.ValueKind != JsonValueKind.False;
+        }
+        var safeLevel = GetStr(host, "safe_mode", env == "production" ? "guarded" : "alert").ToLowerInvariant();
+        var preHook = ExtractHookCommand(host, "pre_connect_hook");
+        var postHook = ExtractHookCommand(host, "post_disconnect_hook");
 
         // If already open, focus existing tab
         var existing = _openTabs.FirstOrDefault(t => string.Equals(t.HostId, hid, StringComparison.Ordinal) && (t.Kind == WorkspaceTabKind.Terminal || t.Kind == WorkspaceTabKind.Rdp));
@@ -258,7 +264,11 @@ public sealed partial class MainWindow
 
         string? primaryId = null;
         string? secondaryId = null;
-        if (ws.TryGetProperty("layout", out var layoutEl))
+        if (ws.TryGetProperty("root", out var rootEl))
+        {
+            ExtractWorkspaceHostIds(rootEl, ref primaryId, ref secondaryId);
+        }
+        else if (ws.TryGetProperty("layout", out var layoutEl))
         {
             ExtractWorkspaceHostIds(layoutEl, ref primaryId, ref secondaryId);
         }
@@ -292,9 +302,39 @@ public sealed partial class MainWindow
         SelectTab(tab.Id);
     }
 
+    private static string ExtractHookCommand(JsonElement host, string prop)
+    {
+        if (!host.TryGetProperty(prop, out var el)) return "";
+        if (el.ValueKind == JsonValueKind.String) return el.GetString() ?? "";
+        if (el.ValueKind == JsonValueKind.Object) return GetStr(el, "command", "");
+        return "";
+    }
+
     private static void ExtractWorkspaceHostIds(JsonElement node, ref string? first, ref string? second)
     {
         if (node.ValueKind != JsonValueKind.Object) return;
+        // Canonical tb-core PaneNode (#[serde(tag = "node", rename_all = "snake_case")])
+        if (node.TryGetProperty("node", out var kindEl) && kindEl.ValueKind == JsonValueKind.String)
+        {
+            var kind = kindEl.GetString();
+            if (kind == "leaf")
+            {
+                var hid = node.TryGetProperty("host_id", out var hEl) && hEl.ValueKind == JsonValueKind.String ? hEl.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(hid))
+                {
+                    if (first is null) first = hid;
+                    else if (second is null) second = hid;
+                }
+                return;
+            }
+            if (kind == "split")
+            {
+                if (node.TryGetProperty("first", out var f)) ExtractWorkspaceHostIds(f, ref first, ref second);
+                if (node.TryGetProperty("second", out var s)) ExtractWorkspaceHostIds(s, ref first, ref second);
+                return;
+            }
+        }
+        // Legacy fallback
         if (node.TryGetProperty("Leaf", out var leaf) && leaf.ValueKind == JsonValueKind.Object)
         {
             var hid = leaf.TryGetProperty("host_id", out var hEl) ? hEl.GetString() : null;

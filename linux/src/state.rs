@@ -1295,7 +1295,7 @@ impl LinuxWorkbenchState {
     }
 
     /// Monotonic desktop build number matching release manifests.
-    pub const BUILD_NUMBER: u64 = 13;
+    pub const BUILD_NUMBER: u64 = 14;
 
     /// Fetches `/v2/me`, `/v2/orgs`, nested teams for each org, `/v2/sync/scopes`,
     /// registers this Linux device (`POST /v2/devices`), and pulls org/team vault changes.

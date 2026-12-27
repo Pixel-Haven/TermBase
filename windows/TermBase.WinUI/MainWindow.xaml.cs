@@ -19,7 +19,7 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int AppBuildNumber = 13;
+    private const int AppBuildNumber = 14;
     private const string VaultResourceName = "app.termbase.cloud";
     private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
 
@@ -40,6 +40,8 @@ public sealed partial class MainWindow : Window
     private string _cachedAccountEmail = "";
     private string? _selectedOrgId = null;
     private bool _closingConfirmed = false;
+    private bool _syncInFlight = false;
+    private Action? _activeOverlayDismiss = null;
 
     private readonly List<JsonElement> _groups = new();
     private readonly List<JsonElement> _hosts = new();
@@ -121,7 +123,53 @@ public sealed partial class MainWindow : Window
     private void OnAccelCloseTab(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
     {
         e.Handled = true;
+        if (ModalOverlayBackdrop.Visibility == Visibility.Visible)
+        {
+            CloseFloatingOverlay();
+            return;
+        }
         if (_activeTabId is not null) CloseTab(_activeTabId);
+    }
+
+    private void OnAccelEscape(KeyboardAccelerator s, KeyboardAcceleratorInvokedEventArgs e)
+    {
+        if (ModalOverlayBackdrop.Visibility == Visibility.Visible)
+        {
+            e.Handled = true;
+            CloseFloatingOverlay();
+        }
+    }
+
+    private void OnModalBackdropPressed(object sender, PointerRoutedEventArgs e)
+    {
+        CloseFloatingOverlay();
+    }
+
+    private void OnModalHostPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        e.Handled = true;
+    }
+
+    private void ShowFloatingOverlay(UIElement card, Action? onDismiss = null, VerticalAlignment vAlign = VerticalAlignment.Center, Thickness? margin = null)
+    {
+        CloseFloatingOverlay();
+        _activeOverlayDismiss = onDismiss;
+        ModalOverlayHost.VerticalAlignment = vAlign;
+        ModalOverlayHost.Margin = margin ?? new Thickness(0);
+        ModalOverlayHost.Child = card;
+        ModalOverlayBackdrop.Visibility = Visibility.Visible;
+    }
+
+    private void CloseFloatingOverlay()
+    {
+        var dismiss = _activeOverlayDismiss;
+        _activeOverlayDismiss = null;
+        if (ModalOverlayBackdrop is not null)
+        {
+            ModalOverlayBackdrop.Visibility = Visibility.Collapsed;
+            ModalOverlayHost.Child = null;
+        }
+        dismiss?.Invoke();
     }
 
     private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -458,27 +506,163 @@ public sealed partial class MainWindow : Window
         {
             var raw = NativeBridge.ConsumeString(NativeBridge.StorageLoadJson(null));
             if (!string.IsNullOrWhiteSpace(raw) && JsonNode.Parse(raw) is JsonObject obj)
-                return obj;
+                return NormalizeVaultDocument(obj);
         }
         catch { }
-        return new JsonObject
-        {
-            ["groups"] = new JsonArray(),
-            ["hosts"] = new JsonArray(),
-            ["keychain_items"] = new JsonArray(),
-            ["tunnels"] = new JsonArray(),
-            ["snippets"] = new JsonArray(),
-            ["workspaces"] = new JsonArray(),
-        };
+        return NormalizeVaultDocument(new JsonObject());
     }
 
-    private void SaveVaultAndReload(JsonObject vaultObj)
+    /// <summary>
+    /// Ensures every required field of Rust's `LocalVaultDocument` (`tb-storage` / `tb-core`)
+    /// is present so `tb_storage_save_json` always serializes cleanly across macOS, Linux & Windows.
+    /// </summary>
+    private static JsonObject NormalizeVaultDocument(JsonObject obj)
     {
-        _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+        obj["schema_version"] ??= 1;
+        obj["core_version"] ??= AppVersion;
+        if (obj["vaults"] is not JsonArray) obj["vaults"] = new JsonArray();
+        if (obj["groups"] is not JsonArray) obj["groups"] = new JsonArray();
+        if (obj["hosts"] is not JsonArray) obj["hosts"] = new JsonArray();
+        if (obj["keychain_items"] is not JsonArray) obj["keychain_items"] = new JsonArray();
+        if (obj["tunnels"] is not JsonArray) obj["tunnels"] = new JsonArray();
+        if (obj["snippets"] is not JsonArray) obj["snippets"] = new JsonArray();
+        if (obj["workspaces"] is not JsonArray) obj["workspaces"] = new JsonArray();
+
+        foreach (var gn in (JsonArray)obj["groups"]!)
+        {
+            if (gn is not JsonObject g) continue;
+            g["id"] ??= Guid.NewGuid().ToString();
+            g["vault_id"] ??= "personal";
+            if (!g.ContainsKey("parent_group_id") && g.ContainsKey("parent_id"))
+                g["parent_group_id"] = g["parent_id"]?.DeepClone();
+            g.Remove("parent_id");
+            g["name"] ??= "Group";
+            if (g["jump_chain"] is not JsonArray) g["jump_chain"] = new JsonArray();
+            if (g["tags"] is not JsonArray) g["tags"] = new JsonArray();
+        }
+
+        foreach (var hn in (JsonArray)obj["hosts"]!)
+        {
+            if (hn is not JsonObject h) continue;
+            h["id"] ??= Guid.NewGuid().ToString();
+            h["vault_id"] ??= "personal";
+            h["label"] ??= h["address"]?.DeepClone() ?? "Host";
+            h["protocol"] ??= "ssh";
+            h["address"] ??= "localhost";
+            h["environment"] ??= "default";
+            if (h["jump_chain"] is not JsonArray) h["jump_chain"] = new JsonArray();
+            h["agent_forwarding"] ??= false;
+            if (h["tags"] is not JsonArray) h["tags"] = new JsonArray();
+            h["favorite"] ??= false;
+            // Convert legacy string hooks into canonical HookSpec objects
+            foreach (var hk in new[] { "pre_connect_hook", "post_disconnect_hook" })
+            {
+                if (h[hk] is JsonValue jv && jv.TryGetValue<string>(out var cmdStr))
+                {
+                    h[hk] = string.IsNullOrWhiteSpace(cmdStr)
+                        ? null
+                        : new JsonObject { ["command"] = cmdStr.Trim(), ["timeout_seconds"] = 30, ["abort_on_failure"] = false };
+                }
+            }
+            // Convert legacy flat RDP fields into nested RdpConfig when protocol == rdp
+            if (string.Equals(h["protocol"]?.GetValue<string>(), "rdp", StringComparison.OrdinalIgnoreCase) && h["rdp"] is not JsonObject)
+            {
+                var tls = h["rdp_enable_tls"]?.GetValue<bool>() ?? true;
+                var nla = h["rdp_enable_nla"]?.GetValue<bool>() ?? true;
+                var dom = h["domain"]?.GetValue<string>();
+                h["rdp"] = new JsonObject
+                {
+                    ["domain"] = string.IsNullOrWhiteSpace(dom) ? null : dom,
+                    ["width"] = 1280,
+                    ["height"] = 800,
+                    ["color_depth"] = 32,
+                    ["enable_tls"] = tls,
+                    ["enable_nla"] = nla,
+                    ["allow_standard_security"] = !nla,
+                    ["clipboard_enabled"] = true,
+                    ["dynamic_resize"] = true,
+                };
+            }
+            h.Remove("rdp_enable_tls");
+            h.Remove("rdp_enable_nla");
+            h.Remove("domain");
+            h.Remove("jump_route");
+        }
+
+        foreach (var kn in (JsonArray)obj["keychain_items"]!)
+        {
+            if (kn is not JsonObject k) continue;
+            k["id"] ??= Guid.NewGuid().ToString();
+            k["vault_id"] ??= "personal";
+            k["label"] ??= "Identity";
+            k["kind"] ??= "password";
+            if (!k.ContainsKey("default_username") && k.ContainsKey("username"))
+            {
+                var u = k["username"]?.GetValue<string>();
+                k["default_username"] = string.IsNullOrWhiteSpace(u) ? null : u;
+            }
+            k.Remove("username");
+            k["hardware_backed"] ??= false;
+        }
+
+        foreach (var tn in (JsonArray)obj["tunnels"]!)
+        {
+            if (tn is not JsonObject t) continue;
+            t["id"] ??= Guid.NewGuid().ToString();
+            t["vault_id"] ??= "personal";
+            t["host_id"] ??= "";
+            t["label"] ??= "Tunnel";
+            var d = t["direction"]?.GetValue<string>() ?? "local";
+            if (string.Equals(d, "dynamic", StringComparison.OrdinalIgnoreCase)) t["direction"] = "dynamic_socks5";
+            t["bind_address"] ??= "127.0.0.1";
+            t["bind_port"] ??= 5433;
+            t["auto_start"] ??= false;
+        }
+
+        foreach (var sn in (JsonArray)obj["snippets"]!)
+        {
+            if (sn is not JsonObject s) continue;
+            s["id"] ??= Guid.NewGuid().ToString();
+            s["vault_id"] ??= "personal";
+            s["name"] ??= "Snippet";
+            s["body"] ??= "";
+            s["execute_immediately"] ??= false;
+            if (s["tags"] is not JsonArray) s["tags"] = new JsonArray();
+        }
+
+        foreach (var wn in (JsonArray)obj["workspaces"]!)
+        {
+            if (wn is not JsonObject w) continue;
+            w["id"] ??= Guid.NewGuid().ToString();
+            w["vault_id"] ??= "personal";
+            w["name"] ??= "Workspace";
+            if (w["root"] is not JsonObject)
+            {
+                w["root"] = new JsonObject { ["node"] = "leaf", ["pane_id"] = "p0", ["host_id"] = null, ["initial_cwd"] = null };
+            }
+            w.Remove("layout");
+            if (w["auto_start_tunnel_ids"] is not JsonArray) w["auto_start_tunnel_ids"] = new JsonArray();
+        }
+
+        return obj;
+    }
+
+    private void SaveVaultAndReload(JsonObject vaultObj, bool triggerCloudSync = true)
+    {
+        var normalized = NormalizeVaultDocument(vaultObj);
+        var saveRes = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, normalized.ToJsonString()));
+        if (!string.IsNullOrWhiteSpace(saveRes) && saveRes.Contains("\"ok\":false", StringComparison.OrdinalIgnoreCase))
+        {
+            ShowToast("Vault save warning — check fields");
+        }
         LoadVaultHosts();
         RebuildSidebarNavigation();
         RebuildSidebarHostList();
         RenderActiveWorkspace();
+        if (triggerCloudSync && !string.IsNullOrWhiteSpace(_accessToken) && !_syncInFlight)
+        {
+            _ = RefreshCloudWorkspaceAsync();
+        }
     }
 
     private void LoadVaultHosts()
@@ -560,13 +744,14 @@ public sealed partial class MainWindow : Window
                         ["vault_id"] = hObj["vault_id"]?.GetValue<string>() ?? "personal",
                         ["label"] = $"{hObj["label"]?.GetValue<string>() ?? "Host"} ({(string.IsNullOrEmpty(pw) ? "Key" : "Password")})",
                         ["kind"] = string.IsNullOrEmpty(pw) ? "ed25519" : "password",
-                        ["username"] = hObj["username"]?.GetValue<string>() ?? "",
+                        ["default_username"] = string.IsNullOrWhiteSpace(hObj["username"]?.GetValue<string>()) ? null : hObj["username"]?.GetValue<string>(),
+                        ["hardware_backed"] = false,
                     });
                     hObj["keychain_item_id"] = kid;
                     changed = true;
                 }
             }
-            if (changed) _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, vaultObj.ToJsonString()));
+            if (changed) _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, NormalizeVaultDocument(vaultObj).ToJsonString()));
         }
         catch { }
     }
@@ -649,8 +834,8 @@ public sealed partial class MainWindow : Window
             VaultScopeSelector.Items.Clear();
             VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "All Vaults", Tag = "all" });
             VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "Personal Vault", Tag = "personal" });
-            foreach (var o in _orgs) VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"🏢 {o.Name} ({o.Role})", Tag = $"org:{o.Id}" });
-            foreach (var t in _teams) VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"👥 {t.Name}", Tag = $"team:{t.Id}" });
+            foreach (var o in _orgs) VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"{o.Name} ({o.Role})", Tag = $"org:{o.Id}" });
+            foreach (var t in _teams) VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"Team · {t.Name}", Tag = $"team:{t.Id}" });
             VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "Manage Orgs & Teams…", Tag = "manage" });
             var match = 1;
             for (var i = 0; i < VaultScopeSelector.Items.Count; i++)
@@ -665,9 +850,13 @@ public sealed partial class MainWindow : Window
     private async Task RefreshCloudWorkspaceAsync()
     {
         var token = _accessToken;
-        if (string.IsNullOrWhiteSpace(token)) return;
+        if (string.IsNullOrWhiteSpace(token) || _syncInFlight) return;
+        _syncInFlight = true;
         var origin = _serverOrigin;
         SyncBadgeText.Text = "Syncing vaults…";
+
+        // Snapshot local vault before entering worker thread
+        var localVaultJson = LoadOrCreateVaultObject().ToJsonString();
 
         var result = await Task.Run(() =>
         {
@@ -675,17 +864,27 @@ public sealed partial class MainWindow : Window
             var teams = new List<CloudTeamRecord>();
             var invites = new List<CloudInvitationRecord>();
             var scopes = new List<CloudScopeRecord>();
+            var pulledGroups = new List<JsonObject>();
+            var pulledHosts = new List<JsonObject>();
+            var deletedGroupIds = new HashSet<string>(StringComparer.Ordinal);
+            var deletedHostIds = new HashSet<string>(StringComparer.Ordinal);
+            var pulledCount = 0;
+            var pushedCount = 0;
             var email = "";
 
             var meRaw = NativeBridge.ConsumeString(NativeBridge.CloudGetMeJson(origin, token));
-            if (string.IsNullOrWhiteSpace(meRaw)) return (ok: false, email, orgs, teams, invites, scopes, dskSeedB64: (string?)null);
+            if (string.IsNullOrWhiteSpace(meRaw)) return (ok: false, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
             try
             {
                 using var meDoc = JsonDocument.Parse(meRaw);
-                if (meDoc.RootElement.TryGetProperty("ok", out var ok) && !ok.GetBoolean()) return (ok: false, email, orgs, teams, invites, scopes, dskSeedB64: (string?)null);
+                if (meDoc.RootElement.TryGetProperty("ok", out var ok) && !ok.GetBoolean())
+                    return (ok: false, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
                 if (meDoc.RootElement.TryGetProperty("email", out var em) && em.ValueKind == JsonValueKind.String) email = em.GetString() ?? "";
             }
-            catch { return (ok: false, email, orgs, teams, invites, scopes, dskSeedB64: (string?)null); }
+            catch
+            {
+                return (ok: false, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
+            }
 
             // Orgs
             var orgsRaw = NativeBridge.ConsumeString(NativeBridge.CloudListOrgsJson(origin, token));
@@ -757,7 +956,7 @@ public sealed partial class MainWindow : Window
                 catch { }
             }
 
-            // Device registration + Sync scopes
+            // Device registration (exact server schema matching macOS & Linux 1:1)
             var devKeyAccount = $"device-identity:{origin}";
             var devJson = GetVaultSecret("cloud", devKeyAccount);
             if (string.IsNullOrWhiteSpace(devJson))
@@ -778,16 +977,24 @@ public sealed partial class MainWindow : Window
                         ["machine_id_hash"] = GetStr(dr, "machine_id_hash"),
                         ["install_id"] = GetStr(dr, "install_id"),
                         ["platform"] = "windows",
-                        ["display_name"] = Environment.MachineName,
-                        ["dsk_pub_b64"] = GetStr(dr, "dsk_pub_b64"),
-                        ["dek_pub_b64"] = GetStr(dr, "dek_pub_b64"),
+                        ["name"] = Environment.MachineName,
+                        ["app_version"] = AppVersion,
+                        ["os_version"] = $"Windows {Environment.OSVersion.Version}",
+                        ["key_device_id"] = GetStr(dr, "key_device_id"),
+                        ["dsk_public_key_b64"] = GetStr(dr, "dsk_public_key_b64", GetStr(dr, "dsk_pub_b64")),
+                        ["dek_public_key_b64"] = GetStr(dr, "dek_public_key_b64", GetStr(dr, "dek_pub_b64")),
                     };
                     _ = NativeBridge.ConsumeString(NativeBridge.CloudRegisterDeviceJson(origin, token, reg.ToJsonString()));
                 }
                 catch { }
             }
 
-            // List sync scopes and pull/push non-secret host & group records
+            // Parse local groups & hosts for push
+            var localDoc = JsonNode.Parse(localVaultJson) as JsonObject ?? new JsonObject();
+            var localGroups = localDoc["groups"] as JsonArray ?? new JsonArray();
+            var localHosts = localDoc["hosts"] as JsonArray ?? new JsonArray();
+
+            // List sync scopes and perform REAL pull + push across Personal, Org, and Team vaults!
             var scopesRaw = NativeBridge.ConsumeString(NativeBridge.CloudListSyncScopesJson(origin, token));
             if (!string.IsNullOrWhiteSpace(scopesRaw))
             {
@@ -800,14 +1007,130 @@ public sealed partial class MainWindow : Window
                         {
                             var sc = GetStr(sRow, "scope");
                             if (string.IsNullOrEmpty(sc)) continue;
+                            var role = GetStr(sRow, "role", "member");
+                            var epoch = sRow.TryGetProperty("epoch", out var epEl) ? epEl.GetInt64() : 1;
+                            var horizon = sRow.TryGetProperty("horizon", out var hEl) ? hEl.GetInt64() : 0;
                             var stopped = sRow.TryGetProperty("stopped", out var stEl) && stEl.GetBoolean();
-                            scopes.Add(new CloudScopeRecord(sc, GetStr(sRow, "role", "member"),
-                                sRow.TryGetProperty("epoch", out var epEl) ? epEl.GetInt64() : 0,
-                                sRow.TryGetProperty("horizon", out var hEl) ? hEl.GetInt64() : 0,
-                                stopped));
-                            if (!stopped)
+                            scopes.Add(new CloudScopeRecord(sc, role, epoch, horizon, stopped));
+                            if (stopped) continue;
+
+                            // 1. Pull remote records for this scope (paginating via cursor if present)
+                            var serverVersions = new Dictionary<string, long>(StringComparer.Ordinal);
+                            string? cursor = null;
+                            for (var pageIdx = 0; pageIdx < 20; pageIdx++)
                             {
-                                _ = NativeBridge.ConsumeString(NativeBridge.CloudSyncPullJson(origin, token, sc, null));
+                                var pullRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPullJson(origin, token, sc, cursor));
+                                if (string.IsNullOrWhiteSpace(pullRaw)) break;
+                                try
+                                {
+                                    using var pdoc = JsonDocument.Parse(pullRaw);
+                                    var pr = pdoc.RootElement;
+                                    if (pr.TryGetProperty("records", out var recs) && recs.ValueKind == JsonValueKind.Array)
+                                    {
+                                        foreach (var rec in recs.EnumerateArray())
+                                        {
+                                            var kind = GetStr(rec, "kind");
+                                            var rid = GetStr(rec, "record_id");
+                                            if (string.IsNullOrEmpty(kind) || string.IsNullOrEmpty(rid)) continue;
+                                            var ver = rec.TryGetProperty("version", out var vEl) && vEl.TryGetInt64(out var vl) ? vl : 0;
+                                            serverVersions[$"{kind}|{rid}"] = ver;
+                                            var deleted = rec.TryGetProperty("deleted", out var delEl) && delEl.ValueKind == JsonValueKind.True;
+                                            if (deleted)
+                                            {
+                                                if (kind == "group") deletedGroupIds.Add(rid);
+                                                else if (kind == "host") deletedHostIds.Add(rid);
+                                                continue;
+                                            }
+                                            if (!rec.TryGetProperty("fields", out var fieldsEl) || fieldsEl.ValueKind != JsonValueKind.Object) continue;
+                                            if (JsonNode.Parse(fieldsEl.GetRawText()) is not JsonObject obj) continue;
+                                            obj["id"] = rid;
+                                            obj["vault_id"] = sc;
+                                            if (kind == "group")
+                                            {
+                                                pulledGroups.Add(obj);
+                                                pulledCount++;
+                                            }
+                                            else if (kind == "host")
+                                            {
+                                                pulledHosts.Add(obj);
+                                                pulledCount++;
+                                            }
+                                        }
+                                    }
+                                    var hasMore = pr.TryGetProperty("has_more", out var hmEl) && hmEl.ValueKind == JsonValueKind.True;
+                                    var nextCur = pr.TryGetProperty("next_cursor", out var ncEl) && ncEl.ValueKind == JsonValueKind.String ? ncEl.GetString() : null;
+                                    if (!hasMore || string.IsNullOrWhiteSpace(nextCur) || nextCur == cursor) break;
+                                    cursor = nextCur;
+                                }
+                                catch { break; }
+                            }
+
+                            // 2. Push local records belonging to this writable scope
+                            if (string.Equals(role, "readonly", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(dskSeedB64))
+                                continue;
+
+                            var changes = new JsonArray();
+                            foreach (var gn in localGroups)
+                            {
+                                if (gn is not JsonObject g) continue;
+                                var gv = g["vault_id"]?.GetValue<string>();
+                                if ((string.IsNullOrWhiteSpace(gv) ? "personal" : gv) != sc) continue;
+                                var gid = g["id"]?.GetValue<string>() ?? "";
+                                if (string.IsNullOrEmpty(gid) || deletedGroupIds.Contains(gid)) continue;
+                                var patch = g.DeepClone() as JsonObject;
+                                if (patch is null) continue;
+                                patch.Remove("id");
+                                serverVersions.TryGetValue($"group|{gid}", out var baseVer);
+                                changes.Add(new JsonObject
+                                {
+                                    ["kind"] = "group",
+                                    ["record_id"] = gid,
+                                    ["base_version"] = baseVer,
+                                    ["op"] = "merge_patch",
+                                    ["patch"] = patch,
+                                });
+                            }
+                            foreach (var hn in localHosts)
+                            {
+                                if (hn is not JsonObject h) continue;
+                                if (string.Equals(h["protocol"]?.GetValue<string>(), "local_pty", StringComparison.OrdinalIgnoreCase)) continue;
+                                var hv = h["vault_id"]?.GetValue<string>();
+                                if ((string.IsNullOrWhiteSpace(hv) ? "personal" : hv) != sc) continue;
+                                var hid = h["id"]?.GetValue<string>() ?? "";
+                                if (string.IsNullOrEmpty(hid) || deletedHostIds.Contains(hid)) continue;
+                                var patch = h.DeepClone() as JsonObject;
+                                if (patch is null) continue;
+                                patch.Remove("id");
+                                patch.Remove("pre_connect_hook");
+                                patch.Remove("post_disconnect_hook");
+                                serverVersions.TryGetValue($"host|{hid}", out var baseVer);
+                                changes.Add(new JsonObject
+                                {
+                                    ["kind"] = "host",
+                                    ["record_id"] = hid,
+                                    ["base_version"] = baseVer,
+                                    ["op"] = "merge_patch",
+                                    ["patch"] = patch,
+                                });
+                            }
+
+                            if (changes.Count > 0)
+                            {
+                                var pushBody = new JsonObject { ["epoch"] = epoch, ["changes"] = changes };
+                                var pushRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPushJson(origin, token, dskSeedB64, sc, pushBody.ToJsonString()));
+                                if (!string.IsNullOrWhiteSpace(pushRaw))
+                                {
+                                    try
+                                    {
+                                        using var pushDoc = JsonDocument.Parse(pushRaw);
+                                        if (pushDoc.RootElement.TryGetProperty("results", out var resArr) && resArr.ValueKind == JsonValueKind.Array)
+                                        {
+                                            foreach (var rr in resArr.EnumerateArray())
+                                                if (GetStr(rr, "status") == "applied") pushedCount++;
+                                        }
+                                    }
+                                    catch { }
+                                }
                             }
                         }
                     }
@@ -815,26 +1138,81 @@ public sealed partial class MainWindow : Window
                 catch { }
             }
 
-            return (ok: true, email, orgs, teams, invites, scopes, dskSeedB64);
+            return (ok: true, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
         });
 
-        if (result.ok)
+        try
         {
-            _cachedAccountEmail = result.email;
-            _orgs.Clear(); _orgs.AddRange(result.orgs);
-            _teams.Clear(); _teams.AddRange(result.teams);
-            _invitations.Clear(); _invitations.AddRange(result.invites);
-            _syncScopes.Clear(); _syncScopes.AddRange(result.scopes);
-            if (_selectedOrgId is null && _orgs.Count > 0) _selectedOrgId = _orgs[0].Id;
-            SavePersistedCloudCache();
-            RefreshAccountCardChrome();
-            RebuildVaultSelector();
-            RebuildSidebarNavigation();
-            if (_activeTabId is null && _currentSection == "Org & Team Vaults") RenderSection();
+            if (result.ok)
+            {
+                _cachedAccountEmail = result.email;
+                _orgs.Clear(); _orgs.AddRange(result.orgs);
+                _teams.Clear(); _teams.AddRange(result.teams);
+                _invitations.Clear(); _invitations.AddRange(result.invites);
+                _syncScopes.Clear(); _syncScopes.AddRange(result.scopes);
+                if (_selectedOrgId is null && _orgs.Count > 0) _selectedOrgId = _orgs[0].Id;
+
+                // Merge pulled Personal / Org / Team vault groups & hosts into local vault.json!
+                if (result.pulledGroups.Count > 0 || result.pulledHosts.Count > 0 || result.deletedGroupIds.Count > 0 || result.deletedHostIds.Count > 0)
+                {
+                    var vaultObj = LoadOrCreateVaultObject();
+                    var gArr = vaultObj["groups"] as JsonArray ?? new JsonArray();
+                    var hArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
+                    vaultObj["groups"] = gArr;
+                    vaultObj["hosts"] = hArr;
+
+                    for (var i = gArr.Count - 1; i >= 0; i--)
+                        if (result.deletedGroupIds.Contains(gArr[i]?["id"]?.GetValue<string>() ?? "")) gArr.RemoveAt(i);
+                    for (var i = hArr.Count - 1; i >= 0; i--)
+                    {
+                        var hid = hArr[i]?["id"]?.GetValue<string>() ?? "";
+                        var proto = hArr[i]?["protocol"]?.GetValue<string>() ?? "";
+                        if (!string.Equals(proto, "local_pty", StringComparison.OrdinalIgnoreCase) && result.deletedHostIds.Contains(hid))
+                            hArr.RemoveAt(i);
+                    }
+
+                    foreach (var pg in result.pulledGroups)
+                    {
+                        var gid = pg["id"]?.GetValue<string>() ?? "";
+                        var replaced = false;
+                        for (var i = 0; i < gArr.Count; i++)
+                        {
+                            if (gArr[i]?["id"]?.GetValue<string>() == gid) { gArr[i] = pg; replaced = true; break; }
+                        }
+                        if (!replaced) gArr.Add(pg);
+                    }
+                    foreach (var ph in result.pulledHosts)
+                    {
+                        var hid = ph["id"]?.GetValue<string>() ?? "";
+                        var replaced = false;
+                        for (var i = 0; i < hArr.Count; i++)
+                        {
+                            if (hArr[i]?["id"]?.GetValue<string>() == hid) { hArr[i] = ph; replaced = true; break; }
+                        }
+                        if (!replaced) hArr.Add(ph);
+                    }
+
+                    var normalized = NormalizeVaultDocument(vaultObj);
+                    _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, normalized.ToJsonString()));
+                    LoadVaultHosts();
+                }
+
+                SavePersistedCloudCache();
+                RefreshAccountCardChrome();
+                SyncBadgeText.Text = $"Synced · {_orgs.Count} org(s) · ↑{result.pushedCount} ↓{result.pulledCount}";
+                RebuildVaultSelector();
+                RebuildSidebarNavigation();
+                RebuildSidebarHostList();
+                RenderActiveWorkspace();
+            }
+            else
+            {
+                SyncBadgeText.Text = "Sync paused";
+            }
         }
-        else
+        finally
         {
-            SyncBadgeText.Text = "Sync paused";
+            _syncInFlight = false;
         }
     }
 
@@ -890,9 +1268,10 @@ public sealed partial class MainWindow : Window
         var pem = ResolveHostKeyPem(hid);
 
         var dir = GetStr(rule, "direction", "local").ToLowerInvariant();
+        var isDyn = dir is "dynamic" or "dynamic_socks5";
         var bind = $"{GetStr(rule, "bind_address", "127.0.0.1")}:{GetInt(rule, "bind_port", 5433)}";
-        var targetHost = dir == "dynamic" ? null : GetStr(rule, "target_host", "127.0.0.1");
-        var targetPort = dir == "dynamic" ? (ushort)0 : (ushort)GetInt(rule, "target_port", 5432);
+        var targetHost = isDyn ? null : GetStr(rule, "target_host", "127.0.0.1");
+        var targetPort = isDyn ? (ushort)0 : (ushort)GetInt(rule, "target_port", 5432);
 
         var handle = NativeBridge.TunnelStart(hAddr, hPort, hUser, pw, pem, bind, targetHost, targetPort);
         if (handle == nint.Zero)
@@ -963,14 +1342,14 @@ public sealed partial class MainWindow : Window
             MainContentPanel.Children.Add(crumbs);
         }
 
-        // Groups
+        // Groups (supports canonical tb-core `parent_group_id` + legacy `parent_id`)
         var visibleGroups = _groups.Where(g => MatchesActiveVault(g) && (searching
             ? GetStr(g, "name").Contains(q, StringComparison.OrdinalIgnoreCase)
-            : string.Equals(GetStr(g, "parent_id"), _activeGroupId ?? "", StringComparison.Ordinal))).ToList();
+            : string.Equals(GetStr(g, "parent_group_id", GetStr(g, "parent_id")), _activeGroupId ?? "", StringComparison.Ordinal))).ToList();
 
         if (visibleGroups.Count > 0)
         {
-            MainContentPanel.Children.Add(MakeSectionLabel("GROUPS"));
+            MainContentPanel.Children.Add(MakeSectionLabel($"GROUPS ({visibleGroups.Count})"));
             var grpWrap = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 280, ItemHeight = 70 };
             foreach (var g in visibleGroups)
             {
@@ -978,7 +1357,7 @@ public sealed partial class MainWindow : Window
                 var gid = GetStr(g, "id");
                 var gname = GetStr(g, "name", "Folder");
                 var genv = GetStr(g, "environment", "default");
-                var count = _hosts.Count(h => GetStr(h, "group_id") == gid);
+                var count = _hosts.Count(h => MatchesActiveVault(h) && (GetStr(h, "group_id") == gid || string.Equals(GetStr(h, "group_id"), gname, StringComparison.OrdinalIgnoreCase)));
 
                 var card = new Border
                 {
@@ -1005,9 +1384,11 @@ public sealed partial class MainWindow : Window
                 cg.Children.Add(info);
 
                 var gBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-                var edB = new Button { Content = "✎", Padding = new Thickness(5, 2, 5, 2), FontSize = 11 };
+                var edB = new Button { Content = new FontIcon { Glyph = "\uE70F", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4) };
+                ToolTipService.SetToolTip(edB, "Edit Folder");
                 edB.Click += async (_, _) => await ShowGroupEditorDialogAsync(captured);
-                var delB = new Button { Content = "🗑", Padding = new Thickness(5, 2, 5, 2), FontSize = 11 };
+                var delB = new Button { Content = new FontIcon { Glyph = "\uE74D", FontSize = 11, Foreground = PureNeutralTokens.Brush("#E5484D") }, Padding = new Thickness(6, 4, 6, 4) };
+                ToolTipService.SetToolTip(delB, "Delete Folder");
                 delB.Click += (_, _) => DeleteGroupById(gid);
                 gBtns.Children.Add(edB);
                 gBtns.Children.Add(delB);
@@ -1021,10 +1402,29 @@ public sealed partial class MainWindow : Window
             MainContentPanel.Children.Add(grpWrap);
         }
 
-        // Hosts
-        var visibleHosts = _hosts.Where(h => MatchesActiveVault(h) && (searching
-            ? (GetStr(h, "label").Contains(q, StringComparison.OrdinalIgnoreCase) || GetStr(h, "address").Contains(q, StringComparison.OrdinalIgnoreCase) || GetStr(h, "protocol").Contains(q, StringComparison.OrdinalIgnoreCase))
-            : string.Equals(GetStr(h, "group_id"), _activeGroupId ?? "", StringComparison.Ordinal))).ToList();
+        // Hosts (matches macOS/Linux: ungrouped or orphaned hosts show at top level; group view matches ID or name)
+        var activeGrpName = string.IsNullOrEmpty(_activeGroupId)
+            ? null
+            : _groups.Where(g => GetStr(g, "id") == _activeGroupId).Select(g => GetStr(g, "name")).FirstOrDefault();
+        var visibleHosts = _hosts.Where(h =>
+        {
+            if (!MatchesActiveVault(h)) return false;
+            if (searching)
+            {
+                return GetStr(h, "label").Contains(q, StringComparison.OrdinalIgnoreCase)
+                    || GetStr(h, "address").Contains(q, StringComparison.OrdinalIgnoreCase)
+                    || GetStr(h, "protocol").Contains(q, StringComparison.OrdinalIgnoreCase);
+            }
+            var hgid = GetStr(h, "group_id");
+            if (!string.IsNullOrEmpty(_activeGroupId))
+            {
+                return string.Equals(hgid, _activeGroupId, StringComparison.Ordinal)
+                    || (!string.IsNullOrEmpty(activeGrpName) && string.Equals(hgid, activeGrpName, StringComparison.OrdinalIgnoreCase));
+            }
+            if (string.IsNullOrEmpty(hgid)) return true;
+            var assignedToKnown = _groups.Any(g => MatchesActiveVault(g) && (GetStr(g, "id") == hgid || string.Equals(GetStr(g, "name"), hgid, StringComparison.OrdinalIgnoreCase)));
+            return !assignedToKnown;
+        }).ToList();
 
         MainContentPanel.Children.Add(MakeSectionLabel($"HOSTS ({visibleHosts.Count})"));
         if (visibleHosts.Count == 0)
@@ -1072,13 +1472,13 @@ public sealed partial class MainWindow : Window
         card.DragStarting += (_, args) => { args.Data.SetText($"termbase-host:{hid}"); args.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Copy; };
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        var detB = new Button { Content = "ⓘ", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        var detB = new Button { Content = new FontIcon { Glyph = "\uE946", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4) };
         ToolTipService.SetToolTip(detB, "View Details");
         detB.Click += async (_, _) => await ShowHostDetailsDialogAsync(captured);
-        var edB = new Button { Content = "✎", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        var edB = new Button { Content = new FontIcon { Glyph = "\uE70F", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4) };
         ToolTipService.SetToolTip(edB, "Edit");
         edB.Click += async (_, _) => await ShowHostEditorDialogAsync(captured);
-        var dupB = new Button { Content = "❐", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        var dupB = new Button { Content = new FontIcon { Glyph = "\uE8C8", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4) };
         ToolTipService.SetToolTip(dupB, "Duplicate");
         dupB.Click += (_, _) => DuplicateHost(hid, null, useSourceGroup: true);
         actions.Children.Add(detB);
@@ -1091,7 +1491,7 @@ public sealed partial class MainWindow : Window
             sftpB.Click += (_, _) => OpenSftpTab(hid);
             actions.Children.Add(sftpB);
         }
-        var delB = new Button { Content = "🗑", Padding = new Thickness(6, 3, 6, 3), FontSize = 11, Foreground = PureNeutralTokens.Brush("#E5484D") };
+        var delB = new Button { Content = new FontIcon { Glyph = "\uE74D", FontSize = 11, Foreground = PureNeutralTokens.Brush("#E5484D") }, Padding = new Thickness(6, 4, 6, 4) };
         ToolTipService.SetToolTip(delB, "Delete");
         delB.Click += (_, _) => DeleteHostById(hid);
         actions.Children.Add(delB);
@@ -1514,7 +1914,7 @@ public sealed partial class MainWindow : Window
             var kid = GetStr(k, "id");
             var card = MakeRowCard(
                 GetStr(k, "label", "Identity"),
-                $"{GetStr(k, "kind", "password").ToUpperInvariant()} · {GetStr(k, "username", "—")} · AES-256-GCM Vault",
+                $"{GetStr(k, "kind", "password").ToUpperInvariant()} · {GetStr(k, "default_username", GetStr(k, "username", "—"))} · AES-256-GCM Vault",
                 p,
                 ("Details", async () => await ShowKeychainDetailsDialogAsync(captured)),
                 ("Edit", async () => await ShowKeychainEditorDialogAsync(captured)),
@@ -1548,7 +1948,7 @@ public sealed partial class MainWindow : Window
             var tid = GetStr(t, "id");
             var dir = GetStr(t, "direction", "local").ToUpperInvariant();
             var bind = $"{GetStr(t, "bind_address", "127.0.0.1")}:{GetInt(t, "bind_port", 0)}";
-            var dst = dir == "DYNAMIC" ? "SOCKS5 Proxy" : $"{GetStr(t, "target_host", "127.0.0.1")}:{GetInt(t, "target_port", 0)}";
+            var dst = dir is "DYNAMIC" or "DYNAMIC_SOCKS5" ? "SOCKS5 Proxy" : $"{GetStr(t, "target_host", "127.0.0.1")}:{GetInt(t, "target_port", 0)}";
             var running = _activeTunnels.TryGetValue(tid, out var rt);
             var stats = running ? $"  ·  LIVE · RX {rt!.RxBytes}B · TX {rt.TxBytes}B · {rt.ActiveConnections} conn" : "";
 
@@ -1626,7 +2026,8 @@ public sealed partial class MainWindow : Window
             var captured = w;
             var wid = GetStr(w, "id");
             string? h1 = null; string? h2 = null;
-            if (w.TryGetProperty("layout", out var l)) ExtractWorkspaceHostIds(l, ref h1, ref h2);
+            if (w.TryGetProperty("root", out var rEl)) ExtractWorkspaceHostIds(rEl, ref h1, ref h2);
+            else if (w.TryGetProperty("layout", out var l)) ExtractWorkspaceHostIds(l, ref h1, ref h2);
             var h1Name = _hosts.FirstOrDefault(x => GetStr(x, "id") == h1).ValueKind == JsonValueKind.Object ? GetStr(_hosts.First(x => GetStr(x, "id") == h1), "label") : "Local Shell";
             var h2Name = h2 is null ? null : (h2 == "__local_pty__" ? "Local Shell" : (_hosts.FirstOrDefault(x => GetStr(x, "id") == h2).ValueKind == JsonValueKind.Object ? GetStr(_hosts.First(x => GetStr(x, "id") == h2), "label") : h2));
             var subtitle = h2Name is null ? $"1 Pane · {h1Name}" : $"2-Pane Split · {h1Name}  |  {h2Name}";
@@ -1753,7 +2154,7 @@ public sealed partial class MainWindow : Window
         {
             var captured = o;
             MainContentPanel.Children.Add(MakeRowCard(
-                $"🏢 {o.Name} ({o.Role})",
+                $"{o.Name} ({o.Role})",
                 $"Slug: {o.Slug} · Scope: org:{o.Id}",
                 p,
                 ("Switch Vault", () => { _activeVaultScope = $"org:{captured.Id}"; RebuildVaultSelector(); _currentSection = "Hosts"; RenderSection(); })));
@@ -1765,7 +2166,7 @@ public sealed partial class MainWindow : Window
             var captured = t;
             var indent = string.IsNullOrEmpty(t.ParentTeamId) ? "" : "↳ ";
             MainContentPanel.Children.Add(MakeRowCard(
-                $"{indent}👥 {t.Name} ({t.Role})",
+                $"{indent}{t.Name} ({t.Role})",
                 $"Scope: team:{t.Id}",
                 p,
                 ("Switch Vault", () => { _activeVaultScope = $"team:{captured.Id}"; RebuildVaultSelector(); _currentSection = "Hosts"; RenderSection(); })));

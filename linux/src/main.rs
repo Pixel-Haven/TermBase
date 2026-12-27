@@ -1464,13 +1464,17 @@ fn launch_gtk_app() -> ExitCode {
         sidebar.add_css_class("tb-sidebar");
         sidebar.set_width_request(228);
 
-        let brand_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let brand_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        brand_row.set_valign(gtk4::Align::Center);
+        brand_row.append(&build_termbase_app_mark(28));
+        let brand_col = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         let brand_title = gtk4::Label::new(Some("TermBase"));
         brand_title.set_xalign(0.0);
-        brand_row.append(&brand_title);
+        brand_col.append(&brand_title);
         let ph_link = gtk4::LinkButton::with_label("https://pixelhaven.mv/", "by Pixel Haven");
         ph_link.add_css_class("tb-muted");
-        brand_row.append(&ph_link);
+        brand_col.append(&ph_link);
+        brand_row.append(&brand_col);
         sidebar.append(&brand_row);
 
         for section in SidebarSection::ALL {
@@ -4783,7 +4787,7 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Wire 2026 Account & Cloud Sync modal (RFC 8252 Loopback OAuth2 PKCE + Desktop Token + persisted Self-Hosted origin)
+        // Wire 2026 Account & Cloud Sync modal (frameless adw::Dialog matching macOS & Windows 1:1 — brand mark, Google G icon, top-right ×)
         {
             let state_acct = Rc::clone(&state);
             let win_acct = window.clone();
@@ -4791,23 +4795,52 @@ fn launch_gtk_app() -> ExitCode {
             let sync_trigger = Rc::clone(&trigger_cloud_sync);
             let toast_acct = Rc::clone(&show_toast);
             sign_in_btn.connect_clicked(move |_| {
-                let dialog = adw::AlertDialog::new(Some("Sign in to TermBase"), None);
-                dialog.add_response("close", "Close");
-                dialog.set_close_response("close");
+                let dialog = adw::Dialog::builder().content_width(420).build();
 
-                let box_v = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
-                box_v.set_width_request(380);
+                let outer = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+                outer.set_margin_top(16);
+                outer.set_margin_bottom(18);
+                outer.set_margin_start(22);
+                outer.set_margin_end(22);
 
+                let top_close_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                spacer.set_hexpand(true);
+                let x_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+                x_btn.add_css_class("circular");
+                x_btn.add_css_class("flat");
+                x_btn.set_tooltip_text(Some("Close (Esc)"));
+                {
+                    let d = dialog.clone();
+                    x_btn.connect_clicked(move |_| {
+                        d.close();
+                    });
+                }
+                top_close_row.append(&spacer);
+                top_close_row.append(&x_btn);
+                outer.append(&top_close_row);
+
+                let hero = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                hero.set_halign(gtk4::Align::Center);
+                let mark = build_termbase_app_mark(48);
+                mark.set_halign(gtk4::Align::Center);
+                hero.append(&mark);
+                let title_lbl = gtk4::Label::new(Some("Sign in to TermBase"));
+                title_lbl.add_css_class("title-2");
+                hero.append(&title_lbl);
                 let subtitle = gtk4::Label::new(Some(
                     "Sync encrypted hosts, SSH keys, and team vaults across all your devices.",
                 ));
                 subtitle.add_css_class("tb-auth-sub");
                 subtitle.set_wrap(true);
-                box_v.append(&subtitle);
+                subtitle.set_justify(gtk4::Justification::Center);
+                hero.append(&subtitle);
+                outer.append(&hero);
 
                 let oauth_status = gtk4::Label::new(None);
                 oauth_status.add_css_class("tb-muted");
                 oauth_status.set_wrap(true);
+                oauth_status.set_visible(false);
 
                 let launch_pkce = {
                     let st = Rc::clone(&state_acct);
@@ -4817,6 +4850,7 @@ fn launch_gtk_app() -> ExitCode {
                     let dlg_ref = dialog.clone();
                     Rc::new(move |provider: Option<&'static str>| {
                         let origin = st.borrow().server_origin.clone();
+                        o_lbl.set_visible(true);
                         o_lbl.set_text("Waiting for browser sign-in callback on 127.0.0.1…");
                         let (tx, rx) = std::sync::mpsc::channel();
                         std::thread::spawn(move || {
@@ -4860,32 +4894,45 @@ fn launch_gtk_app() -> ExitCode {
                     })
                 };
 
-                let google_btn = gtk4::Button::with_label("Continue with Google");
+                let google_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                google_inner.set_halign(gtk4::Align::Center);
+                google_inner.append(&build_google_logo_mark(16));
+                google_inner.append(&gtk4::Label::new(Some("Continue with Google")));
+                let google_btn = gtk4::Button::builder().child(&google_inner).build();
                 google_btn.add_css_class("tb-btn-google");
                 {
                     let lp = Rc::clone(&launch_pkce);
                     google_btn.connect_clicked(move |_| lp(Some("google")));
                 }
-                box_v.append(&google_btn);
+                outer.append(&google_btn);
 
                 let or_lbl = gtk4::Label::new(Some("or"));
                 or_lbl.add_css_class("tb-muted");
-                box_v.append(&or_lbl);
+                outer.append(&or_lbl);
 
-                let email_btn = gtk4::Button::with_label("Continue with Email or Passkey →");
+                let email_inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                let mail_ic = gtk4::Image::from_icon_name("mail-unread-symbolic");
+                let mail_lbl = gtk4::Label::new(Some("Continue with Email or Passkey"));
+                mail_lbl.set_hexpand(true);
+                mail_lbl.set_xalign(0.0);
+                let arr_ic = gtk4::Image::from_icon_name("go-next-symbolic");
+                email_inner.append(&mail_ic);
+                email_inner.append(&mail_lbl);
+                email_inner.append(&arr_ic);
+                let email_btn = gtk4::Button::builder().child(&email_inner).build();
                 email_btn.add_css_class("tb-btn-neutral");
                 {
                     let lp = Rc::clone(&launch_pkce);
                     email_btn.connect_clicked(move |_| lp(None));
                 }
-                box_v.append(&email_btn);
-                box_v.append(&oauth_status);
+                outer.append(&email_btn);
+                outer.append(&oauth_status);
 
                 let register_link = gtk4::LinkButton::with_label(
                     "https://account.termbase.app/?mode=register",
                     "New to TermBase? Create a free account",
                 );
-                box_v.append(&register_link);
+                outer.append(&register_link);
 
                 let tok_expander = gtk4::Expander::new(Some("Paste desktop token from web portal"));
                 let tok_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -4910,7 +4957,7 @@ fn launch_gtk_app() -> ExitCode {
                 tok_row.append(&tok_entry);
                 tok_row.append(&tok_apply);
                 tok_expander.set_child(Some(&tok_row));
-                box_v.append(&tok_expander);
+                outer.append(&tok_expander);
 
                 let expander = gtk4::Expander::new(Some("Self-hosted server"));
                 let sh_col = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
@@ -4955,18 +5002,22 @@ fn launch_gtk_app() -> ExitCode {
                 sh_col.append(&sh_row);
                 sh_col.append(&reset_btn);
                 expander.set_child(Some(&sh_col));
-                box_v.append(&expander);
+                outer.append(&expander);
 
+                let enc_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+                enc_row.set_halign(gtk4::Align::Center);
+                enc_row.append(&gtk4::Image::from_icon_name("security-high-symbolic"));
                 let enc_lbl = gtk4::Label::new(Some("End-to-end encrypted · Built by Pixel Haven"));
                 enc_lbl.add_css_class("tb-muted");
-                box_v.append(&enc_lbl);
+                enc_row.append(&enc_lbl);
+                outer.append(&enc_row);
 
-                dialog.set_extra_child(Some(&box_v));
+                dialog.set_child(Some(&outer));
                 dialog.present(Some(&win_acct));
             });
         }
 
-        // Wire Command Palette (Ctrl+K)
+        // Wire Floating Spotlight Command Palette (Ctrl+K — frameless adw::Dialog matching macOS & Windows 1:1, NO bottom Close button!)
         let open_palette_fn: RefreshFn = {
             let st_p = Rc::clone(&state);
             let win_p = window.clone();
@@ -4978,22 +5029,51 @@ fn launch_gtk_app() -> ExitCode {
             let acct_p = sign_in_btn.clone();
             let th_p = theme_btn.clone();
             Rc::new(move || {
-                let dlg = adw::AlertDialog::new(Some("Command Palette"), None);
-                dlg.add_response("close", "Close");
-                dlg.set_close_response("close");
+                let dlg = adw::Dialog::builder().content_width(540).build();
 
-                let root_v = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-                root_v.set_width_request(460);
+                let root_v = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                let hdr_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                hdr_row.set_margin_top(12);
+                hdr_row.set_margin_bottom(10);
+                hdr_row.set_margin_start(14);
+                hdr_row.set_margin_end(14);
                 let q_entry = gtk4::SearchEntry::new();
-                q_entry.set_placeholder_text(Some("Search hosts or actions…"));
+                q_entry.set_hexpand(true);
+                q_entry.set_placeholder_text(Some("Search hosts, actions, or commands…"));
+                let esc_pill = gtk4::Label::new(Some("ESC"));
+                esc_pill.add_css_class("tb-muted");
+                hdr_row.append(&q_entry);
+                hdr_row.append(&esc_pill);
+                root_v.append(&hdr_row);
+                root_v.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
                 let results_box = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                results_box.set_margin_top(8);
+                results_box.set_margin_bottom(8);
+                results_box.set_margin_start(10);
+                results_box.set_margin_end(10);
                 let sc = gtk4::ScrolledWindow::builder()
-                    .min_content_height(260)
-                    .max_content_height(360)
+                    .min_content_height(280)
+                    .max_content_height(380)
                     .child(&results_box)
                     .build();
-                root_v.append(&q_entry);
                 root_v.append(&sc);
+                root_v.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+                let hint_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                hint_bar.set_margin_top(6);
+                hint_bar.set_margin_bottom(8);
+                hint_bar.set_margin_start(14);
+                hint_bar.set_margin_end(14);
+                let l_hint = gtk4::Label::new(Some("Click to open"));
+                l_hint.add_css_class("tb-muted");
+                l_hint.set_hexpand(true);
+                l_hint.set_xalign(0.0);
+                let r_hint = gtk4::Label::new(Some("Esc to dismiss"));
+                r_hint.add_css_class("tb-muted");
+                hint_bar.append(&l_hint);
+                hint_bar.append(&r_hint);
+                root_v.append(&hint_bar);
 
                 let hosts_snap: Vec<Host> = {
                     let s = st_p.borrow();
@@ -5028,10 +5108,21 @@ fn launch_gtk_app() -> ExitCode {
                             {
                                 continue;
                             }
-                            let b = gtk4::Button::with_label(&format!(
-                                "▶  {}  ({:?} · {})",
+                            let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            let ic = gtk4::Image::from_icon_name(if h.protocol == Protocol::Rdp {
+                                "video-display-symbolic"
+                            } else {
+                                "utilities-terminal-symbolic"
+                            });
+                            let lbl = gtk4::Label::new(Some(&format!(
+                                "{}  ({:?} · {})",
                                 h.label, h.protocol, h.address
-                            ));
+                            )));
+                            lbl.set_hexpand(true);
+                            lbl.set_xalign(0.0);
+                            inner.append(&ic);
+                            inner.append(&lbl);
+                            let b = gtk4::Button::builder().child(&inner).build();
                             b.add_css_class("tb-nav-btn");
                             let hc = h.clone();
                             let ot_i = Rc::clone(&ot);
@@ -5042,20 +5133,31 @@ fn launch_gtk_app() -> ExitCode {
                             });
                             rb.append(&b);
                         }
-                        let actions: [(&str, &str); 7] = [
-                            ("shell", "New Local Shell Tab (Ctrl+T)"),
-                            ("host", "New Host Connection (Ctrl+N)"),
-                            ("import", "Import Connections (Ctrl+Shift+I)"),
-                            ("ai", "Inline AI Shell Composer (Ctrl+Shift+K)"),
-                            ("sidebar", "Toggle Sidebar (Ctrl+B)"),
-                            ("account", "Account & Cloud Sync (Ctrl+,)"),
-                            ("theme", "Toggle Dark / Light Theme"),
+                        let actions: [(&str, &str, &str, &str); 7] = [
+                            ("shell", "utilities-terminal-symbolic", "New Local Shell", "Ctrl+T"),
+                            ("host", "list-add-symbolic", "New Host Connection", "Ctrl+N"),
+                            ("import", "document-open-symbolic", "Import Connections…", "Ctrl+Shift+I"),
+                            ("ai", "starred-symbolic", "AI Shell Composer", "Ctrl+Shift+K"),
+                            ("sidebar", "sidebar-show-symbolic", "Toggle Side Panel", "Ctrl+B"),
+                            ("account", "avatar-default-symbolic", "Account & Cloud Sync", "Ctrl+,"),
+                            ("theme", "weather-clear-symbolic", "Switch Appearance", ""),
                         ];
-                        for (key, label) in actions {
+                        for (key, icon_name, label, shortcut) in actions {
                             if !q.is_empty() && !label.to_lowercase().contains(&q) {
                                 continue;
                             }
-                            let b = gtk4::Button::with_label(&format!("⌘  {label}"));
+                            let inner = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            inner.append(&gtk4::Image::from_icon_name(icon_name));
+                            let lbl = gtk4::Label::new(Some(label));
+                            lbl.set_hexpand(true);
+                            lbl.set_xalign(0.0);
+                            inner.append(&lbl);
+                            if !shortcut.is_empty() {
+                                let sc_lbl = gtk4::Label::new(Some(shortcut));
+                                sc_lbl.add_css_class("tb-muted");
+                                inner.append(&sc_lbl);
+                            }
+                            let b = gtk4::Button::builder().child(&inner).build();
                             b.add_css_class("tb-nav-btn");
                             let dc = dlg_c.clone();
                             let ot_i = Rc::clone(&ot);
@@ -5095,7 +5197,7 @@ fn launch_gtk_app() -> ExitCode {
                     let pop_c = Rc::clone(&populate);
                     q_entry.connect_search_changed(move |e| pop_c(&e.text()));
                 }
-                dlg.set_extra_child(Some(&root_v));
+                dlg.set_child(Some(&root_v));
                 dlg.present(Some(&win_p));
                 q_entry.grab_focus();
             })
@@ -5529,6 +5631,88 @@ fn launch_gtk_app() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Renders the TermBase vector App Mark (rounded dark squircle, emerald border, `>` chevron + cursor bar).
+#[cfg(feature = "gtk4-ui")]
+fn build_termbase_app_mark(size: i32) -> gtk4::DrawingArea {
+    use gtk4::prelude::*;
+    let area = gtk4::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .build();
+    area.set_draw_func(move |_, cr, w, h| {
+        let s = f64::from(w.min(h)).max(1.0);
+        let r = s * 0.26;
+        let pi = std::f64::consts::PI;
+
+        // Rounded squircle path
+        cr.new_sub_path();
+        cr.arc(s - r, r, r, -pi / 2.0, 0.0);
+        cr.arc(s - r, s - r, r, 0.0, pi / 2.0);
+        cr.arc(r, s - r, r, pi / 2.0, pi);
+        cr.arc(r, r, r, pi, 3.0 * pi / 2.0);
+        cr.close_path();
+
+        cr.set_source_rgb(36.0 / 255.0, 36.0 / 255.0, 36.0 / 255.0);
+        let _ = cr.fill_preserve();
+        cr.set_source_rgba(34.0 / 255.0, 197.0 / 255.0, 94.0 / 255.0, 0.55);
+        cr.set_line_width(1.2);
+        let _ = cr.stroke();
+
+        // Bold emerald '>' chevron
+        cr.set_source_rgb(34.0 / 255.0, 197.0 / 255.0, 94.0 / 255.0);
+        cr.set_line_width((s * 0.095).max(1.8));
+        cr.set_line_cap(gtk4::cairo::LineCap::Round);
+        cr.set_line_join(gtk4::cairo::LineJoin::Round);
+        cr.move_to(s * 0.27, s * 0.34);
+        cr.line_to(s * 0.47, s * 0.50);
+        cr.line_to(s * 0.27, s * 0.66);
+        let _ = cr.stroke();
+
+        // Crisp white cursor bar '_'
+        cr.set_source_rgba(0.92, 0.92, 0.92, 0.95);
+        cr.rectangle(s * 0.53, s * 0.60, s * 0.22, (s * 0.085).max(1.8));
+        let _ = cr.fill();
+    });
+    area
+}
+
+/// Renders the authentic 4-color Google "G" mark matching macOS `TBGoogleLogoMark` & Windows `BuildGoogleLogoMark`.
+#[cfg(feature = "gtk4-ui")]
+#[allow(clippy::similar_names)]
+fn build_google_logo_mark(size: i32) -> gtk4::DrawingArea {
+    use gtk4::prelude::*;
+    let area = gtk4::DrawingArea::builder()
+        .content_width(size)
+        .content_height(size)
+        .build();
+    area.set_draw_func(move |_, cr, w, h| {
+        let s = f64::from(w.min(h)).max(1.0) / 24.0;
+        let cx = f64::from(w) / 2.0;
+        let cy = f64::from(h) / 2.0;
+        let rad = 8.4 * s;
+        let sw = 3.7 * s;
+        let deg = std::f64::consts::PI / 180.0;
+
+        let draw_arc = |a0: f64, a1: f64, rr: f64, gg: f64, bb: f64| {
+            cr.set_source_rgb(rr, gg, bb);
+            cr.set_line_width(sw);
+            cr.set_line_cap(gtk4::cairo::LineCap::Butt);
+            cr.new_sub_path();
+            cr.arc(cx, cy, rad, a0 * deg, a1 * deg);
+            let _ = cr.stroke();
+        };
+        draw_arc(-42.0, 42.0, 0.259, 0.522, 0.957); // Blue
+        draw_arc(42.0, 152.0, 0.204, 0.659, 0.325); // Green
+        draw_arc(152.0, 215.0, 0.984, 0.737, 0.020); // Yellow
+        draw_arc(215.0, 318.0, 0.918, 0.263, 0.208); // Red
+
+        cr.set_source_rgb(0.259, 0.522, 0.957);
+        cr.rectangle(cx, cy - sw * 0.48, rad + sw * 0.48, sw * 0.96);
+        let _ = cr.fill();
+    });
+    area
 }
 
 /// Maps widget pointer coordinates `(x, y)` inside an aspect-fitted RDP canvas

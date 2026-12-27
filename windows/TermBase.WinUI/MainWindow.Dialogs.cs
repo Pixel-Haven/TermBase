@@ -4,6 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using TermBase.WinUI.Interop;
 using TermBase.WinUI.Models;
@@ -12,6 +14,7 @@ using TermBase.WinUI.Theme;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Security.Credentials.UI;
 using Windows.Storage.Pickers;
+using Windows.System;
 using WinRT.Interop;
 
 namespace TermBase.WinUI;
@@ -20,9 +23,60 @@ public sealed partial class MainWindow
 {
     private bool _dialogActive;
 
+    private static UIElement BuildTermBaseAppMark(double size)
+    {
+        var corner = Math.Round(size * 0.26, 1);
+        var inner = Math.Round(size * 0.56, 1);
+        var xaml = $"""
+            <Border xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    Width="{size}" Height="{size}" CornerRadius="{corner}"
+                    BorderBrush="#7322C55E" BorderThickness="1.2">
+              <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                  <GradientStop Color="#292929" Offset="0" />
+                  <GradientStop Color="#1A1A1A" Offset="1" />
+                </LinearGradientBrush>
+              </Border.Background>
+              <Viewbox Width="{inner}" Height="{inner}">
+                <Canvas Width="24" Height="24">
+                  <Path Data="M4.5,6.5 L11.5,12 L4.5,17.5" Stroke="#22C55E" StrokeThickness="2.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                  <Rectangle Canvas.Left="13" Canvas.Top="15.2" Width="7" Height="2.6" RadiusX="1.2" RadiusY="1.2" Fill="#EBEBEB" />
+                </Canvas>
+              </Viewbox>
+            </Border>
+            """;
+        return (UIElement)XamlReader.Load(xaml);
+    }
+
+    private static UIElement BuildGoogleLogoMark(double size)
+    {
+        var xaml = $"""
+            <Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="{size}" Height="{size}">
+              <Canvas Width="24" Height="24">
+                <Path Fill="#4285F4" Data="M22.56,12.25 C22.56,11.47 22.49,10.72 22.36,10 L12,10 L12,14.26 L17.92,14.26 C17.66,15.63 16.88,16.79 15.71,17.57 L15.71,20.34 L19.28,20.34 C21.36,18.42 22.56,15.6 22.56,12.25 Z" />
+                <Path Fill="#34A853" Data="M12,23 C14.97,23 17.46,22.02 19.28,20.34 L15.71,17.57 C14.73,18.23 13.48,18.63 12,18.63 C9.14,18.63 6.71,16.7 5.84,14.1 L2.18,14.1 L2.18,16.94 C3.99,20.53 7.7,23 12,23 Z" />
+                <Path Fill="#FBBC05" Data="M5.84,14.09 C5.62,13.43 5.49,12.73 5.49,12 C5.49,11.27 5.62,10.57 5.84,9.91 L5.84,7.07 L2.18,7.07 C1.43,8.55 1,10.22 1,12 C1,13.78 1.43,15.45 2.18,16.93 L5.03,14.71 L5.84,14.09 Z" />
+                <Path Fill="#EA4335" Data="M12,5.38 C13.62,5.38 15.06,5.94 16.21,7.02 L19.36,3.87 C17.45,2.09 14.97,1 12,1 C7.7,1 3.99,3.47 2.18,7.07 L5.84,9.91 C6.71,7.31 9.14,5.38 12,5.38 Z" />
+              </Canvas>
+            </Viewbox>
+            """;
+        return (UIElement)XamlReader.Load(xaml);
+    }
+
+    private static string ProtocolGlyph(string proto) => proto.ToLowerInvariant() switch
+    {
+        "rdp" => "\uE7F4",
+        "sftp" => "\uE8B7",
+        "serial" => "\uE88E",
+        "mosh" => "\uE701",
+        "aws_ssm" or "kubectl_exec" => "\uE753",
+        _ => "\uE756",
+    };
+
     private async Task<ContentDialogResult> ShowDialogSafeAsync(ContentDialog dialog)
     {
         if (RootGrid.XamlRoot is null || _dialogActive) return ContentDialogResult.None;
+        CloseFloatingOverlay();
         _dialogActive = true;
         dialog.XamlRoot = RootGrid.XamlRoot;
         dialog.RequestedTheme = _isDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
@@ -36,38 +90,142 @@ public sealed partial class MainWindow
         }
     }
 
-    // ─── 1. Command Palette (Ctrl+K) ───────────────────────────────────────────
-    private async Task ShowCommandPaletteAsync()
+    // ─── 1. Floating Spotlight Command Palette (Ctrl+K — 1:1 macOS parity, ZERO ContentDialog "Esc" footer!) ───
+    private Task ShowCommandPaletteAsync()
     {
         var p = CurrentPalette;
-        var root = new StackPanel { Spacing = 10, MinWidth = 500 };
+        var card = new Border
+        {
+            Width = 560,
+            Background = PureNeutralTokens.Brush(p.Panel),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Shadow = new ThemeShadow(),
+        };
+
+        var layout = new Grid();
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        // Top Search Header (magnifying glass + clean borderless input + clear + subtle ESC keycap pill)
+        var headerGrid = new Grid { Padding = new Thickness(14, 10, 14, 10), ColumnSpacing = 10 };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var searchIcon = new FontIcon { Glyph = "\uE721", FontSize = 14, Foreground = PureNeutralTokens.Brush(p.Muted), VerticalAlignment = VerticalAlignment.Center };
         var queryBox = new TextBox
         {
-            PlaceholderText = "Search hosts, snippets, workspaces, or commands…",
-            Background = PureNeutralTokens.Brush(p.Canvas),
+            PlaceholderText = "Search hosts, actions, or commands…",
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
             Foreground = PureNeutralTokens.Brush(p.Text),
-            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            FontSize = 14,
+            Padding = new Thickness(0, 4, 0, 4),
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        var resultsPanel = new StackPanel { Spacing = 4 };
-        var scroll = new ScrollViewer { MaxHeight = 360, Content = resultsPanel };
-        root.Children.Add(queryBox);
-        root.Children.Add(scroll);
-
-        var dialog = new ContentDialog
+        var clearBtn = new Button
         {
-            Title = "Command Palette",
-            Content = root,
-            CloseButtonText = "Esc",
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 10, Foreground = PureNeutralTokens.Brush(p.Muted) },
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(4),
+            Visibility = Visibility.Collapsed,
+            VerticalAlignment = VerticalAlignment.Center,
         };
+        var escHintPill = new Border
+        {
+            Background = PureNeutralTokens.Brush(p.Canvas),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(6, 2, 6, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = "ESC", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 9.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = PureNeutralTokens.Brush(p.Muted) },
+        };
+        Grid.SetColumn(searchIcon, 0);
+        Grid.SetColumn(queryBox, 1);
+        Grid.SetColumn(clearBtn, 2);
+        Grid.SetColumn(escHintPill, 3);
+        headerGrid.Children.Add(searchIcon);
+        headerGrid.Children.Add(queryBox);
+        headerGrid.Children.Add(clearBtn);
+        headerGrid.Children.Add(escHintPill);
 
-        Action? deferredAction = null;
+        var headerBorder = new Border
+        {
+            Background = PureNeutralTokens.Brush(p.Toolbar),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            CornerRadius = new CornerRadius(12, 12, 0, 0),
+            Child = headerGrid,
+        };
+        Grid.SetRow(headerBorder, 0);
+        layout.Children.Add(headerBorder);
+
+        var resultsPanel = new StackPanel { Spacing = 2, Padding = new Thickness(8) };
+        var scroll = new ScrollViewer { MaxHeight = 380, Content = resultsPanel };
+        Grid.SetRow(scroll, 1);
+        layout.Children.Add(scroll);
+
+        // Subtle Bottom Keyboard Hint Bar (matching macOS CommandPaletteSheet 1:1)
+        var footerGrid = new Grid { Padding = new Thickness(14, 7, 14, 7) };
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var leftHint = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        leftHint.Children.Add(new FontIcon { Glyph = "\uE751", FontSize = 10, Foreground = PureNeutralTokens.Brush(p.Muted) });
+        leftHint.Children.Add(new TextBlock { Text = "Click or Enter to open  ·  ↑↓ to navigate", FontSize = 10.5, Foreground = PureNeutralTokens.Brush(p.Muted) });
+        var rightHint = new TextBlock { Text = "Esc to dismiss", FontSize = 10.5, Foreground = PureNeutralTokens.Brush(p.Muted), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(rightHint, 1);
+        footerGrid.Children.Add(leftHint);
+        footerGrid.Children.Add(rightHint);
+        var footerBorder = new Border
+        {
+            Background = PureNeutralTokens.Brush(p.Toolbar),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            CornerRadius = new CornerRadius(0, 0, 12, 12),
+            Child = footerGrid,
+        };
+        Grid.SetRow(footerBorder, 2);
+        layout.Children.Add(footerBorder);
+
+        card.Child = layout;
+
+        var selectableRows = new List<(Border rowBorder, Action invoke)>();
+        var selectedIdx = 0;
+
+        void RefreshSelectionHighlight()
+        {
+            for (var i = 0; i < selectableRows.Count; i++)
+            {
+                var isSel = i == selectedIdx;
+                selectableRows[i].rowBorder.Background = isSel
+                    ? PureNeutralTokens.Brush(p.Hover)
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                selectableRows[i].rowBorder.BorderBrush = isSel
+                    ? PureNeutralTokens.Brush(p.Border)
+                    : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            }
+        }
+
+        void RunAndClose(Action act)
+        {
+            CloseFloatingOverlay();
+            act();
+        }
 
         void Populate()
         {
             resultsPanel.Children.Clear();
+            selectableRows.Clear();
+            selectedIdx = 0;
             var q = queryBox.Text?.Trim().ToLowerInvariant() ?? "";
+            clearBtn.Visibility = string.IsNullOrEmpty(q) ? Visibility.Collapsed : Visibility.Visible;
 
-            // Matching Hosts
             var matchedHosts = _hosts.Where(h => MatchesActiveVault(h) && (string.IsNullOrEmpty(q)
                 || GetStr(h, "label").Contains(q, StringComparison.OrdinalIgnoreCase)
                 || GetStr(h, "address").Contains(q, StringComparison.OrdinalIgnoreCase)
@@ -82,85 +240,186 @@ public sealed partial class MainWindow
                     var lbl = GetStr(h, "label", "Host");
                     var proto = GetStr(h, "protocol", "ssh");
                     var addr = GetStr(h, "address");
-                    var row = new Grid { ColumnSpacing = 6, Padding = new Thickness(8, 5, 8, 5), Background = PureNeutralTokens.Brush(p.Zebra), CornerRadius = new CornerRadius(6) };
+                    var port = GetInt(h, "port", 22);
+                    var user = GetStr(h, "username", Environment.UserName);
+                    var env = GetStr(h, "environment", "default");
+
+                    var rowBorder = new Border
+                    {
+                        CornerRadius = new CornerRadius(7),
+                        BorderThickness = new Thickness(1),
+                        Padding = new Thickness(10, 6, 8, 6),
+                    };
+                    var row = new Grid { ColumnSpacing = 10 };
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                    var badge = MakeProtocolBadge(proto);
-                    Grid.SetColumn(badge, 0);
+                    var iconBox = new Border
+                    {
+                        Width = 26,
+                        Height = 26,
+                        CornerRadius = new CornerRadius(6),
+                        Background = PureNeutralTokens.Brush(p.Canvas),
+                        BorderBrush = PureNeutralTokens.Brush(p.Border),
+                        BorderThickness = new Thickness(1),
+                        Child = new FontIcon { Glyph = ProtocolGlyph(proto), FontSize = 12, Foreground = PureNeutralTokens.Brush(PureNeutralTokens.EnvAccentHex(env, p)) },
+                    };
                     var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                     info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-                    info.Children.Add(new TextBlock { Text = $"{proto.ToUpperInvariant()} · {addr}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10.5 });
-                    Grid.SetColumn(info, 1);
+                    info.Children.Add(new TextBlock { Text = $"{user}@{addr}{(port > 0 ? $":{port}" : "")}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10.5 });
 
                     var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-                    var detB = new Button { Content = "Details", FontSize = 11, Padding = new Thickness(7, 2, 7, 2) };
-                    detB.Click += (_, _) => { deferredAction = () => _ = ShowHostDetailsDialogAsync(captured); dialog.Hide(); };
-                    var edB = new Button { Content = "Edit", FontSize = 11, Padding = new Thickness(7, 2, 7, 2) };
-                    edB.Click += (_, _) => { deferredAction = () => _ = ShowHostEditorDialogAsync(captured); dialog.Hide(); };
-                    var connB = new Button { Content = "Connect", FontSize = 11, Padding = new Thickness(8, 2, 8, 2), Background = PureNeutralTokens.Brush(p.BrandEmerald), Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg) };
-                    connB.Click += (_, _) => { deferredAction = () => OpenHostTab(captured); dialog.Hide(); };
+                    var detB = new Button { Content = new FontIcon { Glyph = "\uE946", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4), Background = PureNeutralTokens.Brush(p.Canvas), BorderBrush = PureNeutralTokens.Brush(p.Border) };
+                    ToolTipService.SetToolTip(detB, "View Host Details");
+                    detB.Click += (_, _) => RunAndClose(() => _ = ShowHostDetailsDialogAsync(captured));
+                    var edB = new Button { Content = new FontIcon { Glyph = "\uE70F", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4), Background = PureNeutralTokens.Brush(p.Canvas), BorderBrush = PureNeutralTokens.Brush(p.Border) };
+                    ToolTipService.SetToolTip(edB, "Edit Host");
+                    edB.Click += (_, _) => RunAndClose(() => _ = ShowHostEditorDialogAsync(captured));
+                    var connB = new Button
+                    {
+                        Content = new FontIcon { Glyph = "\uE768", FontSize = 10, Foreground = PureNeutralTokens.Brush(env == "production" ? "#FFFFFF" : p.PrimaryButtonFg) },
+                        Padding = new Thickness(8, 4, 8, 4),
+                        Background = PureNeutralTokens.Brush(env == "production" ? "#E5484D" : p.BrandEmerald),
+                    };
+                    ToolTipService.SetToolTip(connB, $"Connect to {lbl}");
+                    connB.Click += (_, _) => RunAndClose(() => OpenHostTab(captured));
                     btns.Children.Add(detB);
                     btns.Children.Add(edB);
                     btns.Children.Add(connB);
-                    Grid.SetColumn(btns, 2);
 
-                    row.Children.Add(badge);
+                    Grid.SetColumn(iconBox, 0);
+                    Grid.SetColumn(info, 1);
+                    Grid.SetColumn(btns, 2);
+                    row.Children.Add(iconBox);
                     row.Children.Add(info);
                     row.Children.Add(btns);
-                    resultsPanel.Children.Add(row);
+                    rowBorder.Child = row;
+                    var rowIdx = selectableRows.Count;
+                    Action invokeHost = () => RunAndClose(() => OpenHostTab(captured));
+                    rowBorder.PointerEntered += (_, _) => { selectedIdx = rowIdx; RefreshSelectionHighlight(); };
+                    rowBorder.Tapped += (_, _) => invokeHost();
+                    selectableRows.Add((rowBorder, invokeHost));
+                    resultsPanel.Children.Add(rowBorder);
                 }
             }
 
-            // Actions
-            var actions = new (string title, string shortcut, Action run)[]
+            var actions = new (string glyph, string accentHex, string title, string subtitle, string shortcut, Action run)[]
             {
-                ("New Local Shell Tab", "Ctrl+T", () => OpenLocalShellTab()),
-                ("New Host Connection…", "Ctrl+N", () => _ = ShowHostEditorDialogAsync(null)),
-                ("Import Connections…", "Ctrl+Shift+I", () => _ = ShowImportWizardDialogAsync()),
-                ("Inline AI Shell Composer", "Ctrl+Shift+K", () => _ = ShowAiComposerDialogAsync(_openTabs.FirstOrDefault(t => t.Id == _activeTabId))),
-                ("Toggle Side Panel", "Ctrl+B", () => ToggleSidebar()),
-                ("Split Active Terminal", "Ctrl+D", () => ToggleSplitOnActiveTab()),
-                ("Open Dual-Pane SFTP", "", () => OpenSftpTab(null)),
-                ("Account, Orgs & Cloud Sync…", "Ctrl+,", () => _ = ShowAccountModalAsync()),
-                (_isDarkTheme ? "Switch to Light Mode" : "Switch to Dark Mode", "", () => ToggleTheme()),
-                ("Check for Software Updates", "", () => _ = CheckForUpdatesAsync(interactive: true)),
+                ("\uE756", p.BrandEmerald, "New Local Shell", "Open an interactive ConPTY terminal tab", "Ctrl+T", () => OpenLocalShellTab()),
+                ("\uE710", p.BrandEmerald, "New Host Connection", "SSH, RDP, Mosh, Telnet, Serial, AWS SSM, or kubectl", "Ctrl+N", () => _ = ShowHostEditorDialogAsync(null)),
+                ("\uE896", p.Text, "Import Connections…", "OpenSSH, PuTTY, MobaXterm, Termius, Tabby, RDP", "Ctrl+Shift+I", () => _ = ShowImportWizardDialogAsync()),
+                ("\uE945", "#A78BFA", "AI Shell Composer", "Generate safe shell commands from natural language", "Ctrl+Shift+K", () => _ = ShowAiComposerDialogAsync(_openTabs.FirstOrDefault(t => t.Id == _activeTabId))),
+                ("\uE700", p.Text, "Toggle Side Panel", "Show or hide vaults navigation", "Ctrl+B", () => ToggleSidebar()),
+                ("\uE89F", p.Text, "Split Active Terminal", "Open or close side-by-side split pane", "Ctrl+D", () => ToggleSplitOnActiveTab()),
+                ("\uE8B7", p.Text, "Open Dual-Pane SFTP", "Transfer files between local disk and remote SSH host", "", () => OpenSftpTab(null)),
+                ("\uE77B", p.BrandEmerald, "Account & Cloud Sync", string.IsNullOrEmpty(_cachedAccountEmail) ? "Sign in to sync encrypted vaults" : _cachedAccountEmail, "", () => _ = ShowAccountModalAsync()),
+                (_isDarkTheme ? "\uE706" : "\uE708", p.Text, "Switch Appearance", _isDarkTheme ? "Currently Dark — switch to Light" : "Currently Light — switch to Dark", "", () => ToggleTheme()),
+                ("\uE895", p.Text, "Check for Software Updates", $"Installed v{AppVersion} (build {AppBuildNumber})", "", () => _ = CheckForUpdatesAsync(interactive: true)),
             };
-            var matchedActions = actions.Where(a => string.IsNullOrEmpty(q) || a.title.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+            var matchedActions = actions.Where(a => string.IsNullOrEmpty(q)
+                || a.title.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || a.subtitle.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+
             if (matchedActions.Count > 0)
             {
                 resultsPanel.Children.Add(MakeSectionLabel("ACTIONS"));
                 foreach (var act in matchedActions)
                 {
                     var capturedRun = act.run;
-                    var btn = new Button
+                    var rowBorder = new Border
                     {
-                        HorizontalAlignment = HorizontalAlignment.Stretch,
-                        HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                        Background = PureNeutralTokens.Brush(p.Panel),
-                        BorderBrush = PureNeutralTokens.Brush(p.Border),
+                        CornerRadius = new CornerRadius(7),
+                        BorderThickness = new Thickness(1),
                         Padding = new Thickness(10, 6, 10, 6),
                     };
-                    var g = new Grid();
+                    var g = new Grid { ColumnSpacing = 10 };
+                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    g.Children.Add(new TextBlock { Text = act.title, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 12.5 });
-                    var sc = new TextBlock { Text = act.shortcut, Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11 };
-                    Grid.SetColumn(sc, 1);
-                    g.Children.Add(sc);
-                    btn.Content = g;
-                    btn.Click += (_, _) => { deferredAction = capturedRun; dialog.Hide(); };
-                    resultsPanel.Children.Add(btn);
+
+                    var iconBox = new Border
+                    {
+                        Width = 26,
+                        Height = 26,
+                        CornerRadius = new CornerRadius(6),
+                        Background = PureNeutralTokens.Brush(p.Canvas),
+                        BorderBrush = PureNeutralTokens.Brush(p.Border),
+                        BorderThickness = new Thickness(1),
+                        Child = new FontIcon { Glyph = act.glyph, FontSize = 12, Foreground = PureNeutralTokens.Brush(act.accentHex) },
+                    };
+                    var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                    info.Children.Add(new TextBlock { Text = act.title, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                    info.Children.Add(new TextBlock { Text = act.subtitle, Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 10.5, TextTrimming = TextTrimming.CharacterEllipsis });
+
+                    Grid.SetColumn(iconBox, 0);
+                    Grid.SetColumn(info, 1);
+                    g.Children.Add(iconBox);
+                    g.Children.Add(info);
+                    if (!string.IsNullOrEmpty(act.shortcut))
+                    {
+                        var kbd = new Border
+                        {
+                            Background = PureNeutralTokens.Brush(p.Canvas),
+                            BorderBrush = PureNeutralTokens.Brush(p.Border),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(5),
+                            Padding = new Thickness(6, 2, 6, 2),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Child = new TextBlock { Text = act.shortcut, Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10 },
+                        };
+                        Grid.SetColumn(kbd, 2);
+                        g.Children.Add(kbd);
+                    }
+                    rowBorder.Child = g;
+                    var rowIdx = selectableRows.Count;
+                    Action invokeAct = () => RunAndClose(capturedRun);
+                    rowBorder.PointerEntered += (_, _) => { selectedIdx = rowIdx; RefreshSelectionHighlight(); };
+                    rowBorder.Tapped += (_, _) => invokeAct();
+                    selectableRows.Add((rowBorder, invokeAct));
+                    resultsPanel.Children.Add(rowBorder);
                 }
             }
+
+            if (selectableRows.Count == 0)
+            {
+                resultsPanel.Children.Add(new TextBlock { Text = "No matching hosts or commands.", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 20, 0, 20) });
+            }
+            RefreshSelectionHighlight();
         }
 
+        clearBtn.Click += (_, _) => { queryBox.Text = ""; queryBox.Focus(FocusState.Programmatic); };
         queryBox.TextChanged += (_, _) => Populate();
-        Populate();
+        queryBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                CloseFloatingOverlay();
+            }
+            else if (e.Key == VirtualKey.Down && selectableRows.Count > 0)
+            {
+                e.Handled = true;
+                selectedIdx = (selectedIdx + 1) % selectableRows.Count;
+                RefreshSelectionHighlight();
+            }
+            else if (e.Key == VirtualKey.Up && selectableRows.Count > 0)
+            {
+                e.Handled = true;
+                selectedIdx = (selectedIdx - 1 + selectableRows.Count) % selectableRows.Count;
+                RefreshSelectionHighlight();
+            }
+            else if (e.Key == VirtualKey.Enter && selectableRows.Count > 0)
+            {
+                e.Handled = true;
+                selectableRows[Math.Clamp(selectedIdx, 0, selectableRows.Count - 1)].invoke();
+            }
+        };
 
-        await ShowDialogSafeAsync(dialog);
-        deferredAction?.Invoke();
+        Populate();
+        ShowFloatingOverlay(card, null, VerticalAlignment.Top, new Thickness(0, 72, 0, 0));
+        queryBox.Focus(FocusState.Programmatic);
+        return Task.CompletedTask;
     }
 
     // ─── 2. Inline AI Shell Composer (Ctrl+Shift+K) ────────────────────────────
@@ -437,7 +696,7 @@ public sealed partial class MainWindow
         var nameBox = new TextBox { Header = "Group / Folder Name", PlaceholderText = "e.g. Production EU", Text = isEdit ? GetStr(existing!.Value, "name") : "" };
         var parentCombo = new ComboBox { Header = "Parent Folder", HorizontalAlignment = HorizontalAlignment.Stretch };
         parentCombo.Items.Add(new ComboBoxItem { Content = "(Top-level Folder)", Tag = "" });
-        var curParent = isEdit ? GetStr(existing!.Value, "parent_id") : (_activeGroupId ?? "");
+        var curParent = isEdit ? GetStr(existing!.Value, "parent_group_id", GetStr(existing!.Value, "parent_id")) : (_activeGroupId ?? "");
         var selParent = 0;
         var idx = 1;
         foreach (var g in _groups)
@@ -489,10 +748,11 @@ public sealed partial class MainWindow
         {
             ["id"] = editingId ?? Guid.NewGuid().ToString(),
             ["vault_id"] = isEdit ? GetStr(existing!.Value, "vault_id", EffectiveWriteVaultScope) : EffectiveWriteVaultScope,
-            ["parent_id"] = string.IsNullOrEmpty(pTag) ? null : pTag,
+            ["parent_group_id"] = string.IsNullOrEmpty(pTag) ? null : pTag,
             ["name"] = gName,
             ["environment"] = eTag,
             ["default_username"] = string.IsNullOrWhiteSpace(userBox.Text) ? null : userBox.Text.Trim(),
+            ["jump_chain"] = new JsonArray(),
             ["tags"] = ParseTagsArray(tagsBox.Text),
         };
 
@@ -620,10 +880,19 @@ public sealed partial class MainWindow
                 pemBox.Text = File.ReadAllText(picked);
         };
 
-        // RDP & Display
-        var domainBox = new TextBox { Header = "Windows Domain (RDP)", PlaceholderText = "CORP", Text = isEdit ? GetStr(existing!.Value, "domain") : "" };
-        var rdpTlsToggle = new ToggleSwitch { Header = "TLS Transport Security", IsOn = !isEdit || !existing!.Value.TryGetProperty("rdp_enable_tls", out var tl) || tl.ValueKind != JsonValueKind.False };
-        var rdpNlaToggle = new ToggleSwitch { Header = "CredSSP / NLA Authentication", IsOn = !isEdit || !existing!.Value.TryGetProperty("rdp_enable_nla", out var nl) || nl.ValueKind != JsonValueKind.False };
+        // RDP & Display (reads canonical nested `rdp` object with legacy fallback)
+        var initDomain = isEdit ? GetStr(existing!.Value, "domain") : "";
+        var initTls = !isEdit || !existing!.Value.TryGetProperty("rdp_enable_tls", out var tl) || tl.ValueKind != JsonValueKind.False;
+        var initNla = !isEdit || !existing!.Value.TryGetProperty("rdp_enable_nla", out var nl) || nl.ValueKind != JsonValueKind.False;
+        if (isEdit && existing!.Value.TryGetProperty("rdp", out var rdpEl) && rdpEl.ValueKind == JsonValueKind.Object)
+        {
+            if (string.IsNullOrEmpty(initDomain)) initDomain = GetStr(rdpEl, "domain");
+            if (rdpEl.TryGetProperty("enable_tls", out var rt)) initTls = rt.ValueKind != JsonValueKind.False;
+            if (rdpEl.TryGetProperty("enable_nla", out var rn)) initNla = rn.ValueKind != JsonValueKind.False;
+        }
+        var domainBox = new TextBox { Header = "Windows Domain (RDP)", PlaceholderText = "CORP", Text = initDomain };
+        var rdpTlsToggle = new ToggleSwitch { Header = "TLS Transport Security", IsOn = initTls };
+        var rdpNlaToggle = new ToggleSwitch { Header = "CredSSP / NLA Authentication", IsOn = initNla };
 
         // Jump & Safe Mode & Hooks
         var jumpBox = new TextBox { Header = "Jump / Bastion Route", PlaceholderText = "bastion.example.com", Text = isEdit ? GetStr(existing!.Value, "jump_route") : "" };
@@ -633,8 +902,8 @@ public sealed partial class MainWindow
         foreach (var sl in safeLevels) safeCombo.Items.Add(new ComboBoxItem { Content = sl.ToUpperInvariant(), Tag = sl });
         safeCombo.SelectedIndex = Math.Max(0, Array.IndexOf(safeLevels, curSafe));
 
-        var preHookBox = new TextBox { Header = "Pre-Connect Hook Script", AcceptsReturn = true, Height = 56, FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? GetStr(existing!.Value, "pre_connect_hook") : "" };
-        var postHookBox = new TextBox { Header = "Post-Disconnect Teardown Script", AcceptsReturn = true, Height = 56, FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? GetStr(existing!.Value, "post_disconnect_hook") : "" };
+        var preHookBox = new TextBox { Header = "Pre-Connect Hook Script", AcceptsReturn = true, Height = 56, FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? ExtractHookCommand(existing!.Value, "pre_connect_hook") : "" };
+        var postHookBox = new TextBox { Header = "Post-Disconnect Teardown Script", AcceptsReturn = true, Height = 56, FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? ExtractHookCommand(existing!.Value, "post_disconnect_hook") : "" };
         var tagsBox = new TextBox { Header = "Tags (comma-separated)", Text = isEdit ? JoinTags(existing!.Value) : "" };
         var notesBox = new TextBox { Header = "Notes", AcceptsReturn = true, Height = 56, Text = isEdit ? GetStr(existing!.Value, "notes") : "" };
 
@@ -755,17 +1024,30 @@ public sealed partial class MainWindow
             ["protocol"] = proto,
             ["address"] = addr,
             ["port"] = portNum,
-            ["username"] = userBox.Text?.Trim() ?? Environment.UserName,
-            ["domain"] = string.IsNullOrWhiteSpace(domainBox.Text) ? null : domainBox.Text.Trim(),
+            ["username"] = string.IsNullOrWhiteSpace(userBox.Text) ? null : userBox.Text.Trim(),
             ["environment"] = env,
             ["keychain_item_id"] = string.IsNullOrEmpty(kcId) ? null : kcId,
             ["safe_mode"] = safeLvl,
-            ["jump_route"] = string.IsNullOrWhiteSpace(jumpBox.Text) ? null : jumpBox.Text.Trim(),
-            ["pre_connect_hook"] = string.IsNullOrWhiteSpace(preHookBox.Text) ? null : preHookBox.Text.Trim(),
-            ["post_disconnect_hook"] = string.IsNullOrWhiteSpace(postHookBox.Text) ? null : postHookBox.Text.Trim(),
-            ["rdp_enable_tls"] = rdpTlsToggle.IsOn,
-            ["rdp_enable_nla"] = rdpNlaToggle.IsOn,
+            ["jump_chain"] = new JsonArray(),
+            ["agent_forwarding"] = false,
+            ["pre_connect_hook"] = string.IsNullOrWhiteSpace(preHookBox.Text) ? null : new JsonObject { ["command"] = preHookBox.Text.Trim(), ["timeout_seconds"] = 30, ["abort_on_failure"] = false },
+            ["post_disconnect_hook"] = string.IsNullOrWhiteSpace(postHookBox.Text) ? null : new JsonObject { ["command"] = postHookBox.Text.Trim(), ["timeout_seconds"] = 30, ["abort_on_failure"] = false },
+            ["rdp"] = proto == "rdp"
+                ? new JsonObject
+                {
+                    ["domain"] = string.IsNullOrWhiteSpace(domainBox.Text) ? null : domainBox.Text.Trim(),
+                    ["width"] = 1280,
+                    ["height"] = 800,
+                    ["color_depth"] = 32,
+                    ["enable_tls"] = rdpTlsToggle.IsOn,
+                    ["enable_nla"] = rdpNlaToggle.IsOn,
+                    ["allow_standard_security"] = !rdpNlaToggle.IsOn,
+                    ["clipboard_enabled"] = true,
+                    ["dynamic_resize"] = true,
+                }
+                : null,
             ["tags"] = ParseTagsArray(tagsBox.Text),
+            ["favorite"] = false,
             ["notes"] = string.IsNullOrWhiteSpace(notesBox.Text) ? null : notesBox.Text.Trim(),
         };
 
@@ -840,7 +1122,7 @@ public sealed partial class MainWindow
         var kid = GetStr(item, "id");
         var label = GetStr(item, "label", "Identity");
         var kind = GetStr(item, "kind", "password");
-        var user = GetStr(item, "username");
+        var user = GetStr(item, "default_username", GetStr(item, "username"));
         var pubKey = GetStr(item, "public_key_openssh");
         var fp = GetStr(item, "public_key_fingerprint");
         var secret = GetVaultSecret("host-secrets", $"keychain:{kid}:secret") ?? "";
@@ -919,7 +1201,7 @@ public sealed partial class MainWindow
         foreach (var k in kinds) kindCombo.Items.Add(new ComboBoxItem { Content = k.ToUpperInvariant(), Tag = k });
         kindCombo.SelectedIndex = Math.Max(0, Array.IndexOf(kinds, curKind));
 
-        var userBox = new TextBox { Header = "Default Username", Text = isEdit ? GetStr(existing!.Value, "username", Environment.UserName) : Environment.UserName };
+        var userBox = new TextBox { Header = "Default Username", Text = isEdit ? GetStr(existing!.Value, "default_username", GetStr(existing!.Value, "username", Environment.UserName)) : Environment.UserName };
         var secretBox = new TextBox
         {
             Header = "Password or Private Key (PEM)",
@@ -1002,9 +1284,10 @@ public sealed partial class MainWindow
             ["vault_id"] = isEdit ? GetStr(existing!.Value, "vault_id", EffectiveWriteVaultScope) : EffectiveWriteVaultScope,
             ["label"] = lbl,
             ["kind"] = kindTag,
-            ["username"] = userBox.Text?.Trim() ?? "",
+            ["default_username"] = string.IsNullOrWhiteSpace(userBox.Text) ? null : userBox.Text.Trim(),
             ["public_key_openssh"] = string.IsNullOrEmpty(generatedPub) ? null : generatedPub,
             ["public_key_fingerprint"] = string.IsNullOrEmpty(generatedFp) ? null : generatedFp,
+            ["hardware_backed"] = false,
         };
         var replaced = false;
         for (var i = 0; i < arr.Count; i++)
@@ -1036,9 +1319,10 @@ public sealed partial class MainWindow
         if (sshHosts.Count > 0) hostCombo.SelectedIndex = selHost;
 
         var dirCombo = new ComboBox { Header = "Forwarding Direction", HorizontalAlignment = HorizontalAlignment.Stretch };
-        string[] dirs = ["local", "remote", "dynamic"];
+        string[] dirs = ["local", "remote", "dynamic_socks5"];
         string[] dirLabels = ["Local (-L) — Local port to remote target", "Remote (-R) — Remote port to local target", "Dynamic (-D) — Local SOCKS5 proxy"];
         var curDir = isEdit ? GetStr(existing!.Value, "direction", "local").ToLowerInvariant() : "local";
+        if (curDir == "dynamic") curDir = "dynamic_socks5";
         for (var i = 0; i < dirs.Length; i++) dirCombo.Items.Add(new ComboBoxItem { Content = dirLabels[i], Tag = dirs[i] });
         dirCombo.SelectedIndex = Math.Max(0, Array.IndexOf(dirs, curDir));
 
@@ -1049,7 +1333,7 @@ public sealed partial class MainWindow
 
         void SyncDir()
         {
-            var isDyn = ((dirCombo.SelectedItem as ComboBoxItem)?.Tag as string) == "dynamic";
+            var isDyn = ((dirCombo.SelectedItem as ComboBoxItem)?.Tag as string) == "dynamic_socks5";
             targetHostBox.Visibility = isDyn ? Visibility.Collapsed : Visibility.Visible;
             targetPortBox.Visibility = isDyn ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -1079,7 +1363,8 @@ public sealed partial class MainWindow
         var dir = (dirCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "local";
         var hidTag = (hostCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         var bp = int.TryParse(bindPortBox.Text?.Trim(), out var bpv) ? bpv : 5433;
-        var tp = dir == "dynamic" ? 0 : (int.TryParse(targetPortBox.Text?.Trim(), out var tpv) ? tpv : 5432);
+        var isDynOut = dir == "dynamic_socks5";
+        var tp = isDynOut ? (int?)null : (int.TryParse(targetPortBox.Text?.Trim(), out var tpv) ? tpv : 5432);
 
         var vaultObj = LoadOrCreateVaultObject();
         var arr = vaultObj["tunnels"] as JsonArray ?? new JsonArray();
@@ -1093,8 +1378,9 @@ public sealed partial class MainWindow
             ["direction"] = dir,
             ["bind_address"] = bindAddrBox.Text?.Trim() ?? "127.0.0.1",
             ["bind_port"] = bp,
-            ["target_host"] = dir == "dynamic" ? null : (targetHostBox.Text?.Trim() ?? "127.0.0.1"),
+            ["target_host"] = isDynOut ? null : (targetHostBox.Text?.Trim() ?? "127.0.0.1"),
             ["target_port"] = tp,
+            ["auto_start"] = false,
         };
         var replaced = false;
         for (var i = 0; i < arr.Count; i++)
@@ -1150,6 +1436,7 @@ public sealed partial class MainWindow
             ["name"] = nameBox.Text.Trim(),
             ["folder"] = string.IsNullOrWhiteSpace(folderBox.Text) ? "Ops" : folderBox.Text.Trim(),
             ["body"] = bodyBox.Text.Trim(),
+            ["execute_immediately"] = false,
             ["tags"] = ParseTagsArray(tagsBox.Text),
         };
         var replaced = false;
@@ -1169,7 +1456,9 @@ public sealed partial class MainWindow
         var wid = isEdit ? GetStr(existing!.Value, "id") : Guid.NewGuid().ToString();
         string? curPrimary = null;
         string? curSecondary = null;
-        if (isEdit && existing!.Value.TryGetProperty("layout", out var lay))
+        if (isEdit && existing!.Value.TryGetProperty("root", out var rootNode))
+            ExtractWorkspaceHostIds(rootNode, ref curPrimary, ref curSecondary);
+        else if (isEdit && existing!.Value.TryGetProperty("layout", out var lay))
             ExtractWorkspaceHostIds(lay, ref curPrimary, ref curSecondary);
 
         var nameBox = new TextBox { Header = "Workspace Name", PlaceholderText = "Prod API + DB Split", Text = isEdit ? GetStr(existing!.Value, "name") : "" };
@@ -1210,17 +1499,16 @@ public sealed partial class MainWindow
 
         var h1 = (p1Combo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         var h2 = (p2Combo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
-        JsonNode layoutNode = string.IsNullOrEmpty(h2)
-            ? new JsonObject { ["Leaf"] = new JsonObject { ["host_id"] = h1 } }
+        JsonNode leaf0 = new JsonObject { ["node"] = "leaf", ["pane_id"] = "p0", ["host_id"] = string.IsNullOrEmpty(h1) ? null : h1, ["initial_cwd"] = null };
+        JsonNode rootNodeOut = string.IsNullOrEmpty(h2)
+            ? leaf0
             : new JsonObject
             {
-                ["Split"] = new JsonObject
-                {
-                    ["axis"] = "vertical",
-                    ["ratio"] = 0.5,
-                    ["first"] = new JsonObject { ["Leaf"] = new JsonObject { ["host_id"] = h1 } },
-                    ["second"] = new JsonObject { ["Leaf"] = new JsonObject { ["host_id"] = h2 } },
-                }
+                ["node"] = "split",
+                ["axis"] = "vertical",
+                ["ratio_bps"] = 5000,
+                ["first"] = leaf0,
+                ["second"] = new JsonObject { ["node"] = "leaf", ["pane_id"] = "p1", ["host_id"] = h2 == "__local_pty__" ? null : h2, ["initial_cwd"] = null },
             };
 
         var vaultObj = LoadOrCreateVaultObject();
@@ -1231,7 +1519,8 @@ public sealed partial class MainWindow
             ["id"] = wid,
             ["vault_id"] = EffectiveWriteVaultScope,
             ["name"] = nameBox.Text.Trim(),
-            ["layout"] = layoutNode,
+            ["root"] = rootNodeOut,
+            ["auto_start_tunnel_ids"] = new JsonArray(),
         };
         var replaced = false;
         for (var i = 0; i < arr.Count; i++)
@@ -1441,78 +1730,176 @@ public sealed partial class MainWindow
         ShowToast($"Imported {addedH} host(s), {addedG} group(s), {addedT} tunnel(s)");
     }
 
-    // ─── 12. Account, OAuth2 PKCE Loopback & Self-Hosted Modal (Ctrl+,) ────────
-    private async Task ShowAccountModalAsync()
+    // ─── 12. Floating Account & Sign-In Modal (1:1 macOS AccountModal — brand mark, Google G icon, top-right ×, ZERO "Done" footer!) ───
+    private Task ShowAccountModalAsync()
     {
         var p = CurrentPalette;
-        var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
         var signedIn = !string.IsNullOrWhiteSpace(_accessToken);
-        var statusLine = new TextBlock { Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        var statusLine = new TextBlock { Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 12, TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center };
         CancellationTokenSource? oauthCts = null;
 
-        var dialog = new ContentDialog
+        var card = new Border
         {
-            Title = signedIn ? "TermBase Account & Sync" : "Sign in to TermBase",
-            Content = panel,
-            CloseButtonText = "Done",
+            Width = signedIn ? 460 : 420,
+            Background = PureNeutralTokens.Brush(p.Panel),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(24, 22, 24, 20),
+            Shadow = new ThemeShadow(),
         };
+
+        var hostGrid = new Grid();
+        var panel = new StackPanel { Spacing = 14 };
+
+        // Subtle top-right × close button (1:1 macOS TBModalCloseButton)
+        var closeBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 11, Foreground = PureNeutralTokens.Brush(p.Muted) },
+            Background = PureNeutralTokens.Brush(p.Canvas),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            Width = 28,
+            Height = 28,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(14),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        ToolTipService.SetToolTip(closeBtn, "Close (Esc)");
+        closeBtn.Click += (_, _) => CloseFloatingOverlay();
 
         if (signedIn)
         {
-            panel.Children.Add(new Border
+            var initials = string.IsNullOrWhiteSpace(_cachedAccountEmail) ? "TB" : _cachedAccountEmail[..Math.Min(2, _cachedAccountEmail.Length)].ToUpperInvariant();
+            var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 0, 32, 0) };
+            headerRow.Children.Add(new Border
             {
-                Background = PureNeutralTokens.Brush(p.Zebra),
+                Width = 44,
+                Height = 44,
+                CornerRadius = new CornerRadius(22),
+                Background = PureNeutralTokens.Brush("#2422C55E"),
+                BorderBrush = PureNeutralTokens.Brush("#7322C55E"),
+                BorderThickness = new Thickness(1.5),
+                Child = new TextBlock { Text = initials, Foreground = PureNeutralTokens.Brush(p.BrandEmerald), FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            });
+            var titleStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            var nameBadgeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+            nameBadgeRow.Children.Add(new TextBlock { Text = "TermBase Account", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 15.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+            nameBadgeRow.Children.Add(new Border
+            {
+                Background = PureNeutralTokens.Brush("#2422C55E"),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(7, 2, 7, 2),
+                Child = new TextBlock { Text = "● Synced", Foreground = PureNeutralTokens.Brush(p.BrandEmerald), FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+            });
+            titleStack.Children.Add(nameBadgeRow);
+            titleStack.Children.Add(new TextBlock { Text = string.IsNullOrEmpty(_cachedAccountEmail) ? "Signed In" : _cachedAccountEmail, Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5 });
+            headerRow.Children.Add(titleStack);
+            panel.Children.Add(headerRow);
+
+            // 3-Column Metrics Strip (matching macOS signedInBody 1:1)
+            var metrics = new Grid { ColumnSpacing = 8 };
+            metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            metrics.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            Border MakeStatTile(string glyph, string val, string label) => new()
+            {
+                Background = PureNeutralTokens.Brush(p.Canvas),
                 BorderBrush = PureNeutralTokens.Brush(p.Border),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(12),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(10, 8, 10, 8),
                 Child = new StackPanel
                 {
-                    Spacing = 4,
+                    Spacing = 2,
                     Children =
                     {
-                        new TextBlock { Text = string.IsNullOrEmpty(_cachedAccountEmail) ? "Signed In" : _cachedAccountEmail, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Bold },
-                        new TextBlock { Text = $"Server: {_serverOrigin}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11 },
-                        new TextBlock { Text = $"{_orgs.Count} organization(s) · {_teams.Count} team(s) · {_invitations.Count} pending invite(s)", Foreground = PureNeutralTokens.Brush(p.BrandEmerald), FontSize = 11.5 },
+                        new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { new FontIcon { Glyph = glyph, FontSize = 11, Foreground = PureNeutralTokens.Brush(p.BrandEmerald) }, new TextBlock { Text = label, Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 10.5 } } },
+                        new TextBlock { Text = val, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Bold },
                     }
                 }
-            });
+            };
+            var m0 = MakeStatTile("\uE731", _orgs.Count.ToString(), "Orgs");
+            var m1 = MakeStatTile("\uE716", _teams.Count.ToString(), "Teams");
+            var m2 = MakeStatTile("\uE753", _serverOrigin.Contains("api.termbase.app", StringComparison.OrdinalIgnoreCase) ? "Cloud" : "Self-Hosted", "Server");
+            Grid.SetColumn(m0, 0); Grid.SetColumn(m1, 1); Grid.SetColumn(m2, 2);
+            metrics.Children.Add(m0); metrics.Children.Add(m1); metrics.Children.Add(m2);
+            panel.Children.Add(metrics);
 
-            var syncBtn = new Button { Content = "Sync Vaults & Organizations Now", HorizontalAlignment = HorizontalAlignment.Stretch, Background = PureNeutralTokens.Brush(p.BrandEmerald), Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
-            syncBtn.Click += async (_, _) => { dialog.Hide(); await RefreshCloudWorkspaceAsync(); };
-
+            // Grouped Action Rows
+            var groupBox = new Border
+            {
+                Background = PureNeutralTokens.Brush(p.Canvas),
+                BorderBrush = PureNeutralTokens.Brush(p.Border),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+            };
+            var groupList = new StackPanel();
+            Button MakeActionRow(string glyph, string title, bool danger, Action onClick)
+            {
+                var fg = danger ? "#E5484D" : p.Text;
+                var b = new Button
+                {
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                    BorderThickness = new Thickness(0),
+                    Padding = new Thickness(12, 9, 12, 9),
+                };
+                var rg = new Grid { ColumnSpacing = 10 };
+                rg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rg.Children.Add(new FontIcon { Glyph = glyph, FontSize = 13, Foreground = PureNeutralTokens.Brush(danger ? "#E5484D" : p.BrandEmerald) });
+                var t = new TextBlock { Text = title, Foreground = PureNeutralTokens.Brush(fg), FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+                var ch = new FontIcon { Glyph = "\uE76C", FontSize = 10, Foreground = PureNeutralTokens.Brush(p.Muted), VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(t, 1); Grid.SetColumn(ch, 2);
+                rg.Children.Add(t); rg.Children.Add(ch);
+                b.Content = rg;
+                b.Click += (_, _) => onClick();
+                return b;
+            }
+            groupList.Children.Add(MakeActionRow("\uE895", "Sync Vaults & Organizations Now", false, () => { CloseFloatingOverlay(); _ = RefreshCloudWorkspaceAsync(); }));
+            groupList.Children.Add(new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border) });
             var portalUrl = _serverOrigin.Contains("api.termbase.app", StringComparison.OrdinalIgnoreCase) ? "https://account.termbase.app" : _serverOrigin.TrimEnd('/');
-            var portalBtn = new Button { Content = "Open Web Account Portal ↗", HorizontalAlignment = HorizontalAlignment.Stretch };
-            portalBtn.Click += async (_, _) => { if (Uri.TryCreate(portalUrl, UriKind.Absolute, out var u)) await Windows.System.Launcher.LaunchUriAsync(u); };
-
-            var signOutBtn = new Button { Content = "Sign Out", HorizontalAlignment = HorizontalAlignment.Stretch, Foreground = PureNeutralTokens.Brush("#E5484D") };
-            signOutBtn.Click += (_, _) => { dialog.Hide(); SignOutAccount(); };
-
-            panel.Children.Add(syncBtn);
-            panel.Children.Add(portalBtn);
-            panel.Children.Add(signOutBtn);
+            groupList.Children.Add(MakeActionRow("\uE8A7", "Open Web Account Portal", false, () => { if (Uri.TryCreate(portalUrl, UriKind.Absolute, out var u)) _ = Windows.System.Launcher.LaunchUriAsync(u); }));
+            groupList.Children.Add(new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border) });
+            groupList.Children.Add(MakeActionRow("\uF3B1", "Sign Out", true, () => { CloseFloatingOverlay(); SignOutAccount(); }));
+            groupBox.Child = groupList;
+            panel.Children.Add(groupBox);
         }
         else
         {
-            panel.Children.Add(new TextBlock
+            // Centered Brand Hero (1:1 macOS signedOutBody: 48px TermBase App Mark + bold title + centered subtitle)
+            var hero = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 2) };
+            var mark = BuildTermBaseAppMark(48);
+            if (mark is FrameworkElement mfe) mfe.HorizontalAlignment = HorizontalAlignment.Center;
+            hero.Children.Add(mark);
+            hero.Children.Add(new TextBlock { Text = "Sign in to TermBase", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Center });
+            hero.Children.Add(new TextBlock
             {
-                Text = "Sync encrypted hosts, SSH keys, and team vaults across macOS, Linux, and Windows.",
+                Text = "Sync encrypted hosts, SSH keys, and team vaults across all your devices.",
                 Foreground = PureNeutralTokens.Brush(p.Muted),
                 FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                MaxWidth = 340,
             });
+            panel.Children.Add(hero);
 
             async Task RunPkceAsync(string? prov)
             {
                 oauthCts?.Cancel();
                 oauthCts = new CancellationTokenSource();
                 statusLine.Text = "Waiting for sign-in in your browser…";
+                statusLine.Visibility = Visibility.Visible;
                 var res = await OAuthLoopbackService.SignInInteractiveAsync(_serverOrigin, prov, oauthCts.Token);
                 if (res.Ok && !string.IsNullOrWhiteSpace(res.AccessToken))
                 {
                     _accessToken = res.AccessToken;
                     SetVaultSecret("cloud", "oauth-access-token", res.AccessToken);
-                    dialog.Hide();
+                    CloseFloatingOverlay();
                     await RefreshCloudWorkspaceAsync();
                     ShowToast("Signed in to TermBase");
                 }
@@ -1522,32 +1909,71 @@ public sealed partial class MainWindow
                 }
             }
 
+            // Continue with Google (authentic 4-color Google "G" SVG mark!)
+            var googleInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            googleInner.Children.Add(BuildGoogleLogoMark(16));
+            googleInner.Children.Add(new TextBlock { Text = "Continue with Google", Foreground = PureNeutralTokens.Brush("#141414"), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
             var googleBtn = new Button
             {
-                Content = "Continue with Google",
+                Content = googleInner,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Height = 36,
+                Height = 40,
                 Background = PureNeutralTokens.Brush("#F5F5F5"),
-                Foreground = PureNeutralTokens.Brush("#111111"),
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                CornerRadius = new CornerRadius(7),
+                BorderBrush = PureNeutralTokens.Brush(_isDarkTheme ? "#F5F5F5" : p.Border),
+                CornerRadius = new CornerRadius(9),
             };
             googleBtn.Click += async (_, _) => await RunPkceAsync("google");
 
+            // ─── or ─── divider
+            var orGrid = new Grid { ColumnSpacing = 10, Margin = new Thickness(0, 2, 0, 2) };
+            orGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            orGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            orGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            orGrid.Children.Add(new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border), VerticalAlignment = VerticalAlignment.Center });
+            var orTxt = new TextBlock { Text = "or", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11 };
+            var orR = new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(orTxt, 1); Grid.SetColumn(orR, 2);
+            orGrid.Children.Add(orTxt); orGrid.Children.Add(orR);
+
+            // Continue with Email or Passkey (emerald envelope icon + right arrow)
+            var emailGrid = new Grid { ColumnSpacing = 10 };
+            emailGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            emailGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            emailGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            emailGrid.Children.Add(new FontIcon { Glyph = "\uE715", FontSize = 13, Foreground = PureNeutralTokens.Brush(p.BrandEmerald), VerticalAlignment = VerticalAlignment.Center });
+            var emailTxt = new TextBlock { Text = "Continue with Email or Passkey", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            var emailArr = new FontIcon { Glyph = "\uE72A", FontSize = 11, Foreground = PureNeutralTokens.Brush(p.Muted), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(emailTxt, 1); Grid.SetColumn(emailArr, 2);
+            emailGrid.Children.Add(emailTxt); emailGrid.Children.Add(emailArr);
             var emailBtn = new Button
             {
-                Content = "Continue with Email or Passkey  →",
+                Content = emailGrid,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Height = 36,
-                Background = PureNeutralTokens.Brush(p.Panel),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Height = 40,
+                Padding = new Thickness(14, 0, 14, 0),
+                Background = PureNeutralTokens.Brush(p.Canvas),
                 BorderBrush = PureNeutralTokens.Brush(p.Border),
-                Foreground = PureNeutralTokens.Brush(p.Text),
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                CornerRadius = new CornerRadius(7),
+                CornerRadius = new CornerRadius(9),
             };
             emailBtn.Click += async (_, _) => await RunPkceAsync(null);
 
-            var tokenBox = new PasswordBox { PlaceholderText = "Paste desktop token from account.termbase.app…" };
+            // Create free account link
+            var regRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, HorizontalAlignment = HorizontalAlignment.Center };
+            regRow.Children.Add(new TextBlock { Text = "New to TermBase?", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+            var regLink = new HyperlinkButton
+            {
+                Content = "Create a free account",
+                NavigateUri = new Uri("https://account.termbase.app/?mode=register"),
+                Foreground = PureNeutralTokens.Brush(p.BrandEmerald),
+                FontSize = 11.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Padding = new Thickness(0),
+            };
+            regRow.Children.Add(regLink);
+
+            // Collapsible Desktop Token fallback (with key icon)
+            var tokenBox = new PasswordBox { PlaceholderText = "Paste bearer token from account.termbase.app…" };
             var tokenBtn = new Button { Content = "Connect Token & Sync", Background = PureNeutralTokens.Brush(p.BrandEmerald), Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
             tokenBtn.Click += async (_, _) =>
             {
@@ -1555,21 +1981,27 @@ public sealed partial class MainWindow
                 if (string.IsNullOrEmpty(tok)) return;
                 _accessToken = tok;
                 SetVaultSecret("cloud", "oauth-access-token", tok);
-                dialog.Hide();
+                CloseFloatingOverlay();
                 await RefreshCloudWorkspaceAsync();
             };
-            var tokenExp = new Expander { Header = "Paste desktop token from web portal", HorizontalAlignment = HorizontalAlignment.Stretch, Content = new StackPanel { Spacing = 8, Children = { tokenBox, tokenBtn } } };
+            var tokenHdr = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            tokenHdr.Children.Add(new FontIcon { Glyph = "\uE8D7", FontSize = 12, Foreground = PureNeutralTokens.Brush(p.Muted) });
+            tokenHdr.Children.Add(new TextBlock { Text = "Paste desktop token from web portal", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 12 });
+            var tokenExp = new Expander { Header = tokenHdr, HorizontalAlignment = HorizontalAlignment.Stretch, Content = new StackPanel { Spacing = 8, Children = { tokenBox, tokenBtn } } };
 
+            statusLine.Visibility = Visibility.Collapsed;
             panel.Children.Add(googleBtn);
+            panel.Children.Add(orGrid);
             panel.Children.Add(emailBtn);
+            panel.Children.Add(regRow);
             panel.Children.Add(statusLine);
             panel.Children.Add(tokenExp);
         }
 
-        // Self-hosted server selector (always available)
+        // Self-hosted server selector (with server icon)
         var originBox = new TextBox { PlaceholderText = "https://termbase.company.internal", Text = _serverOrigin };
         var originBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var applyOriginBtn = new Button { Content = "Use Server", Background = PureNeutralTokens.Brush(p.BrandEmerald), Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg) };
+        var applyOriginBtn = new Button { Content = "Use Server", Background = PureNeutralTokens.Brush(p.BrandEmerald), Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         applyOriginBtn.Click += (_, _) =>
         {
             var c = originBox.Text?.Trim().TrimEnd('/') ?? "";
@@ -1590,10 +2022,23 @@ public sealed partial class MainWindow
         };
         originBtns.Children.Add(applyOriginBtn);
         originBtns.Children.Add(resetOriginBtn);
-        panel.Children.Add(new Expander { Header = "Self-hosted server", HorizontalAlignment = HorizontalAlignment.Stretch, Content = new StackPanel { Spacing = 8, Children = { originBox, originBtns } } });
+        var shHdr = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        shHdr.Children.Add(new FontIcon { Glyph = "\uE968", FontSize = 12, Foreground = PureNeutralTokens.Brush(p.Muted) });
+        shHdr.Children.Add(new TextBlock { Text = "Self-hosted server", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 12 });
+        panel.Children.Add(new Expander { Header = shHdr, HorizontalAlignment = HorizontalAlignment.Stretch, Content = new StackPanel { Spacing = 8, Children = { originBox, originBtns } } });
 
-        await ShowDialogSafeAsync(dialog);
-        oauthCts?.Cancel();
+        // Brand E2EE Footer (lock icon + "End-to-end encrypted · Built by Pixel Haven")
+        var brandFooter = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0) };
+        brandFooter.Children.Add(new FontIcon { Glyph = "\uE72E", FontSize = 10.5, Foreground = PureNeutralTokens.Brush(p.BrandEmerald) });
+        brandFooter.Children.Add(new TextBlock { Text = "End-to-end encrypted · Built by Pixel Haven", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11 });
+        panel.Children.Add(brandFooter);
+
+        hostGrid.Children.Add(panel);
+        hostGrid.Children.Add(closeBtn);
+        card.Child = hostGrid;
+
+        ShowFloatingOverlay(card, () => oauthCts?.Cancel());
+        return Task.CompletedTask;
     }
 
     // ─── Helper: FileOpenPicker & Detail Rows ──────────────────────────────────

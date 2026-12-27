@@ -188,6 +188,8 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           $ErrorActionPreference = "Stop"
           $stage = Join-Path $env:RUNNER_TEMP "termbase-win"
@@ -359,6 +361,22 @@ jobs:
             Write-Error "Inno Setup compiler (ISCC.exe) not found!"
             exit 1
           }
+          # Optional Authenticode signing of TermBase.exe (when WINDOWS_CERT_PFX_B64 is configured)
+          $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\x64\\" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          $pfxPath = $null
+          if ($env:WINDOWS_CERT_PFX_B64 -and $signtool) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP "termbase-win-sign.pfx"
+            [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
+            Write-Host "Authenticode-signing TermBase.exe with $($signtool.FullName)"
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Join-Path $appDir "TermBase.exe")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "WINDOWS_CERT_PFX_B64 not set; Windows binaries will be unsigned (configure Azure Trusted Signing or a code-signing PFX to clear SmartScreen)."
+          }
+
           Write-Host "Building Windows installer with $iscc"
           & $iscc `
             "/DMyAppVersion=$env:VERSION" `
@@ -373,6 +391,13 @@ jobs:
           if (-not (Test-Path $setupExe) -or (Get-Item $setupExe).Length -lt 10000000) {
             Write-Error "Missing or suspiciously small Windows installer: $setupExe"
             exit 1
+          }
+
+          if ($pfxPath -and (Test-Path $pfxPath) -and $signtool) {
+            Write-Host "Authenticode-signing installer $setupExe"
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $setupExe
+            Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
           # Build portable desktop zip and standalone CLI zip

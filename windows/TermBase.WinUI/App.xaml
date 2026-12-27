@@ -9,6 +9,19 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- Override Windows user accent (e.g. orange) with pure TermBase Emerald (#22C55E) -->
+            <Color x:Key="SystemAccentColor">#FF22C55E</Color>
+            <Color x:Key="SystemAccentColorLight1">#FF34D399</Color>
+            <Color x:Key="SystemAccentColorLight2">#FF4ADE80</Color>
+            <Color x:Key="SystemAccentColorLight3">#FF86EFAC</Color>
+            <Color x:Key="SystemAccentColorDark1">#FF16A34A</Color>
+            <Color x:Key="SystemAccentColorDark2">#FF15803D</Color>
+            <Color x:Key="SystemAccentColorDark3">#FF166534</Color>
+            <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#22C55E" />
+            <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#4A4A4A" />
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#22C55E" />
+            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#22C55E" />
+            <SolidColorBrush x:Key="ControlStrongStrokeColorDefaultBrush" Color="#22C55E" />
         </ResourceDictionary>
     </Application.Resources>
 </Application>

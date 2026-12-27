@@ -160,32 +160,148 @@ echo "Generated ${OUT_DIR}/TermBase.icns ($(wc -c < "${OUT_DIR}/TermBase.icns") 
 cp "${ICONSET}/icon_256x256.png" "${OUT_DIR}/TermBase-256.png"
 cp "${ICONSET}/icon_512x512.png" "${OUT_DIR}/TermBase-512.png"
 
-# Generate multi-resolution Windows .ico (16, 24, 32, 48, 64, 128, 256)
+# Generate multi-resolution Windows .ico (16, 24, 32, 48, 64, 128 as true 32-bit BGRA BMP DIBs + 256 as PNG)
+# Standard Windows Shell / Explorer / Inno Setup / LoadImageW require uncompressed 32-bit DIBs for < 256px!
 ICO_DIR="${TMP_DIR}/ico-pngs"
 mkdir -p "${ICO_DIR}"
 for px in 16 24 32 48 64 128 256; do
   "${RENDER_BIN}" "${SVG_SRC}" "${ICO_DIR}/${px}.png" "${px}"
 done
 
-python3 - "${ICO_DIR}" "${OUT_DIR}/TermBase.ico" <<'PY'
-import pathlib, struct, sys
+ICO_GEN_SRC="${TMP_DIR}/make_ico.swift"
+ICO_GEN_BIN="${TMP_DIR}/make_ico"
+cat > "${ICO_GEN_SRC}" <<'SWIFT'
+import AppKit
+import Foundation
 
-ico_dir = pathlib.Path(sys.argv[1])
-out_path = pathlib.Path(sys.argv[2])
-sizes = [16, 24, 32, 48, 64, 128, 256]
-images = [(sz, (ico_dir / f"{sz}.png").read_bytes()) for sz in sizes]
+guard CommandLine.arguments.count == 3 else {
+    fputs("usage: make_ico <png_dir> <out.ico>\n", stderr)
+    exit(2)
+}
+let pngDir = URL(fileURLWithPath: CommandLine.arguments[1])
+let outURL = URL(fileURLWithPath: CommandLine.arguments[2])
+let sizes = [16, 24, 32, 48, 64, 128, 256]
 
-header = struct.pack("<HHH", 0, 1, len(images))
-offset = 6 + 16 * len(images)
-entries = bytearray()
-payload = bytearray()
-for sz, data in images:
-    dim = 0 if sz >= 256 else sz
-    entries += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(data), offset)
-    payload += data
-    offset += len(data)
+func appendLE16(_ d: inout Data, _ v: UInt16) {
+    var x = v.littleEndian
+    d.append(Data(bytes: &x, count: 2))
+}
+func appendLE32(_ d: inout Data, _ v: UInt32) {
+    var x = v.littleEndian
+    d.append(Data(bytes: &x, count: 4))
+}
 
-out_path.write_bytes(header + entries + payload)
-PY
+func makeDib32(from pngURL: URL, size: Int) -> Data {
+    guard let img = NSImage(contentsOf: pngURL),
+          let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: size,
+            pixelsHigh: size,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: size * 4,
+            bitsPerPixel: 32
+          ) else {
+        fputs("error: failed to decode \(pngURL.path)\n", stderr)
+        exit(1)
+    }
+    rep.size = NSSize(width: size, height: size)
+    NSGraphicsContext.saveGraphicsState()
+    if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+        NSGraphicsContext.current = ctx
+        ctx.imageInterpolation = .high
+        NSColor.clear.set()
+        NSRect(x: 0, y: 0, width: size, height: size).fill()
+        img.draw(in: NSRect(x: 0, y: 0, width: size, height: size), from: .zero, operation: .sourceOver, fraction: 1.0)
+    }
+    NSGraphicsContext.restoreGraphicsState()
+
+    // BITMAPINFOHEADER (40 bytes) + bottom-up BGRA XOR mask + bottom-up 1bpp AND mask
+    let xorSize = size * size * 4
+    let andStride = ((size + 31) / 32) * 4
+    let andSize = andStride * size
+
+    var dib = Data(capacity: 40 + xorSize + andSize)
+    appendLE32(&dib, 40)                      // biSize
+    appendLE32(&dib, UInt32(size))            // biWidth
+    appendLE32(&dib, UInt32(size * 2))        // biHeight (XOR + AND)
+    appendLE16(&dib, 1)                       // biPlanes
+    appendLE16(&dib, 32)                      // biBitCount
+    appendLE32(&dib, 0)                       // biCompression (BI_RGB)
+    appendLE32(&dib, UInt32(xorSize + andSize)) // biSizeImage
+    appendLE32(&dib, 0)                       // biXPelsPerMeter
+    appendLE32(&dib, 0)                       // biYPelsPerMeter
+    appendLE32(&dib, 0)                       // biClrUsed
+    appendLE32(&dib, 0)                       // biClrImportant
+
+    // Bottom-up unpremultiplied BGRA pixels
+    let ptr = rep.bitmapData!
+    let bpr = rep.bytesPerRow
+    var andMask = Data(count: andSize)
+
+    for row in (0..<size).reversed() {
+        let andRow = (size - 1 - row) * andStride
+        for col in 0..<size {
+            let off = row * bpr + col * 4
+            let pr = ptr[off]
+            let pg = ptr[off + 1]
+            let pb = ptr[off + 2]
+            let a = ptr[off + 3]
+            // Unpremultiply RGB for clean Windows alpha blending
+            let r: UInt8 = a > 0 ? UInt8(min(255, (Int(pr) * 255) / Int(a))) : 0
+            let g: UInt8 = a > 0 ? UInt8(min(255, (Int(pg) * 255) / Int(a))) : 0
+            let b: UInt8 = a > 0 ? UInt8(min(255, (Int(pb) * 255) / Int(a))) : 0
+            dib.append(b)
+            dib.append(g)
+            dib.append(r)
+            dib.append(a)
+            if a == 0 {
+                andMask[andRow + (col / 8)] |= UInt8(0x80 >> (col % 8))
+            }
+        }
+    }
+    dib.append(andMask)
+    return dib
+}
+
+var frames: [(Int, Data)] = []
+for sz in sizes {
+    let url = pngDir.appendingPathComponent("\(sz).png")
+    if sz >= 256 {
+        frames.append((sz, try! Data(contentsOf: url)))
+    } else {
+        frames.append((sz, makeDib32(from: url, size: sz)))
+    }
+}
+
+var ico = Data()
+appendLE16(&ico, 0)
+appendLE16(&ico, 1)
+appendLE16(&ico, UInt16(frames.count))
+
+var offset = UInt32(6 + 16 * frames.count)
+for (sz, payload) in frames {
+    let dim: UInt8 = sz >= 256 ? 0 : UInt8(sz)
+    ico.append(dim)
+    ico.append(dim)
+    ico.append(0)
+    ico.append(0)
+    appendLE16(&ico, 1)
+    appendLE16(&ico, 32)
+    appendLE32(&ico, UInt32(payload.count))
+    appendLE32(&ico, offset)
+    offset += UInt32(payload.count)
+}
+for (_, payload) in frames {
+    ico.append(payload)
+}
+try! ico.write(to: outURL)
+SWIFT
+
+swiftc -O -framework AppKit "${ICO_GEN_SRC}" -o "${ICO_GEN_BIN}"
+"${ICO_GEN_BIN}" "${ICO_DIR}" "${OUT_DIR}/TermBase.ico"
 echo "Generated ${OUT_DIR}/TermBase.ico ($(wc -c < "${OUT_DIR}/TermBase.ico") bytes)"
 echo "Generated ${OUT_DIR}/TermBase-256.png and ${OUT_DIR}/TermBase-512.png"

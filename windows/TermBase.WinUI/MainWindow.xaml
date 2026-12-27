@@ -15,6 +15,7 @@
       <KeyboardAccelerator Key="D" Modifiers="Control" Invoked="OnAccelSplitTab" />
       <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="OnAccelVaultsTab" />
       <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="OnAccelCloseTab" />
+      <KeyboardAccelerator Key="Escape" Invoked="OnAccelEscape" />
     </Grid.KeyboardAccelerators>
 
     <Grid.RowDefinitions>
@@ -109,8 +110,20 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <Border Grid.Column="0" Width="26" Height="26" CornerRadius="6" Background="#191919" BorderBrush="#333333" BorderThickness="1" Margin="0,0,8,0">
-                <TextBlock Text="&gt;_" Foreground="#22C55E" FontFamily="Cascadia Mono, Consolas" FontSize="11" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+              <!-- Authentic TermBase App Mark (matching macOS TBTerminalAppMark 1:1) -->
+              <Border Grid.Column="0" Width="28" Height="28" CornerRadius="7" BorderBrush="#7322C55E" BorderThickness="1.2" Margin="0,0,8,0">
+                <Border.Background>
+                  <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#292929" Offset="0" />
+                    <GradientStop Color="#1A1A1A" Offset="1" />
+                  </LinearGradientBrush>
+                </Border.Background>
+                <Viewbox Width="16" Height="16">
+                  <Canvas Width="24" Height="24">
+                    <Path Data="M4.5,6.5 L11.5,12 L4.5,17.5" Stroke="#22C55E" StrokeThickness="2.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" />
+                    <Rectangle Canvas.Left="13" Canvas.Top="15.2" Width="7" Height="2.6" RadiusX="1.2" RadiusY="1.2" Fill="#EBEBEB" />
+                  </Canvas>
+                </Viewbox>
               </Border>
               <StackPanel Grid.Column="1" VerticalAlignment="Center">
                 <TextBlock x:Name="BrandTitleText" Text="TermBase" Foreground="#E5E5E5" FontSize="13.5" FontWeight="Bold" />
@@ -206,7 +219,7 @@
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
               <Button Grid.Column="0" Click="OnCheckUpdatesClick" Background="Transparent" BorderThickness="0" Padding="2,1" HorizontalAlignment="Left">
-                <TextBlock x:Name="OtaStatusText" Text="v0.1.0 · b13" Foreground="#8E8E8E" FontSize="10" FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <TextBlock x:Name="OtaStatusText" Text="v0.1.0 · b14" Foreground="#8E8E8E" FontSize="10" FontFamily="Cascadia Mono, Consolas" VerticalAlignment="Center" TextWrapping="Wrap" />
               </Button>
               <Button Grid.Column="1" Click="OnCheckUpdatesClick" ToolTipService.ToolTip="Check for Software Updates" Background="Transparent" Foreground="#8E8E8E" Width="24" Height="22" Padding="0">
                 <FontIcon Glyph="&#xE895;" FontSize="11" />
@@ -263,6 +276,11 @@
         <!-- Active Open Session Tab Container (Terminal / Split Terminal / RDP / SFTP Tab / Port Forwarding Tab) -->
         <Grid x:Name="ActiveSessionContainer" Visibility="Collapsed" />
       </Grid>
+    </Grid>
+
+    <!-- Frameless Floating Modal Backdrop (Command Palette & Account Modal — 1:1 macOS Spotlight/Card UX, NO ContentDialog footer!) -->
+    <Grid x:Name="ModalOverlayBackdrop" Grid.RowSpan="3" Visibility="Collapsed" Background="#A6000000" PointerPressed="OnModalBackdropPressed">
+      <Border x:Name="ModalOverlayHost" HorizontalAlignment="Center" VerticalAlignment="Center" PointerPressed="OnModalHostPointerPressed" />
     </Grid>
   </Grid>
 </Window>

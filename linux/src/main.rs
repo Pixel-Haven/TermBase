@@ -2424,7 +2424,7 @@ fn launch_gtk_app() -> ExitCode {
                 let addr_e = gtk4::Entry::new();
                 let serial_hint = tb_serial::list_ports()
                     .ok()
-                    .and_then(|p| p.into_iter().next().map(|sp| sp.path))
+                    .and_then(|p| p.into_iter().next().map(|sp| sp.port_name))
                     .unwrap_or_else(|| "/dev/ttyUSB0".to_owned());
                 addr_e.set_placeholder_text(Some(&format!(
                     "Host / IP / Serial port (e.g. {serial_hint})"

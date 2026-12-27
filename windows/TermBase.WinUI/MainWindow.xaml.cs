@@ -1066,22 +1066,27 @@ public sealed partial class MainWindow : Window
         card.DragStarting += (_, args) => { args.Data.SetText($"termbase-host:{hid}"); args.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Copy; };
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        var detB = new Button { Content = "ⓘ", ToolTipService.ToolTip = "View Details", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        var detB = new Button { Content = "ⓘ", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        ToolTipService.SetToolTip(detB, "View Details");
         detB.Click += async (_, _) => await ShowHostDetailsDialogAsync(captured);
-        var edB = new Button { Content = "✎", ToolTipService.ToolTip = "Edit", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        var edB = new Button { Content = "✎", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        ToolTipService.SetToolTip(edB, "Edit");
         edB.Click += async (_, _) => await ShowHostEditorDialogAsync(captured);
-        var dupB = new Button { Content = "❐", ToolTipService.ToolTip = "Duplicate", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        var dupB = new Button { Content = "❐", Padding = new Thickness(6, 3, 6, 3), FontSize = 11 };
+        ToolTipService.SetToolTip(dupB, "Duplicate");
         dupB.Click += (_, _) => DuplicateHost(hid, null, useSourceGroup: true);
         actions.Children.Add(detB);
         actions.Children.Add(edB);
         actions.Children.Add(dupB);
         if (proto == "ssh")
         {
-            var sftpB = new Button { Content = "SFTP", ToolTipService.ToolTip = "Open Dual-Pane SFTP", Padding = new Thickness(6, 3, 6, 3), FontSize = 10.5 };
+            var sftpB = new Button { Content = "SFTP", Padding = new Thickness(6, 3, 6, 3), FontSize = 10.5 };
+            ToolTipService.SetToolTip(sftpB, "Open Dual-Pane SFTP");
             sftpB.Click += (_, _) => OpenSftpTab(hid);
             actions.Children.Add(sftpB);
         }
-        var delB = new Button { Content = "🗑", ToolTipService.ToolTip = "Delete", Padding = new Thickness(6, 3, 6, 3), FontSize = 11, Foreground = PureNeutralTokens.Brush("#E5484D") };
+        var delB = new Button { Content = "🗑", Padding = new Thickness(6, 3, 6, 3), FontSize = 11, Foreground = PureNeutralTokens.Brush("#E5484D") };
+        ToolTipService.SetToolTip(delB, "Delete");
         delB.Click += (_, _) => DeleteHostById(hid);
         actions.Children.Add(delB);
 

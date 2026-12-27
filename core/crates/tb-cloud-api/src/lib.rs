@@ -6,10 +6,14 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+use std::path::{Path, PathBuf};
+
+use aws_lc_rs::digest::{Context as DigestContext, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tb_core::{ErrorCode, Result, TermBaseError, VaultRole, VaultSyncPolicy};
 use tb_keys::{decode_ed25519_jwk_x, sign_dpop_proof, verify_ota_signature};
+use tokio::io::AsyncWriteExt;
 use uuid::Uuid;
 
 /// Canonical embedded OpenAPI 3.1.0 specification shared between `cloud/` and `tb-cloud-api`.
@@ -437,14 +441,30 @@ impl CloudApiClient {
         current_version: &str,
         current_build: Option<u64>,
     ) -> Result<OtaUpdateCheckResponse> {
-        let path = match current_build {
-            Some(build) if build > 0 => format!(
-                "/v2/updates/latest?platform={platform}&arch={arch}&current_version={current_version}&current_build={build}"
-            ),
-            _ => format!(
-                "/v2/updates/latest?platform={platform}&arch={arch}&current_version={current_version}"
-            ),
-        };
+        self.check_updates_with_options(platform, arch, current_version, current_build, None)
+            .await
+    }
+
+    /// Calls `GET /v2/updates/latest` with optional `current_build` and preferred artifact `format`
+    /// (e.g. `"appimage"`, `"deb"`, `"rpm"`, `"tar.gz"`, `"setup.exe"`, `"zip"`).
+    pub async fn check_updates_with_options(
+        &self,
+        platform: &str,
+        arch: &str,
+        current_version: &str,
+        current_build: Option<u64>,
+        preferred_format: Option<&str>,
+    ) -> Result<OtaUpdateCheckResponse> {
+        use std::fmt::Write as _;
+        let mut path = format!(
+            "/v2/updates/latest?platform={platform}&arch={arch}&current_version={current_version}"
+        );
+        if let Some(build) = current_build.filter(|b| *b > 0) {
+            let _ = write!(path, "&current_build={build}");
+        }
+        if let Some(fmt) = preferred_format.map(str::trim).filter(|f| !f.is_empty()) {
+            let _ = write!(path, "&format={fmt}");
+        }
         let v = self.get_json(&path, None).await?;
         serde_json::from_value(v)
             .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))
@@ -459,8 +479,33 @@ impl CloudApiClient {
         current_version: &str,
         current_build: Option<u64>,
     ) -> Result<(OtaUpdateCheckResponse, bool)> {
+        self.check_and_verify_updates_with_format(
+            platform,
+            arch,
+            current_version,
+            current_build,
+            None,
+        )
+        .await
+    }
+
+    /// Queries `/v2/updates/latest` with an optional preferred format and verifies the Ed25519 signature.
+    pub async fn check_and_verify_updates_with_format(
+        &self,
+        platform: &str,
+        arch: &str,
+        current_version: &str,
+        current_build: Option<u64>,
+        preferred_format: Option<&str>,
+    ) -> Result<(OtaUpdateCheckResponse, bool)> {
         let resp = self
-            .check_updates_with_build(platform, arch, current_version, current_build)
+            .check_updates_with_options(
+                platform,
+                arch,
+                current_version,
+                current_build,
+                preferred_format,
+            )
             .await?;
         if resp.signature_b64.is_empty() || resp.signing_kid.is_empty() {
             return Ok((resp, false));
@@ -538,6 +583,125 @@ impl CloudApiClient {
             .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
         parse_typed_response(resp).await
     }
+}
+
+/// Validates that an OTA server or download URL uses HTTPS (or loopback HTTP for local development).
+pub fn validate_ota_url(raw: &str) -> Result<url::Url> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|e| {
+        TermBaseError::new(ErrorCode::InvalidInput, format!("invalid update URL: {e}"))
+    })?;
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let is_loopback = host == "localhost" || host == "127.0.0.1" || host == "::1";
+    if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback) {
+        Ok(parsed)
+    } else {
+        Err(TermBaseError::new(
+            ErrorCode::InvalidInput,
+            "refused insecure non-HTTPS OTA update URL",
+        ))
+    }
+}
+
+/// Streams an OTA artifact to `dest_path`, reporting `(received_bytes, total_bytes)` progress and
+/// strictly verifying its SHA-256 digest against the Ed25519-signed `expected_sha256` hex string.
+/// Removes `dest_path` if the download fails or the checksum mismatches.
+pub async fn download_and_verify_ota_artifact<F>(
+    download_url: &str,
+    expected_sha256: &str,
+    expected_size_bytes: u64,
+    dest_path: &Path,
+    mut on_progress: F,
+) -> Result<PathBuf>
+where
+    F: FnMut(u64, u64),
+{
+    let validated = validate_ota_url(download_url)?;
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(TermBaseError::new(
+            ErrorCode::CryptoError,
+            "OTA artifact is missing a valid 64-character SHA-256 checksum",
+        ));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .user_agent("TermBase-OTA/0.1.0")
+        .build()
+        .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+
+    let mut resp = client.get(validated).send().await.map_err(|e| {
+        TermBaseError::new(ErrorCode::TransportError, format!("download failed: {e}"))
+    })?;
+    if !resp.status().is_success() {
+        return Err(TermBaseError::new(
+            ErrorCode::TransportError,
+            format!("download returned HTTP {}", resp.status()),
+        ));
+    }
+
+    let total_bytes = resp.content_length().unwrap_or(0).max(expected_size_bytes);
+
+    let mut file = tokio::fs::File::create(dest_path).await.map_err(|e| {
+        TermBaseError::new(ErrorCode::StorageError, format!("create staging file: {e}"))
+    })?;
+
+    let mut hasher = DigestContext::new(&SHA256);
+    let mut received: u64 = 0;
+    let mut last_reported: u64 = 0;
+
+    let stream_res: Result<()> = async {
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            TermBaseError::new(ErrorCode::TransportError, format!("read stream: {e}"))
+        })? {
+            file.write_all(&chunk).await.map_err(|e| {
+                TermBaseError::new(ErrorCode::StorageError, format!("write staging file: {e}"))
+            })?;
+            hasher.update(&chunk);
+            received = received.saturating_add(chunk.len() as u64);
+            if received.saturating_sub(last_reported) >= 131_072 {
+                last_reported = received;
+                on_progress(received, total_bytes);
+            }
+        }
+        file.flush().await.map_err(|e| {
+            TermBaseError::new(ErrorCode::StorageError, format!("flush staging file: {e}"))
+        })?;
+        file.sync_all().await.map_err(|e| {
+            TermBaseError::new(ErrorCode::StorageError, format!("sync staging file: {e}"))
+        })?;
+        Ok(())
+    }
+    .await;
+
+    drop(file);
+
+    if let Err(err) = stream_res {
+        let _ = tokio::fs::remove_file(dest_path).await;
+        return Err(err);
+    }
+
+    on_progress(received, total_bytes.max(received));
+
+    let digest = hasher.finish();
+    let mut actual_hex = String::with_capacity(64);
+    for b in digest.as_ref() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut actual_hex, "{b:02x}");
+    }
+    if actual_hex != expected {
+        let _ = tokio::fs::remove_file(dest_path).await;
+        return Err(TermBaseError::new(
+            ErrorCode::CryptoError,
+            format!(
+                "SHA-256 mismatch! Expected {}…, got {}…",
+                &expected[..16],
+                &actual_hex[..16]
+            ),
+        ));
+    }
+
+    Ok(dest_path.to_path_buf())
 }
 
 async fn parse_typed_response<T: for<'de> Deserialize<'de>>(resp: reqwest::Response) -> Result<T> {
@@ -648,5 +812,14 @@ mod tests {
         for r in refs {
             assert!(pointer_exists(&doc, &r), "dangling $ref: {r}");
         }
+    }
+
+    #[test]
+    fn validate_ota_url_enforces_https_or_loopback() {
+        assert!(validate_ota_url("https://termbase.app/downloads/app.exe").is_ok());
+        assert!(validate_ota_url("http://127.0.0.1:8080/downloads/app.exe").is_ok());
+        assert!(validate_ota_url("http://localhost:8080/downloads/app.exe").is_ok());
+        assert!(validate_ota_url("http://evil.example/downloads/app.exe").is_err());
+        assert!(validate_ota_url("file:///etc/passwd").is_err());
     }
 }

@@ -10,6 +10,7 @@ mod state;
 #[cfg(feature = "gtk4-ui")]
 mod terminal_canvas;
 mod theme;
+mod updater;
 
 use std::process::ExitCode;
 
@@ -45,7 +46,11 @@ fn main() -> ExitCode {
 }
 
 #[cfg(feature = "gtk4-ui")]
-#[allow(clippy::too_many_lines, clippy::similar_names)]
+#[allow(
+    clippy::too_many_lines,
+    clippy::similar_names,
+    clippy::items_after_statements
+)]
 fn launch_gtk_app() -> ExitCode {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -1609,17 +1614,20 @@ fn launch_gtk_app() -> ExitCode {
         let ota_spinner = gtk4::Spinner::new();
         ota_spinner.set_visible(false);
         let ota_status = gtk4::Label::new(Some(&format!(
-            "v{CORE_VERSION} (b{})",
+            "v{CORE_VERSION} · b{}",
             LinuxWorkbenchState::BUILD_NUMBER
         )));
         ota_status.add_css_class("tb-muted");
         ota_status.set_xalign(0.0);
-        ota_status.set_hexpand(true);
+        let ota_status_btn = gtk4::Button::builder().child(&ota_status).build();
+        ota_status_btn.add_css_class("flat");
+        ota_status_btn.set_hexpand(true);
+        ota_status_btn.set_tooltip_text(Some("Open Software Updates"));
         let ota_btn = gtk4::Button::from_icon_name("software-update-available-symbolic");
         ota_btn.set_tooltip_text(Some("Check for Software Updates"));
         ota_btn.add_css_class("tb-nav-btn");
         ota_row.append(&ota_spinner);
-        ota_row.append(&ota_status);
+        ota_row.append(&ota_status_btn);
         ota_row.append(&ota_btn);
         sidebar.append(&ota_row);
 
@@ -3976,26 +3984,859 @@ fn launch_gtk_app() -> ExitCode {
             }
         }
 
-        // Wire real Ed25519-verified OTA update checks (button + silent launch check)
-        let trigger_ota_check: Rc<dyn Fn(bool)> = {
-            let state_u = Rc::clone(&state);
-            let ota_lbl = ota_status.clone();
-            let ota_spin = ota_spinner.clone();
-            let ota_button = ota_btn.clone();
-            let win_u = window.clone();
-            Rc::new(move |interactive: bool| {
-                let origin = state_u.borrow().server_origin.clone();
-                if interactive {
-                    ota_lbl.set_text("Checking for updates…");
-                    ota_spin.set_visible(true);
-                    ota_spin.start();
-                    ota_button.set_sensitive(false);
+        // Shared flag allowing OTA Install & Relaunch (and confirmed quit) to bypass the close prompt cleanly.
+        let allow_close = Rc::new(Cell::new(false));
+
+        // Wire real Ed25519-verified OTA self-updater (1:1 parity with macOS TermBaseUpdateSheet & Windows)
+        #[derive(Clone)]
+        enum LinuxOtaState {
+            Idle,
+            Checking,
+            UpToDate,
+            Disabled(String),
+            Available {
+                resp: tb_cloud_api::OtaUpdateCheckResponse,
+                verified: bool,
+            },
+            Downloading {
+                received: u64,
+                total: u64,
+            },
+            Verifying {
+                stage: String,
+            },
+            ReadyToInstall {
+                staged: updater::StagedLinuxUpdate,
+            },
+            Failed(String),
+        }
+
+        enum OtaDownloadEvent {
+            Progress(u64, u64),
+            Stage(String),
+            Ready(updater::StagedLinuxUpdate),
+            Failed(String),
+        }
+
+        #[derive(Clone)]
+        struct OtaModalWidgets {
+            dialog: adw::Dialog,
+            status_host: gtk4::Box,
+            footer_host: gtk4::Box,
+            progress_bar: Rc<RefCell<Option<gtk4::ProgressBar>>>,
+            pct_label: Rc<RefCell<Option<gtk4::Label>>>,
+            bytes_label: Rc<RefCell<Option<gtk4::Label>>>,
+        }
+
+        let ota_state: Rc<RefCell<LinuxOtaState>> = Rc::new(RefCell::new(LinuxOtaState::Idle));
+        let ota_check_in_flight = Rc::new(Cell::new(false));
+        let ota_modal_slot: Rc<RefCell<Option<OtaModalWidgets>>> = Rc::new(RefCell::new(None));
+
+        let refresh_ota_indicator: RefreshFn = {
+            let st_o = Rc::clone(&ota_state);
+            let lbl = ota_status.clone();
+            let spin = ota_spinner.clone();
+            let btn = ota_btn.clone();
+            Rc::new(move || {
+                lbl.remove_css_class("tb-accent");
+                lbl.remove_css_class("tb-danger-btn");
+                lbl.add_css_class("tb-muted");
+                match &*st_o.borrow() {
+                    LinuxOtaState::Idle => {
+                        spin.stop();
+                        spin.set_visible(false);
+                        btn.set_sensitive(true);
+                        lbl.set_text(&format!(
+                            "v{CORE_VERSION} · b{}",
+                            LinuxWorkbenchState::BUILD_NUMBER
+                        ));
+                    }
+                    LinuxOtaState::Checking => {
+                        spin.set_visible(true);
+                        spin.start();
+                        btn.set_sensitive(false);
+                        lbl.set_text("Checking for updates…");
+                    }
+                    LinuxOtaState::UpToDate => {
+                        spin.stop();
+                        spin.set_visible(false);
+                        btn.set_sensitive(true);
+                        lbl.remove_css_class("tb-muted");
+                        lbl.add_css_class("tb-accent");
+                        lbl.set_text(&format!(
+                            "✓ v{CORE_VERSION} · b{}",
+                            LinuxWorkbenchState::BUILD_NUMBER
+                        ));
+                    }
+                    LinuxOtaState::Disabled(_) => {
+                        spin.stop();
+                        spin.set_visible(false);
+                        btn.set_sensitive(true);
+                        lbl.set_text(&format!("v{CORE_VERSION} · Managed"));
+                    }
+                    LinuxOtaState::Available { resp, .. } => {
+                        spin.stop();
+                        spin.set_visible(false);
+                        btn.set_sensitive(true);
+                        lbl.remove_css_class("tb-muted");
+                        lbl.add_css_class("tb-accent");
+                        lbl.set_text(&format!(
+                            "Update v{} (b{})",
+                            resp.latest_version, resp.build_number
+                        ));
+                    }
+                    LinuxOtaState::Downloading { received, total } => {
+                        spin.set_visible(true);
+                        spin.start();
+                        btn.set_sensitive(true);
+                        lbl.remove_css_class("tb-muted");
+                        lbl.add_css_class("tb-accent");
+                        let pct = if *total > 0 {
+                            received.saturating_mul(100) / *total
+                        } else {
+                            0
+                        };
+                        lbl.set_text(&format!("Downloading {}%", pct.min(100)));
+                    }
+                    LinuxOtaState::Verifying { .. } => {
+                        spin.set_visible(true);
+                        spin.start();
+                        btn.set_sensitive(true);
+                        lbl.remove_css_class("tb-muted");
+                        lbl.add_css_class("tb-accent");
+                        lbl.set_text("Verifying update…");
+                    }
+                    LinuxOtaState::ReadyToInstall { staged } => {
+                        spin.stop();
+                        spin.set_visible(false);
+                        btn.set_sensitive(true);
+                        lbl.remove_css_class("tb-muted");
+                        lbl.add_css_class("tb-accent");
+                        lbl.set_text(&format!(
+                            "Install v{} (b{}) ↻",
+                            staged.version, staged.build_number
+                        ));
+                    }
+                    LinuxOtaState::Failed(_) => {
+                        spin.stop();
+                        spin.set_visible(false);
+                        btn.set_sensitive(true);
+                        lbl.remove_css_class("tb-muted");
+                        lbl.add_css_class("tb-danger-btn");
+                        lbl.set_text("Update check failed");
+                    }
+                }
+            })
+        };
+
+        let ota_refresh_modal_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let trigger_ota_check_slot: Rc<RefCell<Option<Rc<dyn Fn(bool)>>>> =
+            Rc::new(RefCell::new(None));
+        let trigger_ota_download_slot: Rc<RefCell<Option<RefreshFn>>> =
+            Rc::new(RefCell::new(None));
+
+        let trigger_ota_install: RefreshFn = {
+            let ota_st = Rc::clone(&ota_state);
+            let ind = Rc::clone(&refresh_ota_indicator);
+            let m_slot = Rc::clone(&ota_modal_slot);
+            let m_ref_slot = Rc::clone(&ota_refresh_modal_slot);
+            let ac = Rc::clone(&allow_close);
+            let tabs_i = Rc::clone(&open_tabs);
+            let tun_i = Rc::clone(&active_tunnels);
+            let hooks_i = Rc::clone(&hook_ledger);
+            let rdp_i = Rc::clone(&active_rdp);
+            let app_i = app.clone();
+            Rc::new(move || {
+                let staged_opt = match &*ota_st.borrow() {
+                    LinuxOtaState::ReadyToInstall { staged } => Some(staged.clone()),
+                    _ => None,
+                };
+                let Some(staged) = staged_opt else { return };
+
+                for (_, h) in tun_i.borrow_mut().drain() {
+                    h.stop();
+                }
+                for tab in tabs_i.borrow_mut().drain(..) {
+                    tab.primary_pane.shutdown();
+                    if let Some(sp) = tab.split_pane.borrow().as_ref() {
+                        sp.shutdown();
+                    }
+                }
+                *rdp_i.borrow_mut() = None;
+                hooks_i.borrow_mut().teardown_all();
+
+                match updater::launch_self_install_and_relaunch(&staged) {
+                    Ok(()) => {
+                        let dlg_opt = m_slot.borrow().as_ref().map(|w| w.dialog.clone());
+                        if let Some(d) = dlg_opt {
+                            d.close();
+                        }
+                        ac.set(true);
+                        app_i.quit();
+                    }
+                    Err(e) => {
+                        *ota_st.borrow_mut() = LinuxOtaState::Failed(e.to_string());
+                        ind();
+                        if let Some(rf) = m_ref_slot.borrow().as_ref() {
+                            rf();
+                        }
+                    }
+                }
+            })
+        };
+
+        let trigger_ota_download: RefreshFn = {
+            let ota_st = Rc::clone(&ota_state);
+            let ind = Rc::clone(&refresh_ota_indicator);
+            let m_slot = Rc::clone(&ota_modal_slot);
+            let m_ref_slot = Rc::clone(&ota_refresh_modal_slot);
+            Rc::new(move || {
+                let resp_opt = match &*ota_st.borrow() {
+                    LinuxOtaState::Available { resp, .. } => Some(resp.clone()),
+                    _ => None,
+                };
+                let Some(resp) = resp_opt else { return };
+                let total_init = resp.artifact.as_ref().map_or(0, |a| a.size_bytes);
+                *ota_st.borrow_mut() = LinuxOtaState::Downloading {
+                    received: 0,
+                    total: total_init,
+                };
+                ind();
+                if let Some(rf) = m_ref_slot.borrow().as_ref() {
+                    rf();
                 }
 
+                let (tx, rx) = std::sync::mpsc::channel::<OtaDownloadEvent>();
+                std::thread::spawn(move || {
+                    let install_kind = updater::LinuxInstallKind::detect();
+                    let rt_res = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| format!("Runtime init failed: {e}"));
+                    match rt_res {
+                        Ok(rt) => {
+                            let tx_p = tx.clone();
+                            let tx_s = tx.clone();
+                            let outcome = rt.block_on(updater::download_and_stage_update(
+                                &resp,
+                                install_kind,
+                                move |recv, total| {
+                                    let _ = tx_p.send(OtaDownloadEvent::Progress(recv, total));
+                                },
+                                move |stage| {
+                                    let _ = tx_s.send(OtaDownloadEvent::Stage(stage.to_owned()));
+                                },
+                            ));
+                            match outcome {
+                                Ok(staged) => {
+                                    let _ = tx.send(OtaDownloadEvent::Ready(staged));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(OtaDownloadEvent::Failed(e.to_string()));
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(OtaDownloadEvent::Failed(e));
+                        }
+                    }
+                });
+
+                let ota_st_p = Rc::clone(&ota_st);
+                let ind_p = Rc::clone(&ind);
+                let m_slot_p = Rc::clone(&m_slot);
+                let m_ref_p = Rc::clone(&m_ref_slot);
+                gtk4::glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
+                    let mut finished = false;
+                    let mut latest_progress: Option<(u64, u64)> = None;
+                    let mut needs_full_refresh = false;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(OtaDownloadEvent::Progress(r, t)) => {
+                                latest_progress = Some((r, t));
+                            }
+                            Ok(OtaDownloadEvent::Stage(stage)) => {
+                                *ota_st_p.borrow_mut() = LinuxOtaState::Verifying { stage };
+                                needs_full_refresh = true;
+                            }
+                            Ok(OtaDownloadEvent::Ready(staged)) => {
+                                *ota_st_p.borrow_mut() = LinuxOtaState::ReadyToInstall { staged };
+                                needs_full_refresh = true;
+                                finished = true;
+                                break;
+                            }
+                            Ok(OtaDownloadEvent::Failed(msg)) => {
+                                *ota_st_p.borrow_mut() = LinuxOtaState::Failed(msg);
+                                needs_full_refresh = true;
+                                finished = true;
+                                break;
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                finished = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some((r, t)) = latest_progress
+                        && !needs_full_refresh
+                    {
+                        if let LinuxOtaState::Downloading { received, total } =
+                            &mut *ota_st_p.borrow_mut()
+                        {
+                            *received = r;
+                            *total = t;
+                        }
+                        ind_p();
+                        if let Some(w) = m_slot_p.borrow().as_ref() {
+                            #[allow(clippy::cast_precision_loss)]
+                            let frac = if t > 0 {
+                                (r as f64 / t as f64).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            if let Some(bar) = w.progress_bar.borrow().as_ref() {
+                                bar.set_fraction(frac);
+                            }
+                            if let Some(pct_l) = w.pct_label.borrow().as_ref() {
+                                let pct = if t > 0 {
+                                    r.saturating_mul(100) / t
+                                } else {
+                                    0
+                                };
+                                pct_l.set_text(&format!("{}%", pct.min(100)));
+                            }
+                            if let Some(b_l) = w.bytes_label.borrow().as_ref() {
+                                let txt = if t > 0 {
+                                    format!(
+                                        "{} of {}",
+                                        updater::format_bytes(r),
+                                        updater::format_bytes(t)
+                                    )
+                                } else {
+                                    updater::format_bytes(r)
+                                };
+                                b_l.set_text(&txt);
+                            }
+                        }
+                    }
+
+                    if needs_full_refresh {
+                        ind_p();
+                        if let Some(rf) = m_ref_p.borrow().as_ref() {
+                            rf();
+                        }
+                    }
+
+                    if finished {
+                        gtk4::glib::ControlFlow::Break
+                    } else {
+                        gtk4::glib::ControlFlow::Continue
+                    }
+                });
+            })
+        };
+        *trigger_ota_download_slot.borrow_mut() = Some(Rc::clone(&trigger_ota_download));
+
+        let refresh_ota_modal: RefreshFn = {
+            let ota_st = Rc::clone(&ota_state);
+            let m_slot = Rc::clone(&ota_modal_slot);
+            let st_app = Rc::clone(&state);
+            let win_m = window.clone();
+            let check_slot = Rc::clone(&trigger_ota_check_slot);
+            let dl_slot = Rc::clone(&trigger_ota_download_slot);
+            let inst_fn = Rc::clone(&trigger_ota_install);
+            Rc::new(move || {
+                let Some(widgets) = m_slot.borrow().clone() else {
+                    return;
+                };
+                while let Some(c) = widgets.status_host.first_child() {
+                    widgets.status_host.remove(&c);
+                }
+                while let Some(c) = widgets.footer_host.first_child() {
+                    widgets.footer_host.remove(&c);
+                }
+                *widgets.progress_bar.borrow_mut() = None;
+                *widgets.pct_label.borrow_mut() = None;
+                *widgets.bytes_label.borrow_mut() = None;
+
+                let origin = st_app.borrow().server_origin.clone();
+                let current = ota_st.borrow().clone();
+
+                let card = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+                match current {
+                    LinuxOtaState::Idle | LinuxOtaState::Checking => {
+                        card.add_css_class("tb-card");
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                        let sp = gtk4::Spinner::new();
+                        sp.start();
+                        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                        let t = gtk4::Label::new(Some("Checking for updates…"));
+                        t.set_xalign(0.0);
+                        t.add_css_class("heading");
+                        let s = gtk4::Label::new(Some(&format!(
+                            "Verifying signed release manifest against {origin}."
+                        )));
+                        s.set_xalign(0.0);
+                        s.set_wrap(true);
+                        s.add_css_class("tb-muted");
+                        col.append(&t);
+                        col.append(&s);
+                        row.append(&sp);
+                        row.append(&col);
+                        card.append(&row);
+
+                        let hide_b = gtk4::Button::with_label("Hide");
+                        hide_b.add_css_class("tb-btn-neutral");
+                        let d = widgets.dialog.clone();
+                        hide_b.connect_clicked(move |_| d.close());
+                        widgets.footer_host.append(&hide_b);
+                    }
+                    LinuxOtaState::UpToDate => {
+                        card.add_css_class("tb-card");
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                        let ic = gtk4::Image::from_icon_name("emblem-ok-symbolic");
+                        ic.add_css_class("tb-accent");
+                        ic.set_pixel_size(24);
+                        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+                        let t = gtk4::Label::new(Some("TermBase is up to date"));
+                        t.set_xalign(0.0);
+                        t.add_css_class("heading");
+                        let s = gtk4::Label::new(Some(&format!(
+                            "You are running the latest verified release (v{CORE_VERSION}, build {}).",
+                            LinuxWorkbenchState::BUILD_NUMBER
+                        )));
+                        s.set_xalign(0.0);
+                        s.set_wrap(true);
+                        s.add_css_class("tb-muted");
+                        col.append(&t);
+                        col.append(&s);
+                        row.append(&ic);
+                        row.append(&col);
+                        card.append(&row);
+
+                        let chk_b = gtk4::Button::with_label("Check Now");
+                        chk_b.add_css_class("tb-btn-primary");
+                        let cs = Rc::clone(&check_slot);
+                        chk_b.connect_clicked(move |_| {
+                            if let Some(f) = cs.borrow().as_ref() {
+                                f(true);
+                            }
+                        });
+                        widgets.footer_host.append(&chk_b);
+                    }
+                    LinuxOtaState::Disabled(msg) => {
+                        card.add_css_class("tb-card");
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                        let ic = gtk4::Image::from_icon_name("security-high-symbolic");
+                        ic.set_pixel_size(22);
+                        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+                        let t = gtk4::Label::new(Some("Managed by Administrator"));
+                        t.set_xalign(0.0);
+                        t.add_css_class("heading");
+                        let s = gtk4::Label::new(Some(&msg));
+                        s.set_xalign(0.0);
+                        s.set_wrap(true);
+                        s.add_css_class("tb-muted");
+                        col.append(&t);
+                        col.append(&s);
+                        row.append(&ic);
+                        row.append(&col);
+                        card.append(&row);
+
+                        let chk_b = gtk4::Button::with_label("Check Now");
+                        chk_b.add_css_class("tb-btn-primary");
+                        let cs = Rc::clone(&check_slot);
+                        chk_b.connect_clicked(move |_| {
+                            if let Some(f) = cs.borrow().as_ref() {
+                                f(true);
+                            }
+                        });
+                        widgets.footer_host.append(&chk_b);
+                    }
+                    LinuxOtaState::Available { resp, verified } => {
+                        card.add_css_class("tb-ota-card-ready");
+                        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        let v_lbl = gtk4::Label::new(Some(&format!(
+                            "TermBase v{}",
+                            resp.latest_version
+                        )));
+                        v_lbl.add_css_class("heading");
+                        let b_pill = gtk4::Label::new(Some(&format!("build {}", resp.build_number)));
+                        b_pill.add_css_class("tb-ota-pill");
+                        let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                        spacer.set_hexpand(true);
+                        top.append(&v_lbl);
+                        top.append(&b_pill);
+                        top.append(&spacer);
+                        if verified {
+                            let sig = gtk4::Label::new(Some("✓ Signature Verified"));
+                            sig.add_css_class("tb-ota-sig");
+                            top.append(&sig);
+                        }
+                        card.append(&top);
+
+                        if !resp.release_notes.trim().is_empty() {
+                            let notes_lbl = gtk4::Label::new(Some(resp.release_notes.trim()));
+                            notes_lbl.set_xalign(0.0);
+                            notes_lbl.set_yalign(0.0);
+                            notes_lbl.set_wrap(true);
+                            notes_lbl.set_margin_top(6);
+                            notes_lbl.set_margin_bottom(6);
+                            notes_lbl.set_margin_start(8);
+                            notes_lbl.set_margin_end(8);
+                            let sc = gtk4::ScrolledWindow::builder()
+                                .max_content_height(120)
+                                .propagate_natural_height(true)
+                                .child(&notes_lbl)
+                                .build();
+                            sc.add_css_class("tb-card");
+                            card.append(&sc);
+                        }
+
+                        if let Some(art) = resp.artifact.as_ref() {
+                            let art_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            let fn_lbl = gtk4::Label::new(Some(&art.filename));
+                            fn_lbl.set_xalign(0.0);
+                            fn_lbl.set_hexpand(true);
+                            fn_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+                            fn_lbl.add_css_class("tb-muted");
+                            let sz_lbl =
+                                gtk4::Label::new(Some(&updater::format_bytes(art.size_bytes)));
+                            sz_lbl.add_css_class("tb-muted");
+                            art_row.append(&fn_lbl);
+                            art_row.append(&sz_lbl);
+                            card.append(&art_row);
+
+                            let browser_b = gtk4::Button::with_label("Download in Browser");
+                            browser_b.add_css_class("tb-btn-neutral");
+                            let url_c = art.download_url.clone();
+                            let w_b = win_m.clone();
+                            browser_b.connect_clicked(move |_| {
+                                let launcher = gtk4::UriLauncher::new(&url_c);
+                                launcher.launch(
+                                    Some(&w_b),
+                                    gtk4::gio::Cancellable::NONE,
+                                    |_| {},
+                                );
+                            });
+                            widgets.footer_host.append(&browser_b);
+                        }
+
+                        let dl_b = gtk4::Button::with_label("Download & Verify");
+                        dl_b.add_css_class("tb-btn-primary");
+                        let ds = Rc::clone(&dl_slot);
+                        dl_b.connect_clicked(move |_| {
+                            if let Some(f) = ds.borrow().as_ref() {
+                                f();
+                            }
+                        });
+                        widgets.footer_host.append(&dl_b);
+                    }
+                    LinuxOtaState::Downloading { received, total } => {
+                        card.add_css_class("tb-card");
+                        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        let t = gtk4::Label::new(Some("Downloading update…"));
+                        t.set_xalign(0.0);
+                        t.set_hexpand(true);
+                        t.add_css_class("heading");
+                        let pct = if total > 0 {
+                            received.saturating_mul(100) / total
+                        } else {
+                            0
+                        };
+                        let pct_lbl = gtk4::Label::new(Some(&format!("{}%", pct.min(100))));
+                        pct_lbl.add_css_class("tb-accent");
+                        top.append(&t);
+                        top.append(&pct_lbl);
+                        card.append(&top);
+
+                        let bar = gtk4::ProgressBar::new();
+                        bar.add_css_class("tb-ota-progress");
+                        #[allow(clippy::cast_precision_loss)]
+                        let frac = if total > 0 {
+                            (received as f64 / total as f64).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        bar.set_fraction(frac);
+                        card.append(&bar);
+
+                        let bytes_txt = if total > 0 {
+                            format!(
+                                "{} of {}",
+                                updater::format_bytes(received),
+                                updater::format_bytes(total)
+                            )
+                        } else {
+                            updater::format_bytes(received)
+                        };
+                        let bytes_lbl = gtk4::Label::new(Some(&bytes_txt));
+                        bytes_lbl.set_xalign(0.0);
+                        bytes_lbl.add_css_class("tb-muted");
+                        card.append(&bytes_lbl);
+
+                        *widgets.progress_bar.borrow_mut() = Some(bar);
+                        *widgets.pct_label.borrow_mut() = Some(pct_lbl);
+                        *widgets.bytes_label.borrow_mut() = Some(bytes_lbl);
+
+                        let hide_b = gtk4::Button::with_label("Hide");
+                        hide_b.add_css_class("tb-btn-neutral");
+                        let d = widgets.dialog.clone();
+                        hide_b.connect_clicked(move |_| d.close());
+                        widgets.footer_host.append(&hide_b);
+                    }
+                    LinuxOtaState::Verifying { stage } => {
+                        card.add_css_class("tb-card");
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                        let sp = gtk4::Spinner::new();
+                        sp.start();
+                        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                        let t = gtk4::Label::new(Some("Verifying integrity & signature"));
+                        t.set_xalign(0.0);
+                        t.add_css_class("heading");
+                        let s = gtk4::Label::new(Some(&stage));
+                        s.set_xalign(0.0);
+                        s.add_css_class("tb-muted");
+                        col.append(&t);
+                        col.append(&s);
+                        row.append(&sp);
+                        row.append(&col);
+                        card.append(&row);
+
+                        let hide_b = gtk4::Button::with_label("Hide");
+                        hide_b.add_css_class("tb-btn-neutral");
+                        let d = widgets.dialog.clone();
+                        hide_b.connect_clicked(move |_| d.close());
+                        widgets.footer_host.append(&hide_b);
+                    }
+                    LinuxOtaState::ReadyToInstall { staged } => {
+                        card.add_css_class("tb-ota-card-ready");
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                        let ic = gtk4::Image::from_icon_name("software-update-available-symbolic");
+                        ic.add_css_class("tb-accent");
+                        ic.set_pixel_size(24);
+                        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+                        let t = gtk4::Label::new(Some(&format!(
+                            "Ready to install v{} (build {})",
+                            staged.version, staged.build_number
+                        )));
+                        t.set_xalign(0.0);
+                        t.add_css_class("heading");
+                        let s = gtk4::Label::new(Some(staged.install_kind.ready_description()));
+                        s.set_xalign(0.0);
+                        s.set_wrap(true);
+                        s.add_css_class("tb-muted");
+                        col.append(&t);
+                        col.append(&s);
+                        row.append(&ic);
+                        row.append(&col);
+                        card.append(&row);
+
+                        let later_b = gtk4::Button::with_label("Later");
+                        later_b.add_css_class("tb-btn-neutral");
+                        let d = widgets.dialog.clone();
+                        later_b.connect_clicked(move |_| d.close());
+                        let install_b = gtk4::Button::with_label("Install & Relaunch");
+                        install_b.add_css_class("tb-btn-primary");
+                        let i_fn = Rc::clone(&inst_fn);
+                        install_b.connect_clicked(move |_| i_fn());
+                        widgets.footer_host.append(&later_b);
+                        widgets.footer_host.append(&install_b);
+                    }
+                    LinuxOtaState::Failed(msg) => {
+                        card.add_css_class("tb-ota-card-err");
+                        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                        let ic = gtk4::Image::from_icon_name("dialog-warning-symbolic");
+                        ic.add_css_class("tb-danger-btn");
+                        ic.set_pixel_size(22);
+                        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+                        let t = gtk4::Label::new(Some("Update Failed"));
+                        t.set_xalign(0.0);
+                        t.add_css_class("heading");
+                        let s = gtk4::Label::new(Some(&msg));
+                        s.set_xalign(0.0);
+                        s.set_wrap(true);
+                        s.add_css_class("tb-muted");
+                        col.append(&t);
+                        col.append(&s);
+                        row.append(&ic);
+                        row.append(&col);
+                        card.append(&row);
+
+                        let chk_b = gtk4::Button::with_label("Check Now");
+                        chk_b.add_css_class("tb-btn-primary");
+                        let cs = Rc::clone(&check_slot);
+                        chk_b.connect_clicked(move |_| {
+                            if let Some(f) = cs.borrow().as_ref() {
+                                f(true);
+                            }
+                        });
+                        widgets.footer_host.append(&chk_b);
+                    }
+                }
+                widgets.status_host.append(&card);
+            })
+        };
+        *ota_refresh_modal_slot.borrow_mut() = Some(Rc::clone(&refresh_ota_modal));
+
+        let open_ota_modal: RefreshFn = {
+            let st_app = Rc::clone(&state);
+            let m_slot = Rc::clone(&ota_modal_slot);
+            let m_ref = Rc::clone(&refresh_ota_modal);
+            let win_m = window.clone();
+            Rc::new(move || {
+                if m_slot.borrow().is_some() {
+                    m_ref();
+                    return;
+                }
+                let dialog = adw::Dialog::builder().content_width(500).build();
+                let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+
+                // Header (38px TermBase App Mark + Software Updates + Installed v/b + top-right ×)
+                let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                hdr.set_margin_top(18);
+                hdr.set_margin_bottom(14);
+                hdr.set_margin_start(20);
+                hdr.set_margin_end(20);
+                hdr.append(&build_termbase_app_mark(38));
+
+                let titles = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                titles.set_hexpand(true);
+                let title_l = gtk4::Label::new(Some("Software Updates"));
+                title_l.set_xalign(0.0);
+                title_l.add_css_class("title-3");
+                let sub_l = gtk4::Label::new(Some(&format!(
+                    "Installed v{CORE_VERSION} (build {}) · {}",
+                    LinuxWorkbenchState::BUILD_NUMBER,
+                    updater::current_arch()
+                )));
+                sub_l.set_xalign(0.0);
+                sub_l.add_css_class("tb-muted");
+                titles.append(&title_l);
+                titles.append(&sub_l);
+                hdr.append(&titles);
+
+                let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+                close_btn.add_css_class("circular");
+                close_btn.add_css_class("flat");
+                close_btn.set_tooltip_text(Some("Close (Esc)"));
+                {
+                    let d = dialog.clone();
+                    close_btn.connect_clicked(move |_| d.close());
+                }
+                hdr.append(&close_btn);
+                root.append(&hdr);
+                root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+                // Body
+                let body = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
+                body.set_margin_top(18);
+                body.set_margin_bottom(18);
+                body.set_margin_start(20);
+                body.set_margin_end(20);
+                let status_host = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                body.append(&status_host);
+
+                let auto_chk =
+                    gtk4::CheckButton::with_label("Check for updates automatically on launch");
+                auto_chk.set_active(st_app.borrow().auto_check_updates);
+                {
+                    let st_c = Rc::clone(&st_app);
+                    auto_chk.connect_toggled(move |cb| {
+                        st_c.borrow_mut().set_auto_check_updates(cb.is_active());
+                    });
+                }
+                body.append(&auto_chk);
+                root.append(&body);
+                root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+                // Footer bar
+                let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                footer.set_margin_top(12);
+                footer.set_margin_bottom(12);
+                footer.set_margin_start(20);
+                footer.set_margin_end(20);
+                let origin_display = st_app
+                    .borrow()
+                    .server_origin
+                    .trim_start_matches("https://")
+                    .trim_end_matches('/')
+                    .to_owned();
+                let origin_l = gtk4::Label::new(Some(&origin_display));
+                origin_l.set_xalign(0.0);
+                origin_l.set_hexpand(true);
+                origin_l.add_css_class("tb-muted");
+                let footer_host = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                footer.append(&origin_l);
+                footer.append(&footer_host);
+                root.append(&footer);
+
+                dialog.set_child(Some(&root));
+                {
+                    let ms = Rc::clone(&m_slot);
+                    dialog.connect_closed(move |_| {
+                        *ms.borrow_mut() = None;
+                    });
+                }
+
+                *m_slot.borrow_mut() = Some(OtaModalWidgets {
+                    dialog: dialog.clone(),
+                    status_host,
+                    footer_host,
+                    progress_bar: Rc::new(RefCell::new(None)),
+                    pct_label: Rc::new(RefCell::new(None)),
+                    bytes_label: Rc::new(RefCell::new(None)),
+                });
+                m_ref();
+                dialog.present(Some(&win_m));
+            })
+        };
+
+        let trigger_ota_check: Rc<dyn Fn(bool)> = {
+            let state_u = Rc::clone(&state);
+            let ota_st = Rc::clone(&ota_state);
+            let in_flight = Rc::clone(&ota_check_in_flight);
+            let ind = Rc::clone(&refresh_ota_indicator);
+            let m_open = Rc::clone(&open_ota_modal);
+            let m_ref = Rc::clone(&refresh_ota_modal);
+            let m_slot = Rc::clone(&ota_modal_slot);
+            Rc::new(move |interactive: bool| {
+                let busy_state = matches!(
+                    &*ota_st.borrow(),
+                    LinuxOtaState::Downloading { .. }
+                        | LinuxOtaState::Verifying { .. }
+                        | LinuxOtaState::ReadyToInstall { .. }
+                );
+                if busy_state {
+                    if interactive {
+                        m_open();
+                    }
+                    return;
+                }
+                if in_flight.get() {
+                    if interactive {
+                        m_open();
+                    }
+                    return;
+                }
+                in_flight.set(true);
+                if interactive {
+                    m_open();
+                }
+                if interactive || m_slot.borrow().is_some() {
+                    *ota_st.borrow_mut() = LinuxOtaState::Checking;
+                    ind();
+                    m_ref();
+                }
+
+                let origin = state_u.borrow().server_origin.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<
                     Result<(tb_cloud_api::OtaUpdateCheckResponse, bool), String>,
                 >();
                 std::thread::spawn(move || {
+                    let kind = updater::LinuxInstallKind::detect();
                     let outcome = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
@@ -4004,17 +4845,13 @@ fn launch_gtk_app() -> ExitCode {
                             rt.block_on(async move {
                                 let client = tb_cloud_api::CloudApiClient::new(&origin)
                                     .map_err(|e| e.to_string())?;
-                                let arch = if cfg!(target_arch = "aarch64") {
-                                    "arm64"
-                                } else {
-                                    "x64"
-                                };
                                 client
-                                    .check_and_verify_updates(
+                                    .check_and_verify_updates_with_format(
                                         "linux",
-                                        arch,
+                                        updater::current_arch(),
                                         CORE_VERSION,
                                         Some(LinuxWorkbenchState::BUILD_NUMBER),
+                                        Some(kind.preferred_format()),
                                     )
                                     .await
                                     .map_err(|e| e.to_string())
@@ -4023,95 +4860,36 @@ fn launch_gtk_app() -> ExitCode {
                     let _ = tx.send(outcome);
                 });
 
-                let lbl = ota_lbl.clone();
-                let spin = ota_spin.clone();
-                let btn = ota_button.clone();
-                let parent = win_u.clone();
+                let ota_st_r = Rc::clone(&ota_st);
+                let in_flight_r = Rc::clone(&in_flight);
+                let ind_r = Rc::clone(&ind);
+                let m_ref_r = Rc::clone(&m_ref);
+                let m_slot_r = Rc::clone(&m_slot);
                 gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
                     match rx.try_recv() {
                         Ok(Ok((resp, verified))) => {
-                            spin.stop();
-                            spin.set_visible(false);
-                            btn.set_sensitive(true);
-                            if resp.update_available {
-                                lbl.set_text(&format!(
-                                    "Update v{} (b{}) ready",
-                                    resp.latest_version, resp.build_number
-                                ));
-                                btn.set_label(&format!("Update to v{}", resp.latest_version));
-                                if interactive {
-                                    let badge = if verified {
-                                        "Signature verified"
-                                    } else {
-                                        "Release manifest"
-                                    };
-                                    let notes = if resp.release_notes.trim().is_empty() {
-                                        "A newer verified TermBase release is ready to download."
-                                            .to_owned()
-                                    } else {
-                                        resp.release_notes.clone()
-                                    };
-                                    let body = format!(
-                                        "TermBase v{} (build {}) · {badge}\n\n{notes}",
-                                        resp.latest_version, resp.build_number
-                                    );
-                                    let dlg = adw::AlertDialog::new(
-                                        Some("Software Update Available"),
-                                        Some(&body),
-                                    );
-                                    dlg.add_response("close", "Later");
-                                    if let Some(art) = resp.artifact.clone() {
-                                        dlg.add_response("download", "Download Update");
-                                        dlg.set_response_appearance(
-                                            "download",
-                                            adw::ResponseAppearance::Suggested,
-                                        );
-                                        let win_dl = parent.clone();
-                                        dlg.connect_response(None, move |_, resp_id| {
-                                            if resp_id == "download" {
-                                                let launcher =
-                                                    gtk4::UriLauncher::new(&art.download_url);
-                                                launcher.launch(
-                                                    Some(&win_dl),
-                                                    gtk4::gio::Cancellable::NONE,
-                                                    |_| {},
-                                                );
-                                            }
-                                        });
-                                    }
-                                    dlg.present(Some(&parent));
-                                }
+                            in_flight_r.set(false);
+                            if resp.updates_disabled == Some(true) {
+                                let msg = resp.message.unwrap_or_else(|| {
+                                    "Updates are managed by your administrator on this server."
+                                        .to_owned()
+                                });
+                                *ota_st_r.borrow_mut() = LinuxOtaState::Disabled(msg);
+                            } else if resp.update_available && resp.artifact.is_some() {
+                                *ota_st_r.borrow_mut() = LinuxOtaState::Available { resp, verified };
                             } else {
-                                lbl.set_text(&format!(
-                                    "Up to date · v{CORE_VERSION} (b{})",
-                                    LinuxWorkbenchState::BUILD_NUMBER
-                                ));
-                                if interactive {
-                                    let dlg = adw::AlertDialog::new(
-                                        Some("TermBase is Up to Date"),
-                                        Some(&format!(
-                                            "You are running the latest verified release (v{CORE_VERSION}, build {}).",
-                                            LinuxWorkbenchState::BUILD_NUMBER
-                                        )),
-                                    );
-                                    dlg.add_response("ok", "Done");
-                                    dlg.present(Some(&parent));
-                                }
+                                *ota_st_r.borrow_mut() = LinuxOtaState::UpToDate;
                             }
+                            ind_r();
+                            m_ref_r();
                             gtk4::glib::ControlFlow::Break
                         }
                         Ok(Err(err_msg)) => {
-                            spin.stop();
-                            spin.set_visible(false);
-                            btn.set_sensitive(true);
-                            if interactive {
-                                lbl.set_text("Update check failed");
-                                let dlg = adw::AlertDialog::new(
-                                    Some("Update Check Failed"),
-                                    Some(&err_msg),
-                                );
-                                dlg.add_response("ok", "Done");
-                                dlg.present(Some(&parent));
+                            in_flight_r.set(false);
+                            if interactive || m_slot_r.borrow().is_some() {
+                                *ota_st_r.borrow_mut() = LinuxOtaState::Failed(err_msg);
+                                ind_r();
+                                m_ref_r();
                             }
                             gtk4::glib::ControlFlow::Break
                         }
@@ -4119,25 +4897,49 @@ fn launch_gtk_app() -> ExitCode {
                             gtk4::glib::ControlFlow::Continue
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                            spin.stop();
-                            spin.set_visible(false);
-                            btn.set_sensitive(true);
+                            in_flight_r.set(false);
                             gtk4::glib::ControlFlow::Break
                         }
                     }
                 });
             })
         };
-        {
+        *trigger_ota_check_slot.borrow_mut() = Some(Rc::clone(&trigger_ota_check));
+
+        let handle_ota_click: RefreshFn = {
+            let ota_st = Rc::clone(&ota_state);
+            let m_open = Rc::clone(&open_ota_modal);
             let run_check = Rc::clone(&trigger_ota_check);
-            ota_btn.connect_clicked(move |_| {
-                run_check(true);
-            });
+            Rc::new(move || {
+                let open_without_recheck = matches!(
+                    &*ota_st.borrow(),
+                    LinuxOtaState::Available { .. }
+                        | LinuxOtaState::Downloading { .. }
+                        | LinuxOtaState::Verifying { .. }
+                        | LinuxOtaState::ReadyToInstall { .. }
+                );
+                if open_without_recheck {
+                    m_open();
+                } else {
+                    run_check(true);
+                }
+            })
+        };
+        {
+            let on_click = Rc::clone(&handle_ota_click);
+            ota_btn.connect_clicked(move |_| on_click());
         }
         {
+            let on_click = Rc::clone(&handle_ota_click);
+            ota_status_btn.connect_clicked(move |_| on_click());
+        }
+        {
+            let st_auto = Rc::clone(&state);
             let run_check = Rc::clone(&trigger_ota_check);
             gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
-                run_check(false);
+                if st_auto.borrow().auto_check_updates {
+                    run_check(false);
+                }
             });
         }
 
@@ -5028,6 +5830,7 @@ fn launch_gtk_app() -> ExitCode {
             let imp_p = import_btn.clone();
             let acct_p = sign_in_btn.clone();
             let th_p = theme_btn.clone();
+            let ota_p = ota_btn.clone();
             Rc::new(move || {
                 let dlg = adw::Dialog::builder().content_width(540).build();
 
@@ -5095,6 +5898,7 @@ fn launch_gtk_app() -> ExitCode {
                     let impc = imp_p.clone();
                     let acctc = acct_p.clone();
                     let thc = th_p.clone();
+                    let ota_p_c = ota_p.clone();
                     let hs = hosts_snap.clone();
                     Rc::new(move |query: &str| {
                         while let Some(c) = rb.first_child() {
@@ -5133,7 +5937,7 @@ fn launch_gtk_app() -> ExitCode {
                             });
                             rb.append(&b);
                         }
-                        let actions: [(&str, &str, &str, &str); 7] = [
+                        let actions: [(&str, &str, &str, &str); 8] = [
                             ("shell", "utilities-terminal-symbolic", "New Local Shell", "Ctrl+T"),
                             ("host", "list-add-symbolic", "New Host Connection", "Ctrl+N"),
                             ("import", "document-open-symbolic", "Import Connections…", "Ctrl+Shift+I"),
@@ -5141,6 +5945,7 @@ fn launch_gtk_app() -> ExitCode {
                             ("sidebar", "sidebar-show-symbolic", "Toggle Side Panel", "Ctrl+B"),
                             ("account", "avatar-default-symbolic", "Account & Cloud Sync", "Ctrl+,"),
                             ("theme", "weather-clear-symbolic", "Switch Appearance", ""),
+                            ("updates", "software-update-available-symbolic", "Check for Software Updates", ""),
                         ];
                         for (key, icon_name, label, shortcut) in actions {
                             if !q.is_empty() && !label.to_lowercase().contains(&q) {
@@ -5167,6 +5972,7 @@ fn launch_gtk_app() -> ExitCode {
                             let imp_i = impc.clone();
                             let acct_i = acctc.clone();
                             let th_i = thc.clone();
+                            let ota_i = ota_p_c.clone();
                             b.connect_clicked(move |_| {
                                 dc.close();
                                 match key {
@@ -5185,6 +5991,7 @@ fn launch_gtk_app() -> ExitCode {
                                     "sidebar" => sb_i.set_visible(!sb_i.is_visible()),
                                     "account" => acct_i.emit_clicked(),
                                     "theme" => th_i.emit_clicked(),
+                                    "updates" => ota_i.emit_clicked(),
                                     _ => {}
                                 }
                             });
@@ -5532,14 +6339,14 @@ fn launch_gtk_app() -> ExitCode {
 
         // Window Close Confirmation & Guaranteed Hook/Tunnel/Session Teardown Guard
         {
-            let allow_close = Rc::new(Cell::new(false));
+            let allow_close_cl = Rc::clone(&allow_close);
             let tabs_cl = Rc::clone(&open_tabs);
             let tun_cl = Rc::clone(&active_tunnels);
             let hooks_cl = Rc::clone(&hook_ledger);
             let rdp_cl = Rc::clone(&active_rdp);
             let win_cl = window.clone();
             window.connect_close_request(move |_| {
-                if allow_close.get() {
+                if allow_close_cl.get() {
                     return gtk4::glib::Propagation::Proceed;
                 }
                 let remote_count = tabs_cl.borrow().iter().filter(|t| t.is_remote).count();
@@ -5563,7 +6370,7 @@ fn launch_gtk_app() -> ExitCode {
                 dlg.add_response("cancel", "Keep Open");
                 dlg.add_response("quit", "Disconnect & Close");
                 dlg.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
-                let ac = Rc::clone(&allow_close);
+                let ac = Rc::clone(&allow_close_cl);
                 let tabs_d = Rc::clone(&tabs_cl);
                 let tun_d = Rc::clone(&tun_cl);
                 let hooks_d = Rc::clone(&hooks_cl);

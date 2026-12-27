@@ -11,11 +11,14 @@ homepage.workspace = true
 
 publish = false
 [dependencies]
+aws-lc-rs.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tb-core.workspace = true
 tb-keys.workspace = true
+tokio.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

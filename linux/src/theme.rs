@@ -230,6 +230,44 @@ headerbar, .tb-tab-strip {{
 .tb-proto-local {{ background-color: #3F3F46; }}
 .tb-proto-ssm {{ background-color: #EA580C; }}
 .tb-proto-k8s {{ background-color: #2563EB; }}
+.tb-ota-card-ready {{
+    background-color: {zebra};
+    border: 1px solid {brand};
+    border-radius: 10px;
+    padding: 12px 14px;
+}}
+.tb-ota-card-err {{
+    background-color: {zebra};
+    border: 1px solid #E5484D;
+    border-radius: 10px;
+    padding: 12px 14px;
+}}
+.tb-ota-sig {{
+    background-color: #134E2A;
+    color: #4ADE80;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 10px;
+    font-weight: 700;
+}}
+.tb-ota-pill {{
+    background-color: {toolbar};
+    color: {muted};
+    border-radius: 999px;
+    padding: 2px 7px;
+    font-size: 10px;
+    font-family: monospace;
+}}
+.tb-ota-progress trough {{
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: {border};
+}}
+.tb-ota-progress progress {{
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: {brand};
+}}
 ",
         canvas = p.canvas,
         text = p.text,

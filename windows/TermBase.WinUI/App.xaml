@@ -20,8 +20,25 @@
             <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#22C55E" />
             <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#4A4A4A" />
             <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#22C55E" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#34D399" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#16A34A" />
             <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#22C55E" />
+            <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#34D399" />
+            <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#16A34A" />
             <SolidColorBrush x:Key="ControlStrongStrokeColorDefaultBrush" Color="#22C55E" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillChecked" Color="#22C55E" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" Color="#34D399" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundFillCheckedPressed" Color="#16A34A" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeChecked" Color="#22C55E" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" Color="#34D399" />
+            <SolidColorBrush x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" Color="#16A34A" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundChecked" Color="#0B1A10" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" Color="#0B1A10" />
+            <SolidColorBrush x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" Color="#0B1A10" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#22C55E" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#34D399" />
+            <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#16A34A" />
+            <SolidColorBrush x:Key="ProgressBarForeground" Color="#22C55E" />
         </ResourceDictionary>
     </Application.Resources>
 </Application>

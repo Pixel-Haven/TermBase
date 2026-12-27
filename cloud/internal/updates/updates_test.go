@@ -95,17 +95,38 @@ func TestSelectArtifactPrefersNativeInstallers(t *testing.T) {
 			{Filename: "termbase-cli-0.1.0-windows-x86_64.zip", URL: "downloads/termbase-cli-0.1.0-windows-x86_64.zip", Platform: "windows", Arch: "x64", Kind: "cli"},
 			{Filename: "TermBase-0.1.0-linux-amd64.tar.gz", URL: "downloads/TermBase-0.1.0-linux-amd64.tar.gz", Platform: "linux", Arch: "amd64", Kind: "desktop"},
 			{Filename: "TermBase-0.1.0-linux-amd64.deb", URL: "downloads/TermBase-0.1.0-linux-amd64.deb", Platform: "linux", Arch: "amd64", Kind: "desktop"},
+			{Filename: "TermBase-0.1.0-linux-amd64.rpm", URL: "downloads/TermBase-0.1.0-linux-amd64.rpm", Platform: "linux", Arch: "amd64", Kind: "desktop"},
 			{Filename: "TermBase-0.1.0-linux-amd64.AppImage", URL: "downloads/TermBase-0.1.0-linux-amd64.AppImage", Platform: "linux", Arch: "amd64", Kind: "desktop"},
 		},
 	}
 
-	winArt := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "windows", "x64")
+	winArt := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "windows", "x64", "")
 	if winArt == nil || winArt.Filename != "TermBase-0.1.0-windows-x86_64-setup.exe" {
 		t.Fatalf("expected Windows -setup.exe, got %+v", winArt)
 	}
 
-	linArt := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "linux", "x64")
+	winZip := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "windows", "x64", "zip")
+	if winZip == nil || winZip.Filename != "TermBase-0.1.0-windows-x86_64.zip" {
+		t.Fatalf("expected Windows .zip when format=zip, got %+v", winZip)
+	}
+
+	linArt := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "linux", "x64", "")
 	if linArt == nil || linArt.Filename != "TermBase-0.1.0-linux-amd64.AppImage" {
 		t.Fatalf("expected Linux .AppImage, got %+v", linArt)
+	}
+
+	linDeb := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "linux", "x64", "deb")
+	if linDeb == nil || linDeb.Filename != "TermBase-0.1.0-linux-amd64.deb" {
+		t.Fatalf("expected Linux .deb when format=deb, got %+v", linDeb)
+	}
+
+	linRpm := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "linux", "x64", "rpm")
+	if linRpm == nil || linRpm.Filename != "TermBase-0.1.0-linux-amd64.rpm" {
+		t.Fatalf("expected Linux .rpm when format=rpm, got %+v", linRpm)
+	}
+
+	linTar := selectArtifact(m, "https://termbase.app/downloads/manifest.json", "linux", "x64", "tar.gz")
+	if linTar == nil || linTar.Filename != "TermBase-0.1.0-linux-amd64.tar.gz" {
+		t.Fatalf("expected Linux .tar.gz when format=tar.gz, got %+v", linTar)
 	}
 }

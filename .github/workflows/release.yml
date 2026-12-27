@@ -188,6 +188,7 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
           WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
@@ -214,6 +215,7 @@ jobs:
               /p:SelfContained=true `
               /p:PublishAot=false `
               /p:Version=$env:VERSION `
+              /p:TermBaseBuildNumber=$env:BUILD_NUMBER `
               /p:AssemblyVersion="$env:VERSION.0" `
               /p:FileVersion="$env:VERSION.0" `
               /p:PublishDir="$appDir\"
@@ -223,7 +225,7 @@ jobs:
               -c Release -p:Platform=x64 -p:RuntimeIdentifier=win-x64 `
               -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true `
               -p:SelfContained=true -p:PublishAot=false `
-              -p:Version=$env:VERSION -p:AssemblyVersion="$env:VERSION.0" -p:FileVersion="$env:VERSION.0" `
+              -p:Version=$env:VERSION -p:TermBaseBuildNumber=$env:BUILD_NUMBER -p:AssemblyVersion="$env:VERSION.0" -p:FileVersion="$env:VERSION.0" `
               -o $appDir
           }
 
@@ -453,6 +455,7 @@ jobs:
       - name: Build & package Linux GTK 4 installers (.deb, .rpm, .AppImage, .tar.gz) and CLI
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          TERMBASE_BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
           ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail

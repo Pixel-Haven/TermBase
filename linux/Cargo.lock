@@ -3915,11 +3915,14 @@ dependencies = [
 name = "tb-cloud-api"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "reqwest",
  "serde",
  "serde_json",
  "tb-core",
  "tb-keys",
+ "tokio",
+ "url",
  "uuid",
 ]
 

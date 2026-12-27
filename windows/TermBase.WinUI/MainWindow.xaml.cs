@@ -1,4 +1,5 @@
 using System.Net.Http;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Windowing;
@@ -19,9 +20,17 @@ namespace TermBase.WinUI;
 public sealed partial class MainWindow : Window
 {
     private const string AppVersion = "0.1.0";
-    private const int AppBuildNumber = 14;
+    private const int DefaultBuildNumber = 15;
+    private static readonly int AppBuildNumber = ResolveAppBuildNumber();
     private const string VaultResourceName = "app.termbase.cloud";
-    private static readonly HttpClient UpdateHttp = new() { Timeout = TimeSpan.FromSeconds(12) };
+
+    private static int ResolveAppBuildNumber()
+    {
+        var raw = typeof(MainWindow).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "TermBaseBuildNumber")?.Value;
+        return int.TryParse(raw, out var parsed) && parsed > 0 ? parsed : DefaultBuildNumber;
+    }
 
     private readonly HookRunner _hookRunner = new();
     private readonly DispatcherTimer _tunnelPollTimer;
@@ -40,8 +49,26 @@ public sealed partial class MainWindow : Window
     private string _cachedAccountEmail = "";
     private string? _selectedOrgId = null;
     private bool _closingConfirmed = false;
+    private bool _isInstallingUpdate = false;
     private bool _syncInFlight = false;
     private Action? _activeOverlayDismiss = null;
+
+    // Signed Ed25519 OTA Updater state (1:1 parity with macOS TermBaseUpdater)
+    private OtaUpdatePhase _otaPhase = OtaUpdatePhase.Idle;
+    private OtaCheckResult? _otaCheckResult = null;
+    private string? _otaStagedPath = null;
+    private double _otaDownloadProgress = 0.0;
+    private long _otaBytesReceived = 0;
+    private long _otaTotalBytes = 0;
+    private string _otaVerifyStage = "";
+    private string _otaErrorMessage = "";
+    private bool _otaCheckInFlight = false;
+    private bool _otaModalVisible = false;
+    private Border? _otaModalStatusHost = null;
+    private StackPanel? _otaModalFooterHost = null;
+    private ProgressBar? _otaDownloadBar = null;
+    private TextBlock? _otaDownloadPctText = null;
+    private TextBlock? _otaDownloadBytesText = null;
 
     private readonly List<JsonElement> _groups = new();
     private readonly List<JsonElement> _hosts = new();
@@ -92,6 +119,7 @@ public sealed partial class MainWindow : Window
 
         ApplyThemeToChrome();
         RefreshAccountCardChrome();
+        RefreshOtaCompactIndicator();
         RebuildVaultSelector();
         MigrateAllLegacyWindowsVaultSecrets();
         PromoteDirectHostSecretsIntoKeychain();
@@ -174,7 +202,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_closingConfirmed) return;
+        if (_closingConfirmed || _isInstallingUpdate) return;
         var hasRemote = _openTabs.Any(t => t.Protocol != "local_pty") || _activeTunnels.Count > 0;
         if (!hasRemote)
         {
@@ -2226,7 +2254,10 @@ public sealed partial class MainWindow : Window
     private async void OnOpenPaletteClick(object sender, RoutedEventArgs e) => await ShowCommandPaletteAsync();
     private async void OnOpenAiClick(object sender, RoutedEventArgs e) => await ShowAiComposerDialogAsync(_openTabs.FirstOrDefault(t => t.Id == _activeTabId));
     private async void OnOpenAccountClick(object sender, RoutedEventArgs e) => await ShowAccountModalAsync();
-    private async void OnCheckUpdatesClick(object sender, RoutedEventArgs e) => await CheckForUpdatesAsync(interactive: true);
+    private void OnCheckUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        OpenSoftwareUpdatesModal();
+    }
 
     private void OnToggleViewModeClick(object sender, RoutedEventArgs e)
     {
@@ -2268,97 +2299,198 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // ─── OTA Update Checker with Visible UI Feedback ───────────────────────────
+    // ─── Signed Ed25519 OTA Self-Updater (1:1 macOS Parity) ────────────────────
+    private void OpenSoftwareUpdatesModal()
+    {
+        ShowSoftwareUpdatesModal();
+        if (_otaPhase is OtaUpdatePhase.Idle or OtaUpdatePhase.UpToDate or OtaUpdatePhase.Disabled or OtaUpdatePhase.Failed)
+        {
+            _ = CheckForUpdatesAsync(interactive: false);
+        }
+    }
+
+    private void RefreshOtaCompactIndicator()
+    {
+        var p = CurrentPalette;
+        switch (_otaPhase)
+        {
+            case OtaUpdatePhase.Checking:
+                OtaStatusText.Text = "Checking for updates…";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush(p.Muted);
+                break;
+            case OtaUpdatePhase.Available when _otaCheckResult is not null:
+                OtaStatusText.Text = $"Update v{_otaCheckResult.LatestVersion} (b{_otaCheckResult.BuildNumber})";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
+                break;
+            case OtaUpdatePhase.Downloading:
+                OtaStatusText.Text = $"Downloading {(int)Math.Round(_otaDownloadProgress * 100)}%";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
+                break;
+            case OtaUpdatePhase.Verifying:
+                OtaStatusText.Text = "Verifying update…";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
+                break;
+            case OtaUpdatePhase.ReadyToInstall when _otaCheckResult is not null:
+                OtaStatusText.Text = $"Install v{_otaCheckResult.LatestVersion} (b{_otaCheckResult.BuildNumber}) ↻";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
+                break;
+            case OtaUpdatePhase.Disabled:
+                OtaStatusText.Text = $"v{AppVersion} · Managed";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush(p.Muted);
+                break;
+            case OtaUpdatePhase.Failed:
+                OtaStatusText.Text = "Update check failed";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush("#E5484D");
+                break;
+            case OtaUpdatePhase.UpToDate:
+                OtaStatusText.Text = $"✓ v{AppVersion} · b{AppBuildNumber}";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
+                break;
+            default:
+                OtaStatusText.Text = $"v{AppVersion} · b{AppBuildNumber}";
+                OtaStatusText.Foreground = PureNeutralTokens.Brush(p.Muted);
+                break;
+        }
+    }
+
     private async Task CheckForUpdatesAsync(bool interactive)
     {
-        if (interactive) OtaStatusText.Text = "Checking for updates…";
+        if (_otaCheckInFlight) return;
+        if (_otaPhase is OtaUpdatePhase.Downloading or OtaUpdatePhase.Verifying or OtaUpdatePhase.ReadyToInstall)
+        {
+            if (interactive) ShowSoftwareUpdatesModal();
+            return;
+        }
+
+        _otaCheckInFlight = true;
+        if (interactive)
+        {
+            ShowSoftwareUpdatesModal();
+        }
+        if (interactive || _otaModalVisible)
+        {
+            _otaPhase = OtaUpdatePhase.Checking;
+            RefreshOtaCompactIndicator();
+            RefreshSoftwareUpdatesModalView();
+        }
+
         try
         {
-            var arch = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "arm64" : "x64";
-            var url = $"{_serverOrigin.TrimEnd('/')}/v2/updates/latest?platform=windows&arch={arch}&current_version={Uri.EscapeDataString(AppVersion)}&current_build={AppBuildNumber}";
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.Add("Accept", "application/json");
-            req.Headers.Add("User-Agent", $"TermBase-Windows/{AppVersion}");
-            using var resp = await UpdateHttp.SendAsync(req);
-            var body = await resp.Content.ReadAsStringAsync();
-            if (!resp.IsSuccessStatusCode)
+            var result = await TermBaseUpdaterService.CheckForUpdatesAsync(_serverOrigin, AppVersion, AppBuildNumber);
+            _otaCheckResult = result;
+            if (result.UpdatesDisabled)
             {
-                if (interactive)
-                {
-                    OtaStatusText.Text = "Update check failed";
-                    await ShowUpdateDialogAsync("Update Check Failed", $"Server returned HTTP {(int)resp.StatusCode}.", null);
-                }
-                return;
+                _otaPhase = OtaUpdatePhase.Disabled;
+                _otaErrorMessage = string.IsNullOrWhiteSpace(result.Message)
+                    ? "Updates are managed by your administrator on this server."
+                    : result.Message;
             }
-            using var doc = JsonDocument.Parse(body);
-            var r = doc.RootElement;
-            var available = r.TryGetProperty("update_available", out var av) && av.GetBoolean();
-            var latestVer = GetStr(r, "latest_version", AppVersion);
-            var latestBuild = GetInt(r, "build_number", AppBuildNumber);
-            var notes = GetStr(r, "release_notes");
-            var kid = GetStr(r, "signing_kid");
-            string? dlUrl = null;
-            string? shaPrev = null;
-            if (r.TryGetProperty("artifact", out var art) && art.ValueKind == JsonValueKind.Object)
+            else if (result.UpdateAvailable && result.Artifact is not null)
             {
-                dlUrl = GetStr(art, "download_url");
-                var sha = GetStr(art, "sha256");
-                if (sha.Length >= 16) shaPrev = sha[..16] + "…";
-            }
-
-            if (available && !string.IsNullOrWhiteSpace(dlUrl))
-            {
-                OtaStatusText.Text = $"Update v{latestVer} (b{latestBuild}) ready";
-                OtaStatusText.Foreground = PureNeutralTokens.Brush(CurrentPalette.BrandEmerald);
-                if (interactive)
-                {
-                    var detail = $"TermBase v{latestVer} (build {latestBuild}) is available."
-                        + (string.IsNullOrEmpty(notes) ? "" : $"\n\n{notes}")
-                        + (string.IsNullOrEmpty(shaPrev) ? "" : $"\n\nSHA-256: {shaPrev}")
-                        + (string.IsNullOrEmpty(kid) ? "" : $" · Signed ({kid[..Math.Min(12, kid.Length)]})");
-                    await ShowUpdateDialogAsync("Software Update Available", detail, dlUrl);
-                }
+                _otaPhase = OtaUpdatePhase.Available;
+                _otaErrorMessage = "";
             }
             else
             {
-                OtaStatusText.Text = $"✓ v{AppVersion} (b{AppBuildNumber})";
-                OtaStatusText.Foreground = PureNeutralTokens.Brush(CurrentPalette.BrandEmerald);
-                if (interactive)
-                {
-                    await ShowUpdateDialogAsync("TermBase is Up to Date", $"You are running the latest verified release (v{AppVersion}, build {AppBuildNumber}).", null);
-                }
+                _otaPhase = OtaUpdatePhase.UpToDate;
+                _otaErrorMessage = "";
             }
         }
         catch (Exception ex)
         {
-            if (interactive)
+            if (interactive || _otaModalVisible)
             {
-                OtaStatusText.Text = "Update check failed";
-                await ShowUpdateDialogAsync("Update Check Failed", ex.Message, null);
+                _otaPhase = OtaUpdatePhase.Failed;
+                _otaErrorMessage = ex.Message;
             }
+        }
+        finally
+        {
+            _otaCheckInFlight = false;
+            RefreshOtaCompactIndicator();
+            RefreshSoftwareUpdatesModalView();
         }
     }
 
-    private async Task ShowUpdateDialogAsync(string title, string message, string? downloadUrl)
+    private async Task DownloadAndStageUpdateAsync()
     {
-        var p = CurrentPalette;
-        var autoCheck = new CheckBox { Content = "Check for updates automatically on launch", IsChecked = _autoCheckUpdates };
-        autoCheck.Checked += (_, _) => { _autoCheckUpdates = true; SavePersistedCloudCache(); };
-        autoCheck.Unchecked += (_, _) => { _autoCheckUpdates = false; SavePersistedCloudCache(); };
-        var panel = new StackPanel { Spacing = 10, MinWidth = 420 };
-        panel.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 12.5 });
-        panel.Children.Add(autoCheck);
-        panel.Children.Add(MakeMutedText($"Installed v{AppVersion} (build {AppBuildNumber}) · {_serverOrigin}"));
-        var dlg = new ContentDialog
+        if (_otaPhase != OtaUpdatePhase.Available || _otaCheckResult is null) return;
+        var check = _otaCheckResult;
+        _otaPhase = OtaUpdatePhase.Downloading;
+        _otaDownloadProgress = 0.0;
+        _otaBytesReceived = 0;
+        _otaTotalBytes = check.Artifact?.SizeBytes ?? 0;
+        _otaVerifyStage = "";
+        _otaErrorMessage = "";
+        RefreshOtaCompactIndicator();
+        RefreshSoftwareUpdatesModalView();
+
+        try
         {
-            Title = title,
-            Content = panel,
-            PrimaryButtonText = string.IsNullOrWhiteSpace(downloadUrl) ? null : "Download Installer",
-            CloseButtonText = string.IsNullOrWhiteSpace(downloadUrl) ? "Done" : "Later",
-        };
-        if (await ShowDialogSafeAsync(dlg) == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(downloadUrl) && Uri.TryCreate(downloadUrl, UriKind.Absolute, out var uri))
+            var stagedPath = await TermBaseUpdaterService.DownloadAndStageUpdateAsync(
+                check,
+                AppVersion,
+                onProgress: (frac, recv, total) =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _otaDownloadProgress = frac;
+                        _otaBytesReceived = recv;
+                        _otaTotalBytes = total;
+                        if (_otaPhase == OtaUpdatePhase.Downloading)
+                        {
+                            RefreshOtaCompactIndicator();
+                            UpdateSoftwareUpdatesDownloadProgress();
+                        }
+                    });
+                },
+                onStage: stage =>
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        _otaPhase = OtaUpdatePhase.Verifying;
+                        _otaVerifyStage = stage;
+                        RefreshOtaCompactIndicator();
+                        RefreshSoftwareUpdatesModalView();
+                    });
+                });
+
+            _otaStagedPath = stagedPath;
+            _otaPhase = OtaUpdatePhase.ReadyToInstall;
+            RefreshOtaCompactIndicator();
+            RefreshSoftwareUpdatesModalView();
+        }
+        catch (Exception ex)
         {
-            await Windows.System.Launcher.LaunchUriAsync(uri);
+            _otaPhase = OtaUpdatePhase.Failed;
+            _otaErrorMessage = ex.Message;
+            RefreshOtaCompactIndicator();
+            RefreshSoftwareUpdatesModalView();
+        }
+    }
+
+    private void InstallStagedUpdateAndQuit()
+    {
+        if (_otaPhase != OtaUpdatePhase.ReadyToInstall || string.IsNullOrWhiteSpace(_otaStagedPath)) return;
+        try
+        {
+            _isInstallingUpdate = true;
+            _closingConfirmed = true;
+            CloseFloatingOverlay();
+            TeardownAllRuntimeResources();
+            TermBaseUpdaterService.LaunchSelfInstallAndRelaunch(_otaStagedPath);
+            Close();
+            Application.Current.Exit();
+            Environment.Exit(0);
+        }
+        catch (Exception ex)
+        {
+            _isInstallingUpdate = false;
+            _closingConfirmed = false;
+            _otaPhase = OtaUpdatePhase.Failed;
+            _otaErrorMessage = ex.Message;
+            RefreshOtaCompactIndicator();
+            ShowSoftwareUpdatesModal();
         }
     }
 

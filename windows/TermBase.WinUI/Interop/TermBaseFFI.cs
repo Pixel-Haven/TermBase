@@ -184,6 +184,9 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_updates_check_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint UpdatesCheckJson(string apiOrigin, string platform, string arch, string currentVersion);
 
+    [LibraryImport(LibName, EntryPoint = "tb_updates_check_verified_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint UpdatesCheckVerifiedJson(string apiOrigin, string platform, string arch, string currentVersion, ulong currentBuild, string? preferredFormat);
+
     [LibraryImport(LibName, EntryPoint = "tb_cloud_auth_providers_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint CloudAuthProvidersJson(string apiOrigin);
 

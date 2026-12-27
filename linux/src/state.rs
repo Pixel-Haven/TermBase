@@ -136,6 +136,7 @@ pub struct LinuxWorkbenchState {
     pub doc: LocalVaultDocument,
     pub theme: ThemeVariant,
     pub server_origin: String,
+    pub auto_check_updates: bool,
     pub active_section: SidebarSection,
     pub active_group_id: Option<String>,
     pub active_vault_scope: String,
@@ -164,6 +165,7 @@ impl LinuxWorkbenchState {
     }
 
     /// Loads state from disk or initializes a fresh local vault with Local Shell.
+    #[allow(clippy::too_many_lines)]
     pub fn load(vault_path: PathBuf) -> Self {
         let mut doc = load_vault(&vault_path).unwrap_or_default();
         if doc.vaults.is_empty() {
@@ -248,11 +250,15 @@ impl LinuxWorkbenchState {
         } else {
             (Vec::new(), Vec::new())
         };
+        let auto_check_updates = std::fs::read_to_string(config_dir.join("auto_update"))
+            .ok()
+            .is_none_or(|s| !s.trim().eq_ignore_ascii_case("false"));
         let mut wb = Self {
             vault_path,
             doc,
             theme,
             server_origin,
+            auto_check_updates,
             active_section: SidebarSection::Hosts,
             active_group_id: None,
             active_vault_scope: "personal".to_owned(),
@@ -1294,8 +1300,20 @@ impl LinuxWorkbenchState {
         true
     }
 
+    /// Persists automatic launch update-check preference.
+    pub fn set_auto_check_updates(&mut self, enabled: bool) {
+        self.auto_check_updates = enabled;
+        if let Some(parent) = self.vault_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            let _ = std::fs::write(
+                parent.join("auto_update"),
+                if enabled { "true" } else { "false" },
+            );
+        }
+    }
+
     /// Monotonic desktop build number matching release manifests.
-    pub const BUILD_NUMBER: u64 = 14;
+    pub const BUILD_NUMBER: u64 = crate::updater::current_build_number();
 
     /// Fetches `/v2/me`, `/v2/orgs`, nested teams for each org, `/v2/sync/scopes`,
     /// registers this Linux device (`POST /v2/devices`), and pulls org/team vault changes.
@@ -1700,13 +1718,15 @@ impl LinuxWorkbenchState {
     /// Checks and cryptographically verifies the signed Ed25519 OTA manifest from the configured server origin.
     pub async fn check_ota_updates(&self) -> tb_core::Result<(OtaUpdateCheckResponse, bool)> {
         let client = CloudApiClient::new(&self.server_origin)?;
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "x64"
-        };
+        let kind = crate::updater::LinuxInstallKind::detect();
         client
-            .check_and_verify_updates("linux", arch, CORE_VERSION, Some(Self::BUILD_NUMBER))
+            .check_and_verify_updates_with_format(
+                "linux",
+                crate::updater::current_arch(),
+                CORE_VERSION,
+                Some(Self::BUILD_NUMBER),
+                Some(kind.preferred_format()),
+            )
             .await
     }
 

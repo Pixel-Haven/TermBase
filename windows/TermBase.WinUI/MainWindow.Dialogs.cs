@@ -315,7 +315,7 @@ public sealed partial class MainWindow
                 ("\uE8B7", p.Text, "Open Dual-Pane SFTP", "Transfer files between local disk and remote SSH host", "", () => OpenSftpTab(null)),
                 ("\uE77B", p.BrandEmerald, "Account & Cloud Sync", string.IsNullOrEmpty(_cachedAccountEmail) ? "Sign in to sync encrypted vaults" : _cachedAccountEmail, "", () => _ = ShowAccountModalAsync()),
                 (_isDarkTheme ? "\uE706" : "\uE708", p.Text, "Switch Appearance", _isDarkTheme ? "Currently Dark — switch to Light" : "Currently Light — switch to Dark", "", () => ToggleTheme()),
-                ("\uE895", p.Text, "Check for Software Updates", $"Installed v{AppVersion} (build {AppBuildNumber})", "", () => _ = CheckForUpdatesAsync(interactive: true)),
+                ("\uE895", p.Text, "Check for Software Updates", $"Installed v{AppVersion} (build {AppBuildNumber})", "", () => OpenSoftwareUpdatesModal()),
             };
             var matchedActions = actions.Where(a => string.IsNullOrEmpty(q)
                 || a.title.Contains(q, StringComparison.OrdinalIgnoreCase)
@@ -420,6 +420,458 @@ public sealed partial class MainWindow
         ShowFloatingOverlay(card, null, VerticalAlignment.Top, new Thickness(0, 72, 0, 0));
         queryBox.Focus(FocusState.Programmatic);
         return Task.CompletedTask;
+    }
+
+    // ─── 1b. Frameless Software Updates Modal (1:1 macOS TermBaseUpdateSheet) ─
+    private void ShowSoftwareUpdatesModal()
+    {
+        var p = CurrentPalette;
+
+        var card = new Border
+        {
+            Width = 500,
+            Background = PureNeutralTokens.Brush(p.Panel),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+        };
+
+        var root = new StackPanel();
+
+        // Header
+        var header = new Grid { Padding = new Thickness(20, 18, 20, 14), ColumnSpacing = 12 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var mark = BuildTermBaseAppMark(38);
+        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+        titles.Children.Add(new TextBlock
+        {
+            Text = "Software Updates",
+            Foreground = PureNeutralTokens.Brush(p.Text),
+            FontSize = 16,
+            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+        });
+        titles.Children.Add(new TextBlock
+        {
+            Text = $"Installed v{AppVersion} (build {AppBuildNumber}) · {TermBaseUpdaterService.CurrentArch}",
+            Foreground = PureNeutralTokens.Brush(p.Muted),
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 11.5,
+        });
+
+        var closeBtn = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE711", FontSize = 11, Foreground = PureNeutralTokens.Brush(p.Muted) },
+            Width = 28,
+            Height = 28,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(14),
+            Background = PureNeutralTokens.Brush(p.Hover),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(closeBtn, "Close (Esc)");
+        closeBtn.Click += (_, _) => CloseFloatingOverlay();
+
+        Grid.SetColumn(mark, 0);
+        Grid.SetColumn(titles, 1);
+        Grid.SetColumn(closeBtn, 2);
+        header.Children.Add(mark);
+        header.Children.Add(titles);
+        header.Children.Add(closeBtn);
+        root.Children.Add(header);
+
+        root.Children.Add(new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border) });
+
+        // Body
+        var body = new StackPanel { Padding = new Thickness(20), Spacing = 14 };
+        _otaModalStatusHost = new Border();
+        body.Children.Add(_otaModalStatusHost);
+
+        var autoCheck = new CheckBox
+        {
+            Content = new TextBlock { Text = "Check for updates automatically on launch", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 12 },
+            IsChecked = _autoCheckUpdates,
+        };
+        autoCheck.Checked += (_, _) => { _autoCheckUpdates = true; SavePersistedCloudCache(); };
+        autoCheck.Unchecked += (_, _) => { _autoCheckUpdates = false; SavePersistedCloudCache(); };
+        body.Children.Add(autoCheck);
+        root.Children.Add(body);
+
+        root.Children.Add(new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border) });
+
+        // Footer Bar
+        var footerBar = new Border
+        {
+            Background = PureNeutralTokens.Brush(p.Canvas),
+            Padding = new Thickness(20, 12, 20, 12),
+            CornerRadius = new CornerRadius(0, 0, 11, 11),
+        };
+        var footerGrid = new Grid();
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var originRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        originRow.Children.Add(new FontIcon { Glyph = "\uE72E", FontSize = 11, Foreground = PureNeutralTokens.Brush(p.BrandEmerald) });
+        var displayOrigin = _serverOrigin.Replace("https://", "", StringComparison.OrdinalIgnoreCase).TrimEnd('/');
+        originRow.Children.Add(new TextBlock
+        {
+            Text = displayOrigin,
+            Foreground = PureNeutralTokens.Brush(p.Subtle),
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 10.5,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+
+        _otaModalFooterHost = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+
+        Grid.SetColumn(originRow, 0);
+        Grid.SetColumn(_otaModalFooterHost, 1);
+        footerGrid.Children.Add(originRow);
+        footerGrid.Children.Add(_otaModalFooterHost);
+        footerBar.Child = footerGrid;
+        root.Children.Add(footerBar);
+
+        card.Child = root;
+
+        _otaModalVisible = true;
+        ShowFloatingOverlay(card, onDismiss: () =>
+        {
+            _otaModalVisible = false;
+            _otaModalStatusHost = null;
+            _otaModalFooterHost = null;
+            _otaDownloadBar = null;
+            _otaDownloadPctText = null;
+            _otaDownloadBytesText = null;
+        });
+
+        RefreshSoftwareUpdatesModalView();
+    }
+
+    private void UpdateSoftwareUpdatesDownloadProgress()
+    {
+        if (!_otaModalVisible) return;
+        if (_otaDownloadBar is not null)
+        {
+            _otaDownloadBar.Value = Math.Clamp(_otaDownloadProgress * 100.0, 0.0, 100.0);
+        }
+        if (_otaDownloadPctText is not null)
+        {
+            _otaDownloadPctText.Text = $"{(int)Math.Round(_otaDownloadProgress * 100.0)}%";
+        }
+        if (_otaDownloadBytesText is not null)
+        {
+            _otaDownloadBytesText.Text = _otaTotalBytes > 0
+                ? $"{TermBaseUpdaterService.FormatBytes(_otaBytesReceived)} of {TermBaseUpdaterService.FormatBytes(_otaTotalBytes)}"
+                : TermBaseUpdaterService.FormatBytes(_otaBytesReceived);
+        }
+    }
+
+    private void RefreshSoftwareUpdatesModalView()
+    {
+        if (!_otaModalVisible || _otaModalStatusHost is null || _otaModalFooterHost is null) return;
+        var p = CurrentPalette;
+        _otaDownloadBar = null;
+        _otaDownloadPctText = null;
+        _otaDownloadBytesText = null;
+
+        var statusCard = new Border
+        {
+            Background = PureNeutralTokens.Brush(p.Canvas),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14),
+        };
+
+        switch (_otaPhase)
+        {
+            case OtaUpdatePhase.Idle:
+            case OtaUpdatePhase.Checking:
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+                row.Children.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20, Foreground = PureNeutralTokens.Brush(p.BrandEmerald) });
+                var txt = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+                txt.Children.Add(new TextBlock { Text = "Checking for updates…", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                txt.Children.Add(new TextBlock { Text = $"Verifying signed release manifest against {_serverOrigin}.", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5, TextWrapping = TextWrapping.Wrap });
+                row.Children.Add(txt);
+                statusCard.Child = row;
+                break;
+            }
+            case OtaUpdatePhase.UpToDate:
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+                row.Children.Add(new Border
+                {
+                    Width = 34,
+                    Height = 34,
+                    CornerRadius = new CornerRadius(17),
+                    Background = PureNeutralTokens.Brush("#2922C55E"),
+                    Child = new FontIcon { Glyph = "\uE73E", FontSize = 15, Foreground = PureNeutralTokens.Brush(p.BrandEmerald) },
+                });
+                var txt = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+                txt.Children.Add(new TextBlock { Text = "TermBase is up to date", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                txt.Children.Add(new TextBlock { Text = $"You are running the latest verified release (v{AppVersion}, build {AppBuildNumber}).", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5, TextWrapping = TextWrapping.Wrap });
+                row.Children.Add(txt);
+                statusCard.Child = row;
+                break;
+            }
+            case OtaUpdatePhase.Disabled:
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+                row.Children.Add(new FontIcon { Glyph = "\uE72E", FontSize = 18, Foreground = PureNeutralTokens.Brush(p.Muted) });
+                var txt = new StackPanel { Spacing = 3 };
+                txt.Children.Add(new TextBlock { Text = "Managed by Administrator", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                txt.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(_otaErrorMessage) ? "Updates are managed by your administrator on this server." : _otaErrorMessage, Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5, TextWrapping = TextWrapping.Wrap });
+                row.Children.Add(txt);
+                statusCard.Child = row;
+                break;
+            }
+            case OtaUpdatePhase.Available when _otaCheckResult is not null:
+            {
+                statusCard.BorderBrush = PureNeutralTokens.Brush("#5922C55E");
+                var box = new StackPanel { Spacing = 10 };
+                var topRow = new Grid();
+                topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var verRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+                verRow.Children.Add(new TextBlock { Text = $"TermBase v{_otaCheckResult.LatestVersion}", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+                verRow.Children.Add(new Border
+                {
+                    Background = PureNeutralTokens.Brush(p.Hover),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock { Text = $"build {_otaCheckResult.BuildNumber}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
+                });
+                Grid.SetColumn(verRow, 0);
+                topRow.Children.Add(verRow);
+
+                if (_otaCheckResult.SignatureVerified)
+                {
+                    var sigBadge = new Border
+                    {
+                        Background = PureNeutralTokens.Brush("#2422C55E"),
+                        CornerRadius = new CornerRadius(10),
+                        Padding = new Thickness(8, 3, 8, 3),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    var sigRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
+                    sigRow.Children.Add(new FontIcon { Glyph = "\uEA18", FontSize = 10, Foreground = PureNeutralTokens.Brush(p.BrandEmerald) });
+                    sigRow.Children.Add(new TextBlock { Text = "Signature Verified", Foreground = PureNeutralTokens.Brush(p.BrandEmerald), FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                    sigBadge.Child = sigRow;
+                    Grid.SetColumn(sigBadge, 1);
+                    topRow.Children.Add(sigBadge);
+                }
+                box.Children.Add(topRow);
+
+                if (!string.IsNullOrWhiteSpace(_otaCheckResult.ReleaseNotes))
+                {
+                    var notesBox = new Border
+                    {
+                        Background = PureNeutralTokens.Brush(p.Panel),
+                        BorderBrush = PureNeutralTokens.Brush(p.Border),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(7),
+                        Padding = new Thickness(10),
+                        Child = new ScrollViewer
+                        {
+                            MaxHeight = 120,
+                            Content = new TextBlock
+                            {
+                                Text = _otaCheckResult.ReleaseNotes.Trim(),
+                                Foreground = PureNeutralTokens.Brush(p.Text),
+                                FontSize = 12,
+                                TextWrapping = TextWrapping.Wrap,
+                            },
+                        },
+                    };
+                    box.Children.Add(notesBox);
+                }
+
+                if (_otaCheckResult.Artifact is not null)
+                {
+                    var artRow = new Grid();
+                    artRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    artRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var fn = new TextBlock
+                    {
+                        Text = _otaCheckResult.Artifact.Filename,
+                        Foreground = PureNeutralTokens.Brush(p.Muted),
+                        FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                        FontSize = 10.5,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                    };
+                    var sz = new TextBlock
+                    {
+                        Text = TermBaseUpdaterService.FormatBytes(_otaCheckResult.Artifact.SizeBytes),
+                        Foreground = PureNeutralTokens.Brush(p.Subtle),
+                        FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                        FontSize = 10.5,
+                    };
+                    Grid.SetColumn(fn, 0);
+                    Grid.SetColumn(sz, 1);
+                    artRow.Children.Add(fn);
+                    artRow.Children.Add(sz);
+                    box.Children.Add(artRow);
+                }
+
+                statusCard.Child = box;
+                break;
+            }
+            case OtaUpdatePhase.Downloading:
+            {
+                var box = new StackPanel { Spacing = 10 };
+                var topRow = new Grid();
+                topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                var titleTxt = new TextBlock { Text = "Downloading update…", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+                _otaDownloadPctText = new TextBlock
+                {
+                    Text = $"{(int)Math.Round(_otaDownloadProgress * 100.0)}%",
+                    Foreground = PureNeutralTokens.Brush(p.BrandEmerald),
+                    FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                    FontSize = 11.5,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                };
+                Grid.SetColumn(titleTxt, 0);
+                Grid.SetColumn(_otaDownloadPctText, 1);
+                topRow.Children.Add(titleTxt);
+                topRow.Children.Add(_otaDownloadPctText);
+                box.Children.Add(topRow);
+
+                _otaDownloadBar = new ProgressBar
+                {
+                    Minimum = 0,
+                    Maximum = 100,
+                    Value = Math.Clamp(_otaDownloadProgress * 100.0, 0.0, 100.0),
+                    Foreground = PureNeutralTokens.Brush(p.BrandEmerald),
+                    Height = 6,
+                };
+                box.Children.Add(_otaDownloadBar);
+
+                _otaDownloadBytesText = new TextBlock
+                {
+                    Text = _otaTotalBytes > 0
+                        ? $"{TermBaseUpdaterService.FormatBytes(_otaBytesReceived)} of {TermBaseUpdaterService.FormatBytes(_otaTotalBytes)}"
+                        : TermBaseUpdaterService.FormatBytes(_otaBytesReceived),
+                    Foreground = PureNeutralTokens.Brush(p.Muted),
+                    FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                    FontSize = 11,
+                };
+                box.Children.Add(_otaDownloadBytesText);
+                statusCard.Child = box;
+                break;
+            }
+            case OtaUpdatePhase.Verifying:
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+                row.Children.Add(new ProgressRing { IsActive = true, Width = 20, Height = 20, Foreground = PureNeutralTokens.Brush(p.BrandEmerald) });
+                var txt = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+                txt.Children.Add(new TextBlock { Text = "Verifying integrity & signature", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                txt.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(_otaVerifyStage) ? "Verifying SHA-256 checksum…" : _otaVerifyStage, Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5 });
+                row.Children.Add(txt);
+                statusCard.Child = row;
+                break;
+            }
+            case OtaUpdatePhase.ReadyToInstall when _otaCheckResult is not null:
+            {
+                statusCard.BorderBrush = PureNeutralTokens.Brush("#7322C55E");
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+                row.Children.Add(new Border
+                {
+                    Width = 34,
+                    Height = 34,
+                    CornerRadius = new CornerRadius(17),
+                    Background = PureNeutralTokens.Brush("#2E22C55E"),
+                    Child = new FontIcon { Glyph = "\uE895", FontSize = 15, Foreground = PureNeutralTokens.Brush(p.BrandEmerald) },
+                });
+                var txt = new StackPanel { Spacing = 3, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 390 };
+                txt.Children.Add(new TextBlock { Text = $"Ready to install v{_otaCheckResult.LatestVersion} (build {_otaCheckResult.BuildNumber})", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                txt.Children.Add(new TextBlock { Text = "Ed25519 manifest signature and SHA-256 checksum verified. TermBase will update silently in place and relaunch.", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5, TextWrapping = TextWrapping.Wrap });
+                row.Children.Add(txt);
+                statusCard.Child = row;
+                break;
+            }
+            case OtaUpdatePhase.Failed:
+            {
+                statusCard.BorderBrush = PureNeutralTokens.Brush("#73E5484D");
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+                row.Children.Add(new FontIcon { Glyph = "\uE7BA", FontSize = 16, Foreground = PureNeutralTokens.Brush("#E5484D"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) });
+                var txt = new StackPanel { Spacing = 3, MaxWidth = 400 };
+                txt.Children.Add(new TextBlock { Text = "Update Failed", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                txt.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(_otaErrorMessage) ? "Unable to verify or install update." : _otaErrorMessage, Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5, TextWrapping = TextWrapping.Wrap });
+                row.Children.Add(txt);
+                statusCard.Child = row;
+                break;
+            }
+        }
+
+        _otaModalStatusHost.Child = statusCard;
+
+        // Footer buttons
+        _otaModalFooterHost.Children.Clear();
+        Button MakeOutlineBtn(string label, Action onClick)
+        {
+            var b = new Button
+            {
+                Content = label,
+                Background = PureNeutralTokens.Brush(p.Panel),
+                Foreground = PureNeutralTokens.Brush(p.Text),
+                BorderBrush = PureNeutralTokens.Brush(p.Border),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(12, 6, 12, 6),
+                FontSize = 12,
+            };
+            b.Click += (_, _) => onClick();
+            return b;
+        }
+        Button MakeEmeraldBtn(string label, Action onClick)
+        {
+            var b = new Button
+            {
+                Content = label,
+                Background = PureNeutralTokens.Brush(p.BrandEmerald),
+                Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(14, 6, 14, 6),
+                FontSize = 12,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            };
+            b.Click += (_, _) => onClick();
+            return b;
+        }
+
+        switch (_otaPhase)
+        {
+            case OtaUpdatePhase.Checking:
+            case OtaUpdatePhase.Downloading:
+            case OtaUpdatePhase.Verifying:
+                _otaModalFooterHost.Children.Add(MakeOutlineBtn("Hide", CloseFloatingOverlay));
+                break;
+
+            case OtaUpdatePhase.Available when _otaCheckResult is not null:
+                if (_otaCheckResult.Artifact is not null && Uri.TryCreate(_otaCheckResult.Artifact.DownloadUrl, UriKind.Absolute, out var browserUri))
+                {
+                    _otaModalFooterHost.Children.Add(MakeOutlineBtn("Download in Browser", () => _ = Launcher.LaunchUriAsync(browserUri)));
+                }
+                _otaModalFooterHost.Children.Add(MakeEmeraldBtn("Download & Verify", () => _ = DownloadAndStageUpdateAsync()));
+                break;
+
+            case OtaUpdatePhase.ReadyToInstall:
+                _otaModalFooterHost.Children.Add(MakeOutlineBtn("Later", CloseFloatingOverlay));
+                _otaModalFooterHost.Children.Add(MakeEmeraldBtn("Install & Relaunch", InstallStagedUpdateAndQuit));
+                break;
+
+            default:
+                _otaModalFooterHost.Children.Add(MakeEmeraldBtn("Check Now", () => _ = CheckForUpdatesAsync(interactive: true)));
+                break;
+        }
     }
 
     // ─── 2. Inline AI Shell Composer (Ctrl+Shift+K) ────────────────────────────

@@ -761,6 +761,60 @@ pub unsafe extern "C" fn tb_updates_check_json(
     }
 }
 
+/// Checks `/v2/updates/latest` with monotonic build number and optional preferred artifact format,
+/// cryptographically verifying the Ed25519 signature against `/v2/entitlement-keys` JWKS.
+/// Returns JSON `{ "response": OtaUpdateCheckResponse, "signature_verified": bool }`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_updates_check_verified_json(
+    api_origin_utf8: *const c_char,
+    platform_utf8: *const c_char,
+    arch_utf8: *const c_char,
+    current_version_utf8: *const c_char,
+    current_build: u64,
+    preferred_format_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(platform), Some(arch), Some(ver)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(platform_utf8),
+        c_str_to_rust(arch_utf8),
+        c_str_to_rust(current_version_utf8),
+    ) else {
+        return err_json("origin, platform, arch, and current_version are required");
+    };
+    let preferred_format = c_str_to_rust(preferred_format_utf8).filter(|s| !s.trim().is_empty());
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let build_opt = if current_build > 0 {
+        Some(current_build)
+    } else {
+        None
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client
+            .check_and_verify_updates_with_format(
+                &platform,
+                &arch,
+                &ver,
+                build_opt,
+                preferred_format.as_deref(),
+            )
+            .await
+    });
+    match res {
+        Ok((resp, verified)) => serde_json::to_string(&serde_json::json!({
+            "response": resp,
+            "signature_verified": verified,
+        }))
+        .map_or_else(err_json, rust_to_c_string),
+        Err(e) => err_json(e),
+    }
+}
+
 /// Fetches `/v2/me` for the signed-in bearer token.
 ///
 /// # Safety

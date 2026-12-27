@@ -263,7 +263,7 @@ func NewServerHandler(d *Dependencies) http.Handler {
 				curBuild = parsed
 			}
 		}
-		res, err := d.Updates.Check(r.Context(), q.Get("platform"), q.Get("arch"), curVer, curBuild)
+		res, err := d.Updates.CheckWithFormat(r.Context(), q.Get("platform"), q.Get("arch"), q.Get("format"), curVer, curBuild)
 		if err != nil {
 			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: err.Error(), Instance: r.URL.Path})
 			return

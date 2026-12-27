@@ -100,6 +100,13 @@ func NewService(cfg config.Config, signer *entitlements.Signer) *Service {
 // Check evaluates update availability for (platform, arch, currentVersion, currentBuild).
 // Strictly makes ZERO external HTTP calls when PROFILE=selfhosted and no feed is configured.
 func (s *Service) Check(ctx context.Context, platform, arch, currentVersion string, currentBuild int64) (CheckResponse, error) {
+	return s.CheckWithFormat(ctx, platform, arch, "", currentVersion, currentBuild)
+}
+
+// CheckWithFormat evaluates update availability with an optional preferred artifact format
+// (e.g. "appimage", "deb", "rpm", "tar.gz", "setup.exe", "zip", "dmg").
+// Strictly makes ZERO external HTTP calls when PROFILE=selfhosted and no feed is configured.
+func (s *Service) CheckWithFormat(ctx context.Context, platform, arch, preferredFormat, currentVersion string, currentBuild int64) (CheckResponse, error) {
 	plat := normalizePlatform(platform)
 	normArch := normalizeArch(arch)
 	if plat != "macos" && plat != "linux" && plat != "windows" && plat != "ios" {
@@ -136,7 +143,7 @@ func (s *Service) Check(ctx context.Context, platform, arch, currentVersion stri
 		buildNum = 1
 	}
 
-	art := selectArtifact(m, baseURL, plat, normArch)
+	art := selectArtifact(m, baseURL, plat, normArch, preferredFormat)
 	cmp := compareSemver(m.LatestVersion, currentVersion)
 	available := art != nil && (cmp > 0 || (cmp == 0 && currentBuild > 0 && buildNum > currentBuild))
 	if !available {
@@ -271,7 +278,7 @@ func decodeManifest(raw []byte) (*parsedManifest, error) {
 	return m, nil
 }
 
-func selectArtifact(m *parsedManifest, baseURL, plat, arch string) *Artifact {
+func selectArtifact(m *parsedManifest, baseURL, plat, arch, preferredFormat string) *Artifact {
 	if m.MapArtifacts != nil {
 		keys := []string{plat + "-" + arch}
 		if arch == "x64" {
@@ -290,6 +297,7 @@ func selectArtifact(m *parsedManifest, baseURL, plat, arch string) *Artifact {
 		return nil
 	}
 
+	normFmt := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(preferredFormat)), ".")
 	var best *manifestEntry
 	bestRank := 999
 	for i := range m.ListArtifacts {
@@ -301,6 +309,10 @@ func selectArtifact(m *parsedManifest, baseURL, plat, arch string) *Artifact {
 			continue
 		}
 		lower := strings.ToLower(e.Filename)
+		if normFmt != "" && matchesArtifactFormat(lower, normFmt) {
+			best = e
+			break
+		}
 		rank := 50
 		switch plat {
 		case "macos":
@@ -335,6 +347,27 @@ func selectArtifact(m *parsedManifest, baseURL, plat, arch string) *Artifact {
 		return entryToArtifact(baseURL, best, plat, arch)
 	}
 	return nil
+}
+
+func matchesArtifactFormat(lowerFilename, normFmt string) bool {
+	switch normFmt {
+	case "setup.exe", "exe", "installer":
+		return strings.HasSuffix(lowerFilename, "-setup.exe") || strings.HasSuffix(lowerFilename, ".exe")
+	case "zip":
+		return strings.HasSuffix(lowerFilename, ".zip")
+	case "dmg":
+		return strings.HasSuffix(lowerFilename, ".dmg")
+	case "appimage":
+		return strings.HasSuffix(lowerFilename, ".appimage")
+	case "deb":
+		return strings.HasSuffix(lowerFilename, ".deb")
+	case "rpm":
+		return strings.HasSuffix(lowerFilename, ".rpm")
+	case "tar.gz", "tgz", "tarball":
+		return strings.HasSuffix(lowerFilename, ".tar.gz")
+	default:
+		return false
+	}
 }
 
 func entryToArtifact(baseURL string, e *manifestEntry, plat, arch string) *Artifact {

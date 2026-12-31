@@ -1,9 +1,9 @@
 {
   "version": "0.1.0",
   "latest_version": "0.1.0",
-  "build_number": 20,
-  "commit": "27c22bc",
-  "built_at": "2026-12-31T15:23:08Z",
+  "build_number": 21,
+  "commit": "52e45f0",
+  "built_at": "2026-12-31T17:02:25Z",
   "release_notes": "TermBase v0.1.0: add pure-Rust RDP end-to-end, official Pixel Haven branding, mobile/QA fixes, and CI fixes; upgrade macOS/Linux/Windows workbenches to ABI v2 and add multi-OS release automation; implement real russh SSH/SFTP/ProxyJum...",
   "checksums_url": "downloads/SHA256SUMS.txt",
   "artifacts": [
@@ -14,9 +14,9 @@
       "arch": "amd64",
       "kind": "desktop",
       "label": "Linux x86_64 Portable AppImage (.AppImage)",
-      "size_bytes": 13543928,
-      "size_human": "12.9 MB",
-      "sha256": "f5a2b408500b8beed7f8a9c202070c3cd773a4cfe446e77b24fbca147ced107c"
+      "size_bytes": 13777400,
+      "size_human": "13.1 MB",
+      "sha256": "5555e25febc9c2a061fd132d9e4d0c8b0bba75c44e4401cddb621ea3bdd3c591"
     },
     {
       "filename": "TermBase-0.1.0-linux-amd64.deb",
@@ -25,9 +25,9 @@
       "arch": "amd64",
       "kind": "desktop",
       "label": "Linux x86_64 Debian / Ubuntu Installer (.deb)",
-      "size_bytes": 10364726,
-      "size_human": "9.9 MB",
-      "sha256": "e9e85f2b3c8a847e502564a85072716fc7f0057b754d785a52e3bae433bc2c6b"
+      "size_bytes": 10524684,
+      "size_human": "10.0 MB",
+      "sha256": "eba52af7c67db11604d0ebc4bd82cb31ae357d307b383d10e38ec34fc6bfbb0a"
     },
     {
       "filename": "TermBase-0.1.0-linux-amd64.rpm",
@@ -36,9 +36,9 @@
       "arch": "amd64",
       "kind": "desktop",
       "label": "Linux x86_64 Fedora / RHEL Installer (.rpm)",
-      "size_bytes": 13969638,
-      "size_human": "13.3 MB",
-      "sha256": "4a6c9e870abf3da19622c5460b00d1c0537016d923f351a1f8c75910ea2cad63"
+      "size_bytes": 14224390,
+      "size_human": "13.6 MB",
+      "sha256": "cefc74c56207836ad9fe191bba58d2d7871265b4a27857343dd17b486a495547"
     },
     {
       "filename": "TermBase-0.1.0-linux-amd64.tar.gz",
@@ -47,9 +47,9 @@
       "arch": "amd64",
       "kind": "desktop",
       "label": "Linux x86_64 Portable GTK 4 Archive (.tar.gz)",
-      "size_bytes": 14116225,
-      "size_human": "13.5 MB",
-      "sha256": "d0cb2b1222accb39b5308817810559a5fd62f76e0dd3a0b1b0c268e48063786f"
+      "size_bytes": 14375247,
+      "size_human": "13.7 MB",
+      "sha256": "70a5ad2f24e8e831cdca6adfc2c3932e7a38378382ae2d240352335eaa852981"
     },
     {
       "filename": "TermBase-0.1.0-linux-arm64.AppImage",
@@ -58,9 +58,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "Linux ARM64 Portable AppImage (.AppImage)",
-      "size_bytes": 13236744,
-      "size_human": "12.6 MB",
-      "sha256": "ad9c21e786b4c15f288f7bd76270f7ba54caca9ae4620bb4730a2d5dc19e6f11"
+      "size_bytes": 13511176,
+      "size_human": "12.9 MB",
+      "sha256": "ab1676868b11b78654df771b7c38202138a0c8219e0d251f6d15602fd0b44474"
     },
     {
       "filename": "TermBase-0.1.0-linux-arm64.deb",
@@ -69,9 +69,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "Linux ARM64 Debian / Ubuntu Installer (.deb)",
-      "size_bytes": 10068168,
-      "size_human": "9.6 MB",
-      "sha256": "f5261076a7e239d561b91ca4028a710c738ea4fb5ff6fab01ba5d29fe0bd689f"
+      "size_bytes": 10213352,
+      "size_human": "9.7 MB",
+      "sha256": "4df487a2270c7b44fc124605776bae29b5d419323871d652a9173ca5d4410357"
     },
     {
       "filename": "TermBase-0.1.0-linux-arm64.rpm",
@@ -80,9 +80,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "Linux ARM64 Fedora / RHEL Installer (.rpm)",
-      "size_bytes": 13859656,
-      "size_human": "13.2 MB",
-      "sha256": "f226a8bb2042756ca34a6b486fc2fef7b87af396994a93bfb27ccf15f44de9fa"
+      "size_bytes": 14103530,
+      "size_human": "13.5 MB",
+      "sha256": "710dfe1b25cd662eb2aadfb72a282dfe6a15b48b5d076ce79325785402995a46"
     },
     {
       "filename": "TermBase-0.1.0-linux-arm64.tar.gz",
@@ -91,9 +91,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "Linux ARM64 Portable GTK 4 Archive (.tar.gz)",
-      "size_bytes": 13855394,
-      "size_human": "13.2 MB",
-      "sha256": "f33a552ab8ca97ab8b04647c935eb92ebb5195ac1a674be9e9869c83eb04ae07"
+      "size_bytes": 14099887,
+      "size_human": "13.4 MB",
+      "sha256": "a5af5b8e81c97e8b068948b02dd0cb680f1793ce908f594f56d837d16f9dc5f8"
     },
     {
       "filename": "TermBase-0.1.0-macos-arm64.dmg",
@@ -102,9 +102,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon Installer (.dmg)",
-      "size_bytes": 11303704,
-      "size_human": "10.8 MB",
-      "sha256": "613bce7be99596d052f601fd51a22554c5e3bcedbafca6c1e34db33ba75fcee2"
+      "size_bytes": 6353153,
+      "size_human": "6.1 MB",
+      "sha256": "b6c3ae2a79afc45781962242e0c74cfc4679ee874f1595c4b66bd3d93663bd03"
     },
     {
       "filename": "TermBase-0.1.0-macos-arm64.zip",
@@ -113,9 +113,9 @@
       "arch": "arm64",
       "kind": "desktop",
       "label": "macOS 14+ Apple Silicon OTA Archive (.zip)",
-      "size_bytes": 10038627,
-      "size_human": "9.6 MB",
-      "sha256": "404f7ad753bffd99e53e3a959cb2b9c0220001cab15924b2ef18e7e83886b1ac"
+      "size_bytes": 5710427,
+      "size_human": "5.4 MB",
+      "sha256": "6192fa3c351e31cb765f7dd574bb851a380bbd4b7f02892e6a278b2f3e65722b"
     },
     {
       "filename": "TermBase-0.1.0-windows-x86_64-setup.exe",
@@ -124,9 +124,9 @@
       "arch": "x64",
       "kind": "desktop",
       "label": "Windows x64 Native WinUI 3 Installer (.exe)",
-      "size_bytes": 53798196,
-      "size_human": "51.3 MB",
-      "sha256": "b48b3c0fe718ad4f8160f095368df094050a5bb33e2ce40de28e7a0359d21221"
+      "size_bytes": 53905774,
+      "size_human": "51.4 MB",
+      "sha256": "b31b28f59a0a966cf99fff8fde91856147b34653be18b8c5f80b983858e66ef1"
     },
     {
       "filename": "TermBase-0.1.0-windows-x86_64.zip",
@@ -135,9 +135,9 @@
       "arch": "x64",
       "kind": "desktop",
       "label": "Windows x64 Portable WinUI 3 Workbench + CLI (.zip)",
-      "size_bytes": 79872532,
-      "size_human": "76.2 MB",
-      "sha256": "d8b1b9b719116ab6fd9865daee7d6e8e4efc5a3940fe155e9fc95198022926e9"
+      "size_bytes": 80125528,
+      "size_human": "76.4 MB",
+      "sha256": "ec5070b6f811b750088f922734b1a3e6ff16b9058ceb89910cc54d03d9a049f7"
     },
     {
       "filename": "termbase-cli-0.1.0-linux-amd64.tar.gz",
@@ -146,9 +146,9 @@
       "arch": "amd64",
       "kind": "cli",
       "label": "Linux x86_64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 5549387,
-      "size_human": "5.3 MB",
-      "sha256": "65e4075601fe1c0bdbb5d6bd42e446f14d3758fd22c9f8ca9b0070e53edfe131"
+      "size_bytes": 5802179,
+      "size_human": "5.5 MB",
+      "sha256": "2b1f2c8ce140b523cd0cb96a93423f90d110c7585bc61b47cb8c612c2879efff"
     },
     {
       "filename": "termbase-cli-0.1.0-linux-arm64.tar.gz",
@@ -157,9 +157,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "Linux ARM64 CLI & MCP Server (.tar.gz)",
-      "size_bytes": 5456980,
-      "size_human": "5.2 MB",
-      "sha256": "fb93ba5af598544dca9adee9a31439cbc7025dda8702be77a1b5bb3bf5decd3d"
+      "size_bytes": 5694349,
+      "size_human": "5.4 MB",
+      "sha256": "871e37f9c56774602a544a7ca8199afff9557114f9032eb96db379f9e3c7278a"
     },
     {
       "filename": "termbase-cli-0.1.0-macos-arm64.tar.gz",
@@ -168,9 +168,9 @@
       "arch": "arm64",
       "kind": "cli",
       "label": "macOS Apple Silicon CLI & MCP Server (.tar.gz)",
-      "size_bytes": 4941734,
-      "size_human": "4.7 MB",
-      "sha256": "ead4d9d3e49db0f5a7ce419dcc9266daa24f89ea0fa5930ea875eac8f3e02e4e"
+      "size_bytes": 5106040,
+      "size_human": "4.9 MB",
+      "sha256": "cb84958c1b9e01fa9a780f420e2f938c9905904e772b699f922e740f5321e5c2"
     },
     {
       "filename": "termbase-cli-0.1.0-windows-x86_64.zip",
@@ -179,9 +179,9 @@
       "arch": "x64",
       "kind": "cli",
       "label": "Windows x64 CLI, MCP Server & tb_ffi.dll (.zip)",
-      "size_bytes": 11542485,
-      "size_human": "11.0 MB",
-      "sha256": "c0459effd8092c432fbe05387c7e593194e984d2f084147b92971ba0c1422bb0"
+      "size_bytes": 11791637,
+      "size_human": "11.2 MB",
+      "sha256": "d6b5b7380c4639a87eaa83fef232cdb852ebe261b96da9bf93e6a1d6464d959b"
     },
     {
       "filename": "termbase-cloud-0.1.0-linux-amd64.tar.gz",
@@ -190,9 +190,9 @@
       "arch": "amd64",
       "kind": "cloud",
       "label": "Self-Hosted termbase-cloud Server Linux x86_64 (.tar.gz)",
-      "size_bytes": 5308127,
+      "size_bytes": 5307701,
       "size_human": "5.1 MB",
-      "sha256": "88f9eddbcc21e6433660b4bfde23c82ecc0c698b134c3c040140711e769904de"
+      "sha256": "973f9eeb207df9cfb25281c542a5139697087ca9caefe969d895b964cd6b1f8d"
     },
     {
       "filename": "termbase-cloud-0.1.0-linux-arm64.tar.gz",
@@ -201,9 +201,9 @@
       "arch": "arm64",
       "kind": "cloud",
       "label": "Self-Hosted termbase-cloud Server Linux ARM64 (.tar.gz)",
-      "size_bytes": 4773657,
+      "size_bytes": 4773919,
       "size_human": "4.6 MB",
-      "sha256": "05792504878b5c99126b66f546eaf70b0840f10a2d1530c6dc46beea70b60400"
+      "sha256": "452104292c5135ef8b8a653e98c37c7195447884b86f110b12388b236162eef1"
     }
   ]
 }

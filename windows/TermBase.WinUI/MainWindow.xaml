@@ -149,7 +149,7 @@
                   </StackPanel>
                 </HyperlinkButton>
               </StackPanel>
-              <Button Grid.Column="2" Click="OnNewHostClick" ToolTipService.ToolTip="New Host Connection (Ctrl+N)" Background="#1D1D1D" BorderBrush="#333333" BorderThickness="1" Foreground="#22C55E" Width="26" Height="26" Padding="0" CornerRadius="6" VerticalAlignment="Center">
+              <Button x:Name="SidebarAddHostBtn" Grid.Column="2" Click="OnNewHostClick" ToolTipService.ToolTip="New Host Connection (Ctrl+N)" Background="#1D1D1D" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" Width="26" Height="26" Padding="0" CornerRadius="6" VerticalAlignment="Center">
                 <FontIcon Glyph="&#xE710;" FontSize="11" />
               </Button>
             </Grid>
@@ -159,17 +159,20 @@
           <!-- Navigation + Quick Saved Hosts List -->
           <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
             <StackPanel Spacing="10">
-              <StackPanel x:Name="SidebarNavPanel" Spacing="2" />
+              <StackPanel Spacing="3">
+                <TextBlock Text="Vault" Foreground="#8E8E8E" FontSize="11" FontWeight="SemiBold" Margin="8,2,8,2" />
+                <StackPanel x:Name="SidebarNavPanel" Spacing="2" />
+              </StackPanel>
               <Border x:Name="SidebarMidDivider" Height="1" Background="#333333" />
               <StackPanel Spacing="4">
-                <Grid Margin="4,0">
+                <Grid Margin="8,0,4,0">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                   </Grid.ColumnDefinitions>
-                  <TextBlock Text="SAVED HOSTS" Foreground="#8E8E8E" FontSize="10" FontWeight="SemiBold" VerticalAlignment="Center" />
-                  <Button Grid.Column="1" Click="OnNewLocalShellClick" ToolTipService.ToolTip="New Local Shell (Ctrl+T)" Background="Transparent" Foreground="#8E8E8E" Width="22" Height="20" Padding="0">
-                    <FontIcon Glyph="&#xE756;" FontSize="11" />
+                  <TextBlock Text="Saved Hosts" Foreground="#8E8E8E" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Click="OnNewLocalShellClick" ToolTipService.ToolTip="New Local Shell (Ctrl+T)" Background="Transparent" BorderThickness="0" Foreground="#22C55E" Width="22" Height="20" Padding="0">
+                    <FontIcon Glyph="&#xE756;" FontSize="11.5" />
                   </Button>
                 </Grid>
                 <StackPanel x:Name="SidebarHostsPanel" Spacing="2" />
@@ -288,7 +291,16 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
               </Grid.ColumnDefinitions>
-              <TextBox x:Name="SearchBox" PlaceholderText="Filter hosts, groups, tags…" TextChanged="OnSearchChanged" Background="#1E1E1E" Foreground="#E5E5E5" BorderBrush="#333333" />
+              <Border x:Name="SearchBoxWrap" Background="#1E1E1E" BorderBrush="#333333" BorderThickness="1" CornerRadius="7" Padding="10,0,6,0" Height="32">
+                <Grid ColumnSpacing="8">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <FontIcon Glyph="&#xE721;" FontSize="12" Foreground="#8E8E8E" VerticalAlignment="Center" />
+                  <TextBox x:Name="SearchBox" Grid.Column="1" PlaceholderText="Filter hosts, groups, tags…" TextChanged="OnSearchChanged" Background="Transparent" Foreground="#E5E5E5" BorderThickness="0" VerticalAlignment="Center" Padding="0,5,0,4" />
+                </Grid>
+              </Border>
               <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" Margin="8,0,0,0">
                 <Border x:Name="ViewModeSegmentBorder" Background="#1E1E1E" BorderBrush="#333333" BorderThickness="1" CornerRadius="6" Padding="2">
                   <StackPanel Orientation="Horizontal" Spacing="2">

@@ -50,6 +50,7 @@ public sealed partial class MainWindow : Window
     private string? _accessToken = null;
     private string? _refreshToken = null;
     private string _cachedAccountEmail = "";
+    private string _cachedAccountDisplayName = "";
     private string? _selectedOrgId = null;
     private bool _closingConfirmed = false;
     private bool _isInstallingUpdate = false;
@@ -335,9 +336,12 @@ public sealed partial class MainWindow : Window
         MainWorkspaceGrid.Background = PureNeutralTokens.Brush(p.Canvas);
         SectionToolbarBorder.Background = PureNeutralTokens.Brush(p.Toolbar);
         SectionToolbarBorder.BorderBrush = PureNeutralTokens.Brush(p.Border);
-        SearchBox.Background = PureNeutralTokens.Brush(p.Canvas);
+        SearchBoxWrap.Background = PureNeutralTokens.Brush(p.Canvas);
+        SearchBoxWrap.BorderBrush = PureNeutralTokens.Brush(p.Border);
         SearchBox.Foreground = PureNeutralTokens.Brush(p.Text);
-        SearchBox.BorderBrush = PureNeutralTokens.Brush(p.Border);
+        SidebarAddHostBtn.Background = PureNeutralTokens.Brush(p.Toolbar);
+        SidebarAddHostBtn.BorderBrush = PureNeutralTokens.Brush(p.Border);
+        SidebarAddHostBtn.Foreground = PureNeutralTokens.Brush(p.Text);
         SyncViewModeSegmentChrome();
         ThemeToggleIcon.Glyph = _isDarkTheme ? "\uE706" : "\uE708"; // Sun / Moon
         AiToolbarBtn.Background = PureNeutralTokens.Brush(p.AiButtonBg);
@@ -410,14 +414,23 @@ public sealed partial class MainWindow : Window
 
             if (!string.IsNullOrEmpty(it.badge))
             {
-                var badgeEl = new Border
-                {
-                    Background = PureNeutralTokens.Brush(it.emeraldDot ? p.BrandEmerald : p.Zebra),
-                    CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(5, 1, 5, 1),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock { Text = it.badge, Foreground = PureNeutralTokens.Brush(it.emeraldDot ? "#0D0D0D" : p.Muted), FontSize = 10, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold },
-                };
+                UIElement badgeEl = it.emeraldDot
+                    ? new Border
+                    {
+                        Background = PureNeutralTokens.Brush(p.BrandEmerald),
+                        CornerRadius = new CornerRadius(8),
+                        Padding = new Thickness(5, 1, 5, 1),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new TextBlock { Text = it.badge, Foreground = PureNeutralTokens.Brush("#0D0D0D"), FontSize = 9.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold },
+                    }
+                    : new TextBlock
+                    {
+                        Text = it.badge,
+                        Foreground = PureNeutralTokens.Brush(p.Subtle),
+                        FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                        FontSize = 10,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
                 Grid.SetColumn(badgeEl, 2);
                 g.Children.Add(badgeEl);
             }
@@ -468,51 +481,46 @@ public sealed partial class MainWindow : Window
                 _ => "SH",
             };
 
-            var row = new Grid
-            {
-                ColumnSpacing = 6,
-                Padding = new Thickness(7, 5, 5, 5),
-                CornerRadius = new CornerRadius(6),
-                Background = PureNeutralTokens.Brush(isSelected ? p.ActiveTab : "00000000"),
-            };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            row.Children.Add(new Border
-            {
-                Width = 6,
-                Height = 6,
-                CornerRadius = new CornerRadius(3),
-                Background = PureNeutralTokens.Brush(isConnected ? p.BrandEmerald : PureNeutralTokens.EnvAccentHex(env, p)),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            var nameTxt = new TextBlock
-            {
-                Text = lbl,
-                Foreground = PureNeutralTokens.Brush(isSelected ? p.Text : p.Muted),
-                FontSize = 11.5,
-                FontWeight = isSelected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-                TextWrapping = TextWrapping.Wrap,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            Grid.SetColumn(nameTxt, 1);
-            row.Children.Add(nameTxt);
-
+            FrameworkElement rowContainer;
             if (isSelected)
             {
-                var rowBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-                Button MiniBtn(string glyph, string tip, string fg, string? bg = null)
+                var selStack = new StackPanel { Spacing = 6 };
+                var topLine = new Grid { ColumnSpacing = 7 };
+                topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                topLine.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                topLine.Children.Add(new Border
+                {
+                    Width = 6,
+                    Height = 6,
+                    CornerRadius = new CornerRadius(3),
+                    Background = PureNeutralTokens.Brush(isConnected ? p.BrandEmerald : PureNeutralTokens.EnvAccentHex(env, p)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                var nameTxt = new TextBlock
+                {
+                    Text = lbl,
+                    Foreground = PureNeutralTokens.Brush(p.Text),
+                    FontSize = 12,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Grid.SetColumn(nameTxt, 1);
+                topLine.Children.Add(nameTxt);
+                selStack.Children.Add(topLine);
+
+                var rowBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+                Button MiniBtn(string glyph, string tip, string fg, string? bg = null, double w = 22, double h = 20)
                 {
                     var b = new Button
                     {
-                        Content = new FontIcon { Glyph = glyph, FontSize = 10, Foreground = PureNeutralTokens.Brush(fg) },
+                        Content = new FontIcon { Glyph = glyph, FontSize = 10.5, Foreground = PureNeutralTokens.Brush(fg) },
                         Background = PureNeutralTokens.Brush(bg ?? "00000000"),
                         BorderThickness = new Thickness(0),
-                        Width = 20,
-                        Height = 20,
+                        Width = w,
+                        Height = h,
                         Padding = new Thickness(0),
-                        CornerRadius = new CornerRadius(4),
+                        CornerRadius = new CornerRadius(5),
                     };
                     ToolTipService.SetToolTip(b, tip);
                     return b;
@@ -523,17 +531,52 @@ public sealed partial class MainWindow : Window
                 bEd.Click += async (_, _) => await ShowHostEditorDialogAsync(captured);
                 var bDel = MiniBtn("\uE74D", "Delete", "#E5484D");
                 bDel.Click += (_, _) => DeleteHostById(hid);
-                var bConn = MiniBtn(isConnected ? "\uE769" : "\uE768", isConnected ? "Focus" : "Connect", env == "production" ? "#FFFFFF" : p.PrimaryButtonFg, env == "production" ? "#E5484D" : p.BrandEmerald);
+                var bConn = MiniBtn(isConnected ? "\uE769" : "\uE768", isConnected ? "Focus" : "Connect", env == "production" ? "#FFFFFF" : p.PrimaryButtonFg, env == "production" ? "#E5484D" : p.BrandEmerald, w: 24, h: 20);
                 bConn.Click += (_, _) => OpenHostTab(captured);
                 rowBtns.Children.Add(bDet);
                 rowBtns.Children.Add(bEd);
                 rowBtns.Children.Add(bDel);
                 rowBtns.Children.Add(bConn);
-                Grid.SetColumn(rowBtns, 2);
-                row.Children.Add(rowBtns);
+                selStack.Children.Add(rowBtns);
+
+                rowContainer = new Border
+                {
+                    Background = PureNeutralTokens.Brush(p.ActiveTab),
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(8, 7, 8, 7),
+                    Child = selStack,
+                };
             }
             else
             {
+                var row = new Grid
+                {
+                    ColumnSpacing = 7,
+                    Padding = new Thickness(8, 5, 6, 5),
+                    CornerRadius = new CornerRadius(6),
+                    Background = PureNeutralTokens.Brush("00000000"),
+                };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.Children.Add(new Border
+                {
+                    Width = 6,
+                    Height = 6,
+                    CornerRadius = new CornerRadius(3),
+                    Background = PureNeutralTokens.Brush(isConnected ? p.BrandEmerald : PureNeutralTokens.EnvAccentHex(env, p)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                var nameTxt = new TextBlock
+                {
+                    Text = lbl,
+                    Foreground = PureNeutralTokens.Brush(p.Muted),
+                    FontSize = 11.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                Grid.SetColumn(nameTxt, 1);
+                row.Children.Add(nameTxt);
                 var codeLbl = new TextBlock
                 {
                     Text = protoCode,
@@ -546,17 +589,22 @@ public sealed partial class MainWindow : Window
                 };
                 Grid.SetColumn(codeLbl, 2);
                 row.Children.Add(codeLbl);
+                rowContainer = row;
             }
 
-            row.Tapped += (_, _) =>
+            rowContainer.Tapped += (_, _) =>
             {
                 _selectedHostId = hid;
                 _currentSection = "Hosts";
                 _activeTabId = null;
+                var hgid = GetStr(captured, "group_id");
+                _activeGroupId = string.IsNullOrEmpty(hgid) ? null : _groups.FirstOrDefault(g => MatchesActiveVault(g) && (GetStr(g, "id") == hgid || string.Equals(GetStr(g, "name"), hgid, StringComparison.OrdinalIgnoreCase))).ValueKind == JsonValueKind.Object
+                    ? GetStr(_groups.First(g => MatchesActiveVault(g) && (GetStr(g, "id") == hgid || string.Equals(GetStr(g, "name"), hgid, StringComparison.OrdinalIgnoreCase))), "id")
+                    : null;
                 RebuildSidebarHostList();
                 RenderActiveWorkspace();
             };
-            row.DoubleTapped += (_, _) => OpenHostTab(captured);
+            rowContainer.DoubleTapped += (_, _) => OpenHostTab(captured);
 
             var fly = new MenuFlyout();
             var mConn = new MenuFlyoutItem { Text = isConnected ? "Focus Session" : "Connect" };
@@ -575,9 +623,9 @@ public sealed partial class MainWindow : Window
             fly.Items.Add(mDup);
             fly.Items.Add(new MenuFlyoutSeparator());
             fly.Items.Add(mDel);
-            row.ContextFlyout = fly;
+            rowContainer.ContextFlyout = fly;
 
-            SidebarHostsPanel.Children.Add(row);
+            SidebarHostsPanel.Children.Add(rowContainer);
         }
     }
 
@@ -1137,6 +1185,7 @@ public sealed partial class MainWindow : Window
                 {
                     if (!string.IsNullOrWhiteSpace(cache.Origin)) _serverOrigin = cache.Origin.Trim();
                     _cachedAccountEmail = cache.Email ?? "";
+                    _cachedAccountDisplayName = cache.DisplayName ?? "";
                     _autoCheckUpdates = cache.AutoCheckUpdates;
                     if (cache.Orgs is not null) { _orgs.Clear(); _orgs.AddRange(cache.Orgs); }
                     if (cache.Teams is not null) { _teams.Clear(); _teams.AddRange(cache.Teams); }
@@ -1153,7 +1202,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var cache = new CloudUiCache(_serverOrigin, _cachedAccountEmail, _orgs.ToList(), _teams.ToList(), null, _autoCheckUpdates, _linkedServers.ToList());
+            var cache = new CloudUiCache(_serverOrigin, _cachedAccountEmail, _orgs.ToList(), _teams.ToList(), string.IsNullOrWhiteSpace(_cachedAccountDisplayName) ? null : _cachedAccountDisplayName, _autoCheckUpdates, _linkedServers.ToList());
             File.WriteAllText(Path.Combine(AppDataDir(), "cloud_ui_cache.json"), JsonSerializer.Serialize(cache));
             PersistVaultNamesDirectory();
         }
@@ -1220,8 +1269,10 @@ public sealed partial class MainWindow : Window
         if (signedIn)
         {
             var email = string.IsNullOrEmpty(_cachedAccountEmail) ? "Signed In" : _cachedAccountEmail;
-            var displayName = email.Contains('@') ? email[..email.IndexOf('@')] : email;
-            SidebarAvatarInitials.Text = UserInitialsFrom(email);
+            var displayName = !string.IsNullOrWhiteSpace(_cachedAccountDisplayName)
+                ? _cachedAccountDisplayName.Trim()
+                : (email.Contains('@') ? email[..email.IndexOf('@')] : email);
+            SidebarAvatarInitials.Text = UserInitialsFrom(displayName);
             SidebarAccountTitle.Text = displayName;
             var expiredOrError = _syncState is "expired" or "error";
             SidebarOnlineDot.Background = PureNeutralTokens.Brush(expiredOrError ? "#D97706" : p.BrandEmerald);
@@ -1288,6 +1339,7 @@ public sealed partial class MainWindow : Window
         _accessToken = null;
         _refreshToken = null;
         _cachedAccountEmail = "";
+        _cachedAccountDisplayName = "";
         _syncState = "idle";
         _syncErrorMessage = "";
         _lastSyncSummary = "";
@@ -1523,12 +1575,13 @@ public sealed partial class MainWindow : Window
             var pulledCount = 0;
             var pushedCount = 0;
             var email = "";
+            var displayName = "";
             string? rotatedAccess = null;
             string? rotatedRefresh = null;
 
-            static (bool ok, bool authExpired, string email, string err) ParseMe(string? raw)
+            static (bool ok, bool authExpired, string email, string displayName, string err) ParseMe(string? raw)
             {
-                if (string.IsNullOrWhiteSpace(raw)) return (false, false, "", "Empty response from server");
+                if (string.IsNullOrWhiteSpace(raw)) return (false, false, "", "", "Empty response from server");
                 try
                 {
                     using var meDoc = JsonDocument.Parse(raw);
@@ -1542,16 +1595,19 @@ public sealed partial class MainWindow : Window
                             || err.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
                             || err.Contains("expired", StringComparison.OrdinalIgnoreCase)
                             || err.Contains("invalid token", StringComparison.OrdinalIgnoreCase);
-                        return (false, isAuth, "", err);
+                        return (false, isAuth, "", "", err);
                     }
                     var em = r.TryGetProperty("email", out var emEl) && emEl.ValueKind == JsonValueKind.String
                         ? emEl.GetString() ?? ""
                         : "";
-                    return (true, false, em, "");
+                    var dn = r.TryGetProperty("display_name", out var dnEl) && dnEl.ValueKind == JsonValueKind.String
+                        ? dnEl.GetString() ?? ""
+                        : "";
+                    return (true, false, em, dn, "");
                 }
                 catch (Exception ex)
                 {
-                    return (false, false, "", ex.Message);
+                    return (false, false, "", "", ex.Message);
                 }
             }
 
@@ -2297,9 +2353,10 @@ public sealed partial class MainWindow : Window
 
             if (!meCheck.ok)
             {
-                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, appliedPushKeys, appliedDeleteKeys, pulledCount, pushedCount);
+                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, displayName, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, appliedPushKeys, appliedDeleteKeys, pulledCount, pushedCount);
             }
             email = meCheck.email;
+            displayName = meCheck.displayName;
 
             // 1. Sync Primary Server (Personal Vault + Orgs + Teams + Invitations)
             SyncServerWorkspace(origin, token, null, null, true);
@@ -2398,7 +2455,7 @@ public sealed partial class MainWindow : Window
                 catch { }
             }
 
-            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, appliedPushKeys, appliedDeleteKeys, pulledCount, pushedCount);
+            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, displayName, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, appliedPushKeys, appliedDeleteKeys, pulledCount, pushedCount);
         });
 
         try
@@ -2437,6 +2494,8 @@ public sealed partial class MainWindow : Window
                 if (dirtyStateChanged) SaveSyncDirtyState();
 
                 _cachedAccountEmail = result.email;
+                if (!string.IsNullOrWhiteSpace(result.displayName))
+                    _cachedAccountDisplayName = result.displayName;
                 var unreachableIds = result.linkedServers.Where(s => !s.Reachable).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
                 var retainedOrgs = _orgs.Where(o => o.ServerId is not null && unreachableIds.Contains(o.ServerId)).ToList();
                 var retainedTeams = _teams.Where(t => t.ServerId is not null && unreachableIds.Contains(t.ServerId)).ToList();
@@ -2700,10 +2759,10 @@ public sealed partial class MainWindow : Window
 
         if (visibleGroups.Count > 0)
         {
-            MainContentPanel.Children.Add(MakeSectionLabel($"GROUPS ({visibleGroups.Count})"));
-            var availGrpW = MainWorkspaceGrid.ActualWidth > 0 ? MainWorkspaceGrid.ActualWidth : 1000;
-            var grpCols = availGrpW >= 1060 ? 3 : 2;
-            var grpGrid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+            MainContentPanel.Children.Add(MakeSectionLabel($"GROUPS  {visibleGroups.Count}"));
+            var availGrpW = MainWorkspaceGrid.ActualWidth > 0 ? MainWorkspaceGrid.ActualWidth : 1032;
+            var grpCols = Math.Clamp((int)Math.Floor((availGrpW + 10) / 315.0), 1, 4);
+            var grpGrid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
             for (var c = 0; c < grpCols; c++) grpGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var grpRows = (visibleGroups.Count + grpCols - 1) / grpCols;
             for (var r = 0; r < grpRows; r++) grpGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -2714,42 +2773,127 @@ public sealed partial class MainWindow : Window
                 var gid = GetStr(g, "id");
                 var gname = GetStr(g, "name", "Folder");
                 var genv = GetStr(g, "environment", "default");
+                var gAccent = string.Equals(genv, "default", StringComparison.OrdinalIgnoreCase)
+                    ? p.BrandEmerald
+                    : PureNeutralTokens.EnvAccentHex(genv, p);
+                var gBg = genv.ToLowerInvariant() switch
+                {
+                    "production" => _isDarkTheme ? "#2B1516" : "#FDECEC",
+                    "staging" => _isDarkTheme ? "#2A1F10" : "#FEF5E7",
+                    _ => _isDarkTheme ? "#14291C" : "#EAF7EF",
+                };
                 var count = _hosts.Count(h => MatchesActiveVault(h) && (GetStr(h, "group_id") == gid || string.Equals(GetStr(h, "group_id"), gname, StringComparison.OrdinalIgnoreCase)));
+                var subCount = _groups.Count(sg => MatchesActiveVault(sg) && string.Equals(GetStr(sg, "parent_group_id", GetStr(sg, "parent_id")), gid, StringComparison.Ordinal));
+                var hostWord = count == 1 ? "1 host" : $"{count} hosts";
+                var subWord = subCount > 0 ? $" · {(subCount == 1 ? "1 group" : $"{subCount} groups")}" : "";
 
                 var card = new Border
                 {
                     Background = PureNeutralTokens.Brush(p.Panel),
                     BorderBrush = PureNeutralTokens.Brush(p.Border),
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(12, 8, 10, 8),
+                    CornerRadius = new CornerRadius(11),
+                    Padding = new Thickness(14, 12, 14, 12),
                     AllowDrop = true,
                 };
                 WireDropTarget(card, gid);
 
-                var cg = new Grid { ColumnSpacing = 8 };
+                var cg = new Grid { ColumnSpacing = 12 };
                 cg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 cg.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 cg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-                cg.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 18, Foreground = PureNeutralTokens.Brush(PureNeutralTokens.EnvAccentHex(genv, p)), VerticalAlignment = VerticalAlignment.Center });
-                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                info.Children.Add(new TextBlock { Text = gname, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWholeWords });
-                info.Children.Add(new TextBlock { Text = $"{count} host(s)", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11 });
+                var folderIconBox = new Border
+                {
+                    Width = 38,
+                    Height = 38,
+                    CornerRadius = new CornerRadius(9),
+                    Background = PureNeutralTokens.Brush(gBg),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new FontIcon { Glyph = "\uED25", FontSize = 16, Foreground = PureNeutralTokens.Brush(gAccent), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+                };
+                cg.Children.Add(folderIconBox);
+
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+                info.Children.Add(new TextBlock { Text = gname, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+                info.Children.Add(new TextBlock { Text = hostWord + subWord, Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5 });
                 Grid.SetColumn(info, 1);
                 cg.Children.Add(info);
 
-                var gBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-                var edB = new Button { Content = new FontIcon { Glyph = "\uE70F", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4) };
-                ToolTipService.SetToolTip(edB, "Edit Folder");
+                var chevron = new FontIcon
+                {
+                    Glyph = "\uE76C",
+                    FontSize = 10.5,
+                    Foreground = PureNeutralTokens.Brush(p.Subtle),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var gBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+                var edB = new Button
+                {
+                    Content = new FontIcon { Glyph = "\uE70F", FontSize = 10.5, Foreground = PureNeutralTokens.Brush(p.Muted) },
+                    Background = PureNeutralTokens.Brush(p.Zebra),
+                    BorderBrush = PureNeutralTokens.Brush(p.Border),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Width = 24,
+                    Height = 22,
+                    Padding = new Thickness(0),
+                };
+                ToolTipService.SetToolTip(edB, "Edit Group Settings");
                 edB.Click += async (_, _) => await ShowGroupEditorDialogAsync(captured);
-                var delB = new Button { Content = new FontIcon { Glyph = "\uE74D", FontSize = 11, Foreground = PureNeutralTokens.Brush("#E5484D") }, Padding = new Thickness(6, 4, 6, 4) };
-                ToolTipService.SetToolTip(delB, "Delete Folder");
+                var delB = new Button
+                {
+                    Content = new FontIcon { Glyph = "\uE74D", FontSize = 10.5, Foreground = PureNeutralTokens.Brush("#E5484D") },
+                    Background = PureNeutralTokens.Brush(p.Zebra),
+                    BorderBrush = PureNeutralTokens.Brush(p.Border),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Width = 24,
+                    Height = 22,
+                    Padding = new Thickness(0),
+                };
+                ToolTipService.SetToolTip(delB, "Delete Group");
                 delB.Click += (_, _) => DeleteGroupById(gid);
                 gBtns.Children.Add(edB);
                 gBtns.Children.Add(delB);
-                Grid.SetColumn(gBtns, 2);
-                cg.Children.Add(gBtns);
+
+                var rightSlot = new Grid { VerticalAlignment = VerticalAlignment.Center };
+                rightSlot.Children.Add(chevron);
+                rightSlot.Children.Add(gBtns);
+                Grid.SetColumn(rightSlot, 2);
+                cg.Children.Add(rightSlot);
+
+                card.PointerEntered += (_, _) =>
+                {
+                    card.Background = PureNeutralTokens.Brush(p.Hover);
+                    chevron.Visibility = Visibility.Collapsed;
+                    gBtns.Visibility = Visibility.Visible;
+                };
+                card.PointerExited += (_, _) =>
+                {
+                    card.Background = PureNeutralTokens.Brush(p.Panel);
+                    gBtns.Visibility = Visibility.Collapsed;
+                    chevron.Visibility = Visibility.Visible;
+                };
+
+                var gFly = new MenuFlyout();
+                var gmOpen = new MenuFlyoutItem { Text = "Open Folder" };
+                gmOpen.Click += (_, _) => { _activeGroupId = gid; RenderSection(); };
+                var gmNewHost = new MenuFlyoutItem { Text = "New Connection in Folder…" };
+                gmNewHost.Click += async (_, _) => { _activeGroupId = gid; await ShowHostEditorDialogAsync(null); };
+                var gmNewSub = new MenuFlyoutItem { Text = "New Subfolder…" };
+                gmNewSub.Click += async (_, _) => { _activeGroupId = gid; await ShowGroupEditorDialogAsync(null); };
+                var gmEdit = new MenuFlyoutItem { Text = "Edit Folder…" };
+                gmEdit.Click += async (_, _) => await ShowGroupEditorDialogAsync(captured);
+                var gmDel = new MenuFlyoutItem { Text = "Delete Folder", Foreground = PureNeutralTokens.Brush("#E5484D") };
+                gmDel.Click += (_, _) => DeleteGroupById(gid);
+                gFly.Items.Add(gmOpen);
+                gFly.Items.Add(gmNewHost);
+                gFly.Items.Add(gmNewSub);
+                gFly.Items.Add(gmEdit);
+                gFly.Items.Add(new MenuFlyoutSeparator());
+                gFly.Items.Add(gmDel);
+                card.ContextFlyout = gFly;
 
                 card.Child = cg;
                 card.Tapped += (_, _) => { _activeGroupId = gid; RenderSection(); };
@@ -2784,12 +2928,23 @@ public sealed partial class MainWindow : Window
             return !assignedToKnown;
         }).ToList();
 
-        MainContentPanel.Children.Add(MakeSectionLabel($"HOSTS ({visibleHosts.Count})"));
+        // 1:1 macOS parity: NEVER show an empty "HOSTS (0) / No saved connections" box when Groups hold the vault's hosts!
         if (visibleHosts.Count == 0)
         {
-            MainContentPanel.Children.Add(MakeEmptyState("No saved connections in this vault", "Add an SSH, RDP, Mosh, Serial, or Local PTY connection, or import from ~/.ssh/config, PuTTY, MobaXterm, or Termius.", "New Connection", async () => await ShowHostEditorDialogAsync(null)));
+            if (visibleGroups.Count == 0)
+            {
+                MainContentPanel.Children.Add(MakeEmptyState(
+                    searching ? "No matching hosts or groups" : "No saved connections in this vault",
+                    searching
+                        ? "Try a different search query or switch vault scope."
+                        : "Add an SSH, RDP, Mosh, Serial, or Local PTY connection, or import from ~/.ssh/config, PuTTY, MobaXterm, or Termius.",
+                    "New Connection",
+                    async () => await ShowHostEditorDialogAsync(null)));
+            }
             return;
         }
+
+        MainContentPanel.Children.Add(MakeSectionLabel($"HOSTS  {visibleHosts.Count}"));
 
         if (_cardGridMode)
         {
@@ -4316,11 +4471,11 @@ public sealed partial class MainWindow : Window
                 OtaStatusText.Foreground = PureNeutralTokens.Brush("#E5484D");
                 break;
             case OtaUpdatePhase.UpToDate:
-                OtaStatusText.Text = $"✓ v{AppVersion} · b{AppBuildNumber}";
+                OtaStatusText.Text = $"✓ v{AppVersion} (b{AppBuildNumber})";
                 OtaStatusText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
                 break;
             default:
-                OtaStatusText.Text = $"v{AppVersion} · b{AppBuildNumber}";
+                OtaStatusText.Text = $"v{AppVersion} (b{AppBuildNumber})";
                 OtaStatusText.Foreground = PureNeutralTokens.Brush(p.Muted);
                 break;
         }

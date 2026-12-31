@@ -1123,7 +1123,7 @@ fn launch_gtk_app() -> ExitCode {
                 }
                 groups_hdr.set_visible(visible_group_count > 0);
                 groups_flow.set_visible(visible_group_count > 0);
-                groups_hdr.set_text(&format!("GROUPS ({visible_group_count})"));
+                groups_hdr.set_text(&format!("GROUPS  {visible_group_count}"));
 
                 // Render Host cards (Draggable into Groups; Ctrl+Drop Duplicates; Right-click Context Menu)
                 let all_groups_snapshot: Vec<(String, String)> = st
@@ -1619,7 +1619,10 @@ fn launch_gtk_app() -> ExitCode {
                     card.append(&bottom_row);
                     host_flow.insert(&card, -1);
                 }
-                hosts_hdr.set_text(&format!("HOSTS ({visible_host_count})"));
+                let show_hosts_section = visible_host_count > 0 || visible_group_count == 0;
+                hosts_hdr.set_visible(show_hosts_section);
+                host_flow.set_visible(show_hosts_section);
+                hosts_hdr.set_text(&format!("HOSTS  {visible_host_count}"));
             })
         };
         *render_hosts.borrow_mut() = Some(Rc::clone(&render_hosts_fn));

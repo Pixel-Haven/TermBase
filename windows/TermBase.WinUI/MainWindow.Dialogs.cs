@@ -2902,7 +2902,10 @@ public sealed partial class MainWindow
 
         if (signedIn)
         {
-            var initials = string.IsNullOrWhiteSpace(_cachedAccountEmail) ? "TB" : _cachedAccountEmail[..Math.Min(2, _cachedAccountEmail.Length)].ToUpperInvariant();
+            var acctDisp = !string.IsNullOrWhiteSpace(_cachedAccountDisplayName)
+                ? _cachedAccountDisplayName.Trim()
+                : (string.IsNullOrEmpty(_cachedAccountEmail) ? "TermBase Account" : _cachedAccountEmail);
+            var initials = UserInitialsFrom(acctDisp);
             var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 0, 32, 0) };
             headerRow.Children.Add(new Border
             {
@@ -2916,7 +2919,7 @@ public sealed partial class MainWindow
             });
             var titleStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
             var nameBadgeRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            nameBadgeRow.Children.Add(new TextBlock { Text = "TermBase Account", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 15.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+            nameBadgeRow.Children.Add(new TextBlock { Text = acctDisp, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 15.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
 
             var (pillText, pillFg, pillBg) = _syncState switch
             {

@@ -179,6 +179,26 @@ pub struct CloudInvitationInfo {
     pub server_origin: Option<String>,
 }
 
+struct SingleServerSyncResult {
+    email: String,
+    display_name: String,
+    me: serde_json::Value,
+    orgs: Vec<CloudOrgInfo>,
+    teams: Vec<CloudTeamInfo>,
+    scopes: Vec<CloudScopeInfo>,
+    invitations: Vec<CloudInvitationInfo>,
+    pulled_groups: Vec<Group>,
+    pulled_hosts: Vec<Host>,
+    pulled_keychain: Vec<KeychainItem>,
+    pulled_tunnels: Vec<TunnelRule>,
+    pulled_snippets: Vec<Snippet>,
+    pulled_workspaces: Vec<WorkspaceLayout>,
+    pushed_count: usize,
+    pulled_count: usize,
+    rotated_access_token: Option<String>,
+    rotated_refresh_token: Option<String>,
+}
+
 /// Result of a coordinated multi-server cloud workspace refresh + sync pull/push.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
@@ -192,6 +212,10 @@ pub struct CloudWorkspaceSnapshot {
     pub invitations: Vec<CloudInvitationInfo>,
     pub pulled_groups: Vec<Group>,
     pub pulled_hosts: Vec<Host>,
+    pub pulled_keychain: Vec<KeychainItem>,
+    pub pulled_tunnels: Vec<TunnelRule>,
+    pub pulled_snippets: Vec<Snippet>,
+    pub pulled_workspaces: Vec<WorkspaceLayout>,
     pub pushed_count: usize,
     pub pulled_count: usize,
     pub rotated_access_token: Option<String>,
@@ -799,6 +823,7 @@ impl LinuxWorkbenchState {
 
     /// Applies a refreshed multi-server cloud workspace snapshot and merges pulled records,
     /// retaining cached orgs/teams for unreachable private/VPN servers.
+    #[allow(clippy::too_many_lines)]
     pub fn apply_cloud_snapshot(&mut self, snap: CloudWorkspaceSnapshot) {
         if let Some(at) = snap.rotated_access_token {
             let _ = save_local_secret(&self.vault_path, "cloud", "oauth-access-token", &at);
@@ -881,6 +906,56 @@ impl LinuxWorkbenchState {
                 }
             } else {
                 self.doc.hosts.push(host);
+                changed = true;
+            }
+        }
+        for kc in snap.pulled_keychain {
+            if let Some(existing) = self.doc.keychain_items.iter_mut().find(|k| k.id == kc.id) {
+                if existing.label != kc.label
+                    || existing.vault_id != kc.vault_id
+                    || existing.kind != kc.kind
+                {
+                    *existing = kc;
+                    changed = true;
+                }
+            } else {
+                self.doc.keychain_items.push(kc);
+                changed = true;
+            }
+        }
+        for tun in snap.pulled_tunnels {
+            if let Some(existing) = self.doc.tunnels.iter_mut().find(|t| t.id == tun.id) {
+                if existing.label != tun.label || existing.vault_id != tun.vault_id {
+                    *existing = tun;
+                    changed = true;
+                }
+            } else {
+                self.doc.tunnels.push(tun);
+                changed = true;
+            }
+        }
+        for snip in snap.pulled_snippets {
+            if let Some(existing) = self.doc.snippets.iter_mut().find(|s| s.id == snip.id) {
+                if existing.name != snip.name
+                    || existing.body != snip.body
+                    || existing.vault_id != snip.vault_id
+                {
+                    *existing = snip;
+                    changed = true;
+                }
+            } else {
+                self.doc.snippets.push(snip);
+                changed = true;
+            }
+        }
+        for ws in snap.pulled_workspaces {
+            if let Some(existing) = self.doc.workspaces.iter_mut().find(|w| w.id == ws.id) {
+                if existing.name != ws.name || existing.vault_id != ws.vault_id {
+                    *existing = ws;
+                    changed = true;
+                }
+            } else {
+                self.doc.workspaces.push(ws);
                 changed = true;
             }
         }
@@ -1034,9 +1109,20 @@ impl LinuxWorkbenchState {
         secret: &str,
         vault_id: &str,
     ) -> tb_core::Result<String> {
+        let norm_vault = if vault_id.trim().is_empty() {
+            "personal"
+        } else {
+            vault_id.trim()
+        };
         for item in &self.doc.keychain_items {
+            let item_vault = if item.vault_id.trim().is_empty() {
+                "personal"
+            } else {
+                item.vault_id.trim()
+            };
             let item_user = item.default_username.as_deref().unwrap_or("");
-            if item.kind == kind
+            if item_vault == norm_vault
+                && item.kind == kind
                 && item_user.eq_ignore_ascii_case(username)
                 && self.keychain_secret(&item.id).as_deref() == Some(secret)
             {
@@ -1682,11 +1768,11 @@ impl LinuxWorkbenchState {
         self.upsert_tunnel(rule)
     }
 
-    /// Adds a snippet and persists atomically.
+    /// Adds a snippet scoped to the active vault and persists atomically.
     pub fn add_snippet(&mut self, name: String, body: String) -> tb_core::Result<()> {
         self.doc.snippets.push(Snippet {
             id: format!("snip-{}", self.doc.snippets.len() + 1),
-            vault_id: "personal".to_owned(),
+            vault_id: self.effective_write_vault(),
             name,
             folder: Some("Ops".to_owned()),
             body,
@@ -1744,26 +1830,11 @@ impl LinuxWorkbenchState {
         token: &str,
         refresh_token: Option<&str>,
         vault_path: &std::path::Path,
-        local_groups: &[Group],
-        local_hosts: &[Host],
+        local_doc: &LocalVaultDocument,
         server_id: Option<&str>,
         server_label: Option<&str>,
         include_personal_vault: bool,
-    ) -> tb_core::Result<(
-        String,
-        String,
-        serde_json::Value,
-        Vec<CloudOrgInfo>,
-        Vec<CloudTeamInfo>,
-        Vec<CloudScopeInfo>,
-        Vec<CloudInvitationInfo>,
-        Vec<Group>,
-        Vec<Host>,
-        usize,
-        usize,
-        Option<String>,
-        Option<String>,
-    )> {
+    ) -> tb_core::Result<SingleServerSyncResult> {
         let client = CloudApiClient::new(origin)?;
         let mut active_token = token.to_owned();
         let mut rotated_access_token: Option<String> = None;
@@ -1952,6 +2023,10 @@ impl LinuxWorkbenchState {
 
         let mut pulled_groups = Vec::new();
         let mut pulled_hosts = Vec::new();
+        let mut pulled_keychain = Vec::new();
+        let mut pulled_tunnels = Vec::new();
+        let mut pulled_snippets = Vec::new();
+        let mut pulled_workspaces = Vec::new();
         let mut pulled_count = 0usize;
         let mut pushed_count = 0usize;
         for sc in scopes.iter().filter(|s| !s.stopped) {
@@ -1993,16 +2068,44 @@ impl LinuxWorkbenchState {
                             full.insert("id".to_owned(), serde_json::json!(rid));
                             full.insert("vault_id".to_owned(), serde_json::json!(sc.scope));
                             let obj = serde_json::Value::Object(full);
-                            if kind == "group" {
-                                if let Ok(g) = serde_json::from_value::<Group>(obj) {
-                                    pulled_groups.push(g);
-                                    pulled_count += 1;
+                            match kind {
+                                "group" => {
+                                    if let Ok(g) = serde_json::from_value::<Group>(obj) {
+                                        pulled_groups.push(g);
+                                        pulled_count += 1;
+                                    }
                                 }
-                            } else if kind == "host"
-                                && let Ok(h) = serde_json::from_value::<Host>(obj)
-                            {
-                                pulled_hosts.push(h);
-                                pulled_count += 1;
+                                "host" => {
+                                    if let Ok(h) = serde_json::from_value::<Host>(obj) {
+                                        pulled_hosts.push(h);
+                                        pulled_count += 1;
+                                    }
+                                }
+                                "keychain_item" => {
+                                    if let Ok(k) = serde_json::from_value::<KeychainItem>(obj) {
+                                        pulled_keychain.push(k);
+                                        pulled_count += 1;
+                                    }
+                                }
+                                "tunnel_rule" => {
+                                    if let Ok(t) = serde_json::from_value::<TunnelRule>(obj) {
+                                        pulled_tunnels.push(t);
+                                        pulled_count += 1;
+                                    }
+                                }
+                                "snippet" => {
+                                    if let Ok(s) = serde_json::from_value::<Snippet>(obj) {
+                                        pulled_snippets.push(s);
+                                        pulled_count += 1;
+                                    }
+                                }
+                                "workspace" => {
+                                    if let Ok(w) = serde_json::from_value::<WorkspaceLayout>(obj) {
+                                        pulled_workspaces.push(w);
+                                        pulled_count += 1;
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -2026,7 +2129,7 @@ impl LinuxWorkbenchState {
             }
             if let Some(ref seed) = dsk_seed_b64 {
                 let mut changes = Vec::new();
-                for g in local_groups.iter().filter(|g| {
+                for g in local_doc.groups.iter().filter(|g| {
                     (if g.vault_id.is_empty() {
                         "personal"
                     } else {
@@ -2051,7 +2154,7 @@ impl LinuxWorkbenchState {
                         }));
                     }
                 }
-                for h in local_hosts.iter().filter(|h| {
+                for h in local_doc.hosts.iter().filter(|h| {
                     h.protocol != Protocol::LocalPty
                         && (if h.vault_id.is_empty() {
                             "personal"
@@ -2073,6 +2176,107 @@ impl LinuxWorkbenchState {
                         changes.push(serde_json::json!({
                             "kind": "host",
                             "record_id": h.id,
+                            "base_version": base_ver,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        }));
+                    }
+                }
+                for k in local_doc.keychain_items.iter().filter(|k| {
+                    (if k.vault_id.is_empty() {
+                        "personal"
+                    } else {
+                        k.vault_id.as_str()
+                    }) == sc.scope
+                }) {
+                    if let Ok(mut patch) = serde_json::to_value(k)
+                        && let Some(map) = patch.as_object_mut()
+                    {
+                        map.remove("id");
+                        map.remove("local_secret_handle");
+                        map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
+                        let base_ver = server_versions
+                            .get(&format!("keychain_item|{}", k.id))
+                            .copied()
+                            .unwrap_or(0);
+                        changes.push(serde_json::json!({
+                            "kind": "keychain_item",
+                            "record_id": k.id,
+                            "base_version": base_ver,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        }));
+                    }
+                }
+                for t in local_doc.tunnels.iter().filter(|t| {
+                    (if t.vault_id.is_empty() {
+                        "personal"
+                    } else {
+                        t.vault_id.as_str()
+                    }) == sc.scope
+                }) {
+                    if let Ok(mut patch) = serde_json::to_value(t)
+                        && let Some(map) = patch.as_object_mut()
+                    {
+                        map.remove("id");
+                        map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
+                        let base_ver = server_versions
+                            .get(&format!("tunnel_rule|{}", t.id))
+                            .copied()
+                            .unwrap_or(0);
+                        changes.push(serde_json::json!({
+                            "kind": "tunnel_rule",
+                            "record_id": t.id,
+                            "base_version": base_ver,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        }));
+                    }
+                }
+                for s in local_doc.snippets.iter().filter(|s| {
+                    (if s.vault_id.is_empty() {
+                        "personal"
+                    } else {
+                        s.vault_id.as_str()
+                    }) == sc.scope
+                }) {
+                    if let Ok(mut patch) = serde_json::to_value(s)
+                        && let Some(map) = patch.as_object_mut()
+                    {
+                        map.remove("id");
+                        map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
+                        let base_ver = server_versions
+                            .get(&format!("snippet|{}", s.id))
+                            .copied()
+                            .unwrap_or(0);
+                        changes.push(serde_json::json!({
+                            "kind": "snippet",
+                            "record_id": s.id,
+                            "base_version": base_ver,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        }));
+                    }
+                }
+                for w in local_doc.workspaces.iter().filter(|w| {
+                    (if w.vault_id.is_empty() {
+                        "personal"
+                    } else {
+                        w.vault_id.as_str()
+                    }) == sc.scope
+                }) {
+                    if let Ok(mut patch) = serde_json::to_value(w)
+                        && let Some(map) = patch.as_object_mut()
+                    {
+                        map.remove("id");
+                        map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
+                        let base_ver = server_versions
+                            .get(&format!("workspace|{}", w.id))
+                            .copied()
+                            .unwrap_or(0);
+                        changes.push(serde_json::json!({
+                            "kind": "workspace",
+                            "record_id": w.id,
                             "base_version": base_ver,
                             "op": "merge_patch",
                             "patch": patch,
@@ -2143,7 +2347,7 @@ impl LinuxWorkbenchState {
             }
         }
 
-        Ok((
+        Ok(SingleServerSyncResult {
             email,
             display_name,
             me,
@@ -2153,11 +2357,15 @@ impl LinuxWorkbenchState {
             invitations,
             pulled_groups,
             pulled_hosts,
+            pulled_keychain,
+            pulled_tunnels,
+            pulled_snippets,
+            pulled_workspaces,
             pushed_count,
             pulled_count,
             rotated_access_token,
             rotated_refresh_token,
-        ))
+        })
     }
 
     /// Fetches Primary + all account-linked self-hosted servers: probes reachability (marking
@@ -2170,35 +2378,36 @@ impl LinuxWorkbenchState {
         token: &str,
         refresh_token: Option<&str>,
         vault_path: &std::path::Path,
-        local_groups: Vec<Group>,
-        local_hosts: Vec<Host>,
+        local_doc: LocalVaultDocument,
     ) -> tb_core::Result<CloudWorkspaceSnapshot> {
-        let (
-            email,
-            display_name,
-            me,
-            mut orgs,
-            mut teams,
-            mut scopes,
-            mut invitations,
-            mut pulled_groups,
-            mut pulled_hosts,
-            mut pushed_count,
-            mut pulled_count,
-            rotated_access_token,
-            rotated_refresh_token,
-        ) = Self::sync_single_server(
+        let primary = Self::sync_single_server(
             origin,
             token,
             refresh_token,
             vault_path,
-            &local_groups,
-            &local_hosts,
+            &local_doc,
             None,
             None,
             true,
         )
         .await?;
+        let email = primary.email;
+        let display_name = primary.display_name;
+        let me = primary.me;
+        let mut orgs = primary.orgs;
+        let mut teams = primary.teams;
+        let mut scopes = primary.scopes;
+        let mut invitations = primary.invitations;
+        let mut pulled_groups = primary.pulled_groups;
+        let mut pulled_hosts = primary.pulled_hosts;
+        let mut pulled_keychain = primary.pulled_keychain;
+        let mut pulled_tunnels = primary.pulled_tunnels;
+        let mut pulled_snippets = primary.pulled_snippets;
+        let mut pulled_workspaces = primary.pulled_workspaces;
+        let mut pushed_count = primary.pushed_count;
+        let mut pulled_count = primary.pulled_count;
+        let rotated_access_token = primary.rotated_access_token;
+        let rotated_refresh_token = primary.rotated_refresh_token;
 
         let active_primary_tok = rotated_access_token.as_deref().unwrap_or(token);
         let primary_client = CloudApiClient::new(origin)?;
@@ -2208,7 +2417,11 @@ impl LinuxWorkbenchState {
             .ok();
         let linked_rows = raw_linked_val
             .as_ref()
-            .and_then(|v| v.get("servers").and_then(serde_json::Value::as_array))
+            .and_then(|v| {
+                v.get("linked_servers")
+                    .or_else(|| v.get("servers"))
+                    .and_then(serde_json::Value::as_array)
+            })
             .or_else(|| {
                 me.get("linked_servers")
                     .and_then(serde_json::Value::as_array)
@@ -2288,43 +2501,36 @@ impl LinuxWorkbenchState {
                     stoken,
                     sec_ref.as_deref(),
                     vault_path,
-                    &local_groups,
-                    &local_hosts,
+                    &local_doc,
                     Some(sid),
                     Some(srv_info.display_title()),
                     include_personal,
                 )
                 .await
                 {
-                    Ok((
-                        sec_email,
-                        _sec_dn,
-                        _sec_me,
-                        sec_orgs,
-                        sec_teams,
-                        sec_scopes,
-                        sec_invs,
-                        sec_pulled_groups,
-                        sec_pulled_hosts,
-                        sec_up,
-                        sec_down,
-                        sec_next_access,
-                        sec_next_refresh,
-                    )) => {
-                        srv_info.account_email = Some(sec_email);
+                    Ok(sec) => {
+                        srv_info.account_email = Some(sec.email);
                         srv_info.signed_in = true;
                         srv_info.auth_expired = false;
-                        if let Some(at) = sec_next_access {
-                            rotated_linked_tokens.push((sid.to_owned(), at, sec_next_refresh));
+                        if let Some(at) = sec.rotated_access_token {
+                            rotated_linked_tokens.push((
+                                sid.to_owned(),
+                                at,
+                                sec.rotated_refresh_token,
+                            ));
                         }
-                        orgs.extend(sec_orgs);
-                        teams.extend(sec_teams);
-                        scopes.extend(sec_scopes);
-                        invitations.extend(sec_invs);
-                        pulled_groups.extend(sec_pulled_groups);
-                        pulled_hosts.extend(sec_pulled_hosts);
-                        pushed_count += sec_up;
-                        pulled_count += sec_down;
+                        orgs.extend(sec.orgs);
+                        teams.extend(sec.teams);
+                        scopes.extend(sec.scopes);
+                        invitations.extend(sec.invitations);
+                        pulled_groups.extend(sec.pulled_groups);
+                        pulled_hosts.extend(sec.pulled_hosts);
+                        pulled_keychain.extend(sec.pulled_keychain);
+                        pulled_tunnels.extend(sec.pulled_tunnels);
+                        pulled_snippets.extend(sec.pulled_snippets);
+                        pulled_workspaces.extend(sec.pulled_workspaces);
+                        pushed_count += sec.pushed_count;
+                        pulled_count += sec.pulled_count;
                     }
                     Err(err) if err.code == tb_core::ErrorCode::AuthFailed => {
                         srv_info.auth_expired = true;
@@ -2352,6 +2558,10 @@ impl LinuxWorkbenchState {
             invitations,
             pulled_groups,
             pulled_hosts,
+            pulled_keychain,
+            pulled_tunnels,
+            pulled_snippets,
+            pulled_workspaces,
             pushed_count,
             pulled_count,
             rotated_access_token,

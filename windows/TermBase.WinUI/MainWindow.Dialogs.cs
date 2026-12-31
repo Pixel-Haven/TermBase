@@ -1309,18 +1309,52 @@ public sealed partial class MainWindow
         // Auth & Keys
         var userBox = new TextBox { Header = "Username", PlaceholderText = "root / ops / Administrator", Text = isEdit ? GetStr(existing!.Value, "username", Environment.UserName) : Environment.UserName };
         var kcCombo = new ComboBox { Header = "Saved Keychain Identity (optional)", HorizontalAlignment = HorizontalAlignment.Stretch };
-        kcCombo.Items.Add(new ComboBoxItem { Content = "(None — use direct password/key below)", Tag = "" });
         var curKcId = isEdit ? GetStr(existing!.Value, "keychain_item_id") : "";
-        var selKc = 0;
-        for (var i = 0; i < _keychainItems.Count; i++)
+        void RebuildHostKeychainCombo(string targetVaultScope, string? preserveKcId)
         {
-            var kid = GetStr(_keychainItems[i], "id");
-            var klbl = GetStr(_keychainItems[i], "label", "Key");
-            var kkind = GetStr(_keychainItems[i], "kind", "password").ToUpperInvariant();
-            kcCombo.Items.Add(new ComboBoxItem { Content = $"{klbl} ({kkind})", Tag = kid });
-            if (kid == curKcId) selKc = i + 1;
+            var normTarget = string.IsNullOrWhiteSpace(targetVaultScope) ? "personal" : targetVaultScope;
+            kcCombo.Items.Clear();
+            kcCombo.Items.Add(new ComboBoxItem { Content = "(None — use direct password/key below)", Tag = "" });
+            var nextSel = 0;
+            var addedIds = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(preserveKcId))
+            {
+                var bound = _keychainItems.FirstOrDefault(k => GetStr(k, "id") == preserveKcId);
+                if (bound.ValueKind == JsonValueKind.Object)
+                {
+                    var bVault = GetStr(bound, "vault_id", "personal");
+                    var bNorm = string.IsNullOrWhiteSpace(bVault) ? "personal" : bVault;
+                    if (bNorm != normTarget)
+                    {
+                        var klbl = GetStr(bound, "label", "Key");
+                        var kkind = GetStr(bound, "kind", "password").ToUpperInvariant();
+                        kcCombo.Items.Add(new ComboBoxItem { Content = $"{klbl} ({kkind}) · {DisplayNameForVaultScope(bNorm)}", Tag = preserveKcId });
+                        addedIds.Add(preserveKcId);
+                        nextSel = 1;
+                    }
+                }
+            }
+            foreach (var kcItem in _keychainItems)
+            {
+                var kid = GetStr(kcItem, "id");
+                if (string.IsNullOrEmpty(kid) || addedIds.Contains(kid)) continue;
+                var kv = GetStr(kcItem, "vault_id", "personal");
+                var kNorm = string.IsNullOrWhiteSpace(kv) ? "personal" : kv;
+                if (normTarget != "all" && kNorm != normTarget) continue;
+                var klbl = GetStr(kcItem, "label", "Key");
+                var kkind = GetStr(kcItem, "kind", "password").ToUpperInvariant();
+                kcCombo.Items.Add(new ComboBoxItem { Content = $"{klbl} ({kkind})", Tag = kid });
+                if (kid == preserveKcId) nextSel = kcCombo.Items.Count - 1;
+            }
+            kcCombo.SelectedIndex = nextSel;
         }
-        kcCombo.SelectedIndex = selKc;
+        RebuildHostKeychainCombo(curVault, curKcId);
+        vaultCombo.SelectionChanged += (_, _) =>
+        {
+            var nextVault = (vaultCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "personal";
+            var activeKc = (kcCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? curKcId;
+            RebuildHostKeychainCombo(nextVault, activeKc);
+        };
 
         var curPw = editingId is not null ? ResolveHostPassword(editingId) ?? "" : "";
         var curPem = editingId is not null ? ResolveHostKeyPem(editingId) ?? "" : "";
@@ -1592,6 +1626,7 @@ public sealed partial class MainWindow
         var panel = new StackPanel { Spacing = 8, MinWidth = 480 };
         panel.Children.Add(MakeDetailRow("Type", kind.ToUpperInvariant(), p));
         panel.Children.Add(MakeDetailRow("Default User", string.IsNullOrEmpty(user) ? "—" : user, p));
+        panel.Children.Add(MakeDetailRow("Vault Scope", DisplayNameForVaultScope(GetStr(item, "vault_id", "personal")), p));
         if (!string.IsNullOrEmpty(fp)) panel.Children.Add(MakeDetailRow("Fingerprint", fp, p, copyable: true));
         if (!string.IsNullOrEmpty(pubKey)) panel.Children.Add(MakeDetailRow("OpenSSH Public Key", pubKey, p, copyable: true));
 
@@ -1664,6 +1699,38 @@ public sealed partial class MainWindow
         kindCombo.SelectedIndex = Math.Max(0, Array.IndexOf(kinds, curKind));
 
         var userBox = new TextBox { Header = "Default Username", Text = isEdit ? GetStr(existing!.Value, "default_username", GetStr(existing!.Value, "username", Environment.UserName)) : Environment.UserName };
+
+        var kcVaultCombo = new ComboBox { Header = "Vault Scope", HorizontalAlignment = HorizontalAlignment.Stretch };
+        kcVaultCombo.Items.Add(new ComboBoxItem { Content = "Personal Vault", Tag = "personal" });
+        var curKcVault = isEdit ? GetStr(existing!.Value, "vault_id", EffectiveWriteVaultScope) : EffectiveWriteVaultScope;
+        if (string.IsNullOrWhiteSpace(curKcVault)) curKcVault = "personal";
+        var selKcVault = 0;
+        var kvIdx = 1;
+        foreach (var srv in _linkedServers.Where(s => s.IncludePersonalVault && s.SignedIn))
+        {
+            var tag = srv.ScopedVaultId("personal");
+            kcVaultCombo.Items.Add(new ComboBoxItem { Content = $"Personal Vault ({srv.Label})", Tag = tag });
+            if (tag == curKcVault) selKcVault = kvIdx;
+            kvIdx++;
+        }
+        foreach (var orgEntry in _orgs)
+        {
+            var tag = orgEntry.VaultScope;
+            var kcOrgLbl = string.IsNullOrWhiteSpace(orgEntry.ServerLabel) ? $"Org: {orgEntry.Name}" : $"Org: {orgEntry.Name} ({orgEntry.ServerLabel})";
+            kcVaultCombo.Items.Add(new ComboBoxItem { Content = kcOrgLbl, Tag = tag });
+            if (tag == curKcVault) selKcVault = kvIdx;
+            kvIdx++;
+        }
+        foreach (var teamEntry in _teams)
+        {
+            var tag = teamEntry.VaultScope;
+            var kcTeamLbl = string.IsNullOrWhiteSpace(teamEntry.ServerLabel) ? $"Team: {teamEntry.Name}" : $"Team: {teamEntry.Name} ({teamEntry.ServerLabel})";
+            kcVaultCombo.Items.Add(new ComboBoxItem { Content = kcTeamLbl, Tag = tag });
+            if (tag == curKcVault) selKcVault = kvIdx;
+            kvIdx++;
+        }
+        kcVaultCombo.SelectedIndex = selKcVault;
+
         var secretBox = new TextBox
         {
             Header = "Password or Private Key (PEM)",
@@ -1717,6 +1784,7 @@ public sealed partial class MainWindow
         panel.Children.Add(labelBox);
         panel.Children.Add(kindCombo);
         panel.Children.Add(userBox);
+        panel.Children.Add(kcVaultCombo);
         panel.Children.Add(keyTools);
         panel.Children.Add(secretBox);
         panel.Children.Add(fpLabel);
@@ -1740,10 +1808,11 @@ public sealed partial class MainWindow
         var vaultObj = LoadOrCreateVaultObject();
         var arr = vaultObj["keychain_items"] as JsonArray ?? new JsonArray();
         vaultObj["keychain_items"] = arr;
+        var chosenKcVault = (kcVaultCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? EffectiveWriteVaultScope;
         var node = new JsonObject
         {
             ["id"] = kid,
-            ["vault_id"] = isEdit ? GetStr(existing!.Value, "vault_id", EffectiveWriteVaultScope) : EffectiveWriteVaultScope,
+            ["vault_id"] = string.IsNullOrWhiteSpace(chosenKcVault) ? "personal" : chosenKcVault,
             ["label"] = lbl,
             ["kind"] = kindTag,
             ["default_username"] = string.IsNullOrWhiteSpace(userBox.Text) ? null : userBox.Text.Trim(),

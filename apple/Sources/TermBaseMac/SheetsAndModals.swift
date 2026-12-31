@@ -497,9 +497,22 @@ struct HostEditorSheet: View {
             if authMethod == .keychainRef {
                 settingsDivider
                 settingsRow("Keychain Identity") {
+                    let scopedItems = state.keychainItems(forVaultScope: vaultScope)
+                    let currentCrossVault: KeychainEntry? = {
+                        guard !selectedKeychainId.isEmpty,
+                              !scopedItems.contains(where: { $0.id == selectedKeychainId })
+                        else { return nil }
+                        return state.keychainItems.first(where: { $0.id == selectedKeychainId })
+                    }()
                     Menu {
                         Button("None") { selectedKeychainId = "" }
-                        ForEach(state.keychainItems) { item in
+                        if let cross = currentCrossVault {
+                            Button("\(cross.label) (\(cross.kind.uppercased())) · \(state.displayName(forVaultScope: cross.vaultId))") {
+                                selectedKeychainId = cross.id
+                            }
+                            Divider()
+                        }
+                        ForEach(scopedItems) { item in
                             Button("\(item.label) (\(item.kind.uppercased()))") {
                                 selectedKeychainId = item.id
                                 if username.isEmpty && !item.defaultUsername.isEmpty {

@@ -357,3 +357,57 @@ import Testing
     #expect(kp?.publicKeyOpenSSH.hasPrefix("ssh-ed25519 ") == true)
     #expect(kp?.fingerprint.hasPrefix("SHA256:") == true)
 }
+
+@MainActor
+@Test func keychainTunnelsSnippetsAndWorkspacesRespectVaultScopeSwitch() {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("termbase-vault-scope-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let vpath = dir.appendingPathComponent("vault.json").path
+
+    let st = TermBaseAppState(vaultPath: vpath)
+    let orgScope = "org:01a2c000-0000-7000-8000-000000000001"
+    let linkedScope = "server:srv-corp::org:01a2c000-0000-7000-8000-000000000002"
+
+    st.upsertKeychainEntry(KeychainEntry(id: "kc-personal", vaultId: "personal", label: "Personal Key", kind: "ed25519"), secret: "secret-a")
+    st.upsertKeychainEntry(KeychainEntry(id: "kc-org", vaultId: orgScope, label: "Org Key", kind: "ed25519"), secret: "secret-a")
+    st.upsertKeychainEntry(KeychainEntry(id: "kc-linked", vaultId: linkedScope, label: "Corp Key", kind: "password"), secret: "secret-b")
+    st.upsertTunnel(PortForwardRule(id: "tun-p", vaultId: "personal", hostId: "local-shell", label: "Personal Tun", bindPort: 5433, targetPort: 5432))
+    st.upsertTunnel(PortForwardRule(id: "tun-o", vaultId: orgScope, hostId: "local-shell", label: "Org Tun", bindPort: 5434, targetPort: 5432))
+    st.upsertSnippet(SnippetItem(id: "sn-p", vaultId: "personal", name: "Personal Snip", body: "uptime"))
+    st.upsertSnippet(SnippetItem(id: "sn-o", vaultId: orgScope, name: "Org Snip", body: "df -h"))
+    st.upsertWorkspace(SavedWorkspace(id: "ws-p", vaultId: "personal", name: "Personal WS", hostIds: ["local-shell"]))
+    st.upsertWorkspace(SavedWorkspace(id: "ws-o", vaultId: orgScope, name: "Org WS", hostIds: ["local-shell"]))
+
+    // Default: personal vault
+    #expect(st.scopedKeychainItems.map(\.id) == ["kc-personal"])
+    #expect(st.scopedTunnels.map(\.id) == ["tun-p"])
+    #expect(st.scopedSnippets.map(\.id) == ["sn-p"])
+    #expect(st.scopedWorkspaces.map(\.id) == ["ws-p"])
+
+    // Switch to primary org vault
+    st.selectWorkspace(scope: orgScope, name: "Acme", role: .owner)
+    #expect(st.scopedKeychainItems.map(\.id) == ["kc-org"])
+    #expect(st.scopedTunnels.map(\.id) == ["tun-o"])
+    #expect(st.scopedSnippets.map(\.id) == ["sn-o"])
+    #expect(st.scopedWorkspaces.map(\.id) == ["ws-o"])
+
+    // Switch to linked self-hosted server org vault
+    st.selectWorkspace(scope: linkedScope, name: "Corp", role: .member)
+    #expect(st.scopedKeychainItems.map(\.id) == ["kc-linked"])
+
+    // All Vaults merges across every server & scope
+    st.selectWorkspace(scope: "all", name: "All Vaults", role: .owner)
+    #expect(st.scopedKeychainItems.count == 3)
+    #expect(st.scopedTunnels.count == 2)
+    #expect(st.scopedSnippets.count == 2)
+    #expect(st.scopedWorkspaces.count == 2)
+
+    // Host password deduplication must stay isolated per vault (never link an Org host to a Personal key)
+    let orgHost = SavedHost(id: "h-org-1", vaultId: orgScope, label: "Org DB", username: "ops", address: "10.0.0.10")
+    st.upsertHost(orgHost, password: "shared-password")
+    let persHost = SavedHost(id: "h-pers-1", vaultId: "personal", label: "Personal Box", username: "ops", address: "10.0.0.11")
+    st.upsertHost(persHost, password: "shared-password")
+    let orgKcId = st.hosts.first(where: { $0.id == "h-org-1" })?.keychainItemId
+    let persKcId = st.hosts.first(where: { $0.id == "h-pers-1" })?.keychainItemId
+    #expect(orgKcId != nil && persKcId != nil && orgKcId != persKcId)
+}

@@ -342,12 +342,13 @@ public sealed partial class MainWindow : Window
         var p = CurrentPalette;
         SidebarNavPanel.Children.Clear();
         var scopedHostsCount = _hosts.Count(MatchesActiveVault);
+        var scopedKeychainCount = _keychainItems.Count(MatchesActiveVault);
         var items = new (string name, string glyph, string? badge, bool emeraldDot)[]
         {
             ("Hosts", "\uE977", scopedHostsCount > 0 ? scopedHostsCount.ToString() : null, false),
             ("SFTP", "\uE8B7", null, false),
             ("Port Forwarding", "\uE968", _activeTunnels.Count > 0 ? _activeTunnels.Count.ToString() : null, _activeTunnels.Count > 0),
-            ("Keychain", "\uE8D7", _keychainItems.Count > 0 ? _keychainItems.Count.ToString() : null, false),
+            ("Keychain", "\uE8D7", scopedKeychainCount > 0 ? scopedKeychainCount.ToString() : null, false),
             ("Snippets", "\uE943", null, false),
             ("Workspaces", "\uF0E2", null, false),
             ("Known Hosts", "\uEA18", null, false),
@@ -1058,8 +1059,16 @@ public sealed partial class MainWindow : Window
             var linkedServers = new List<LinkedServerRecord>();
             var pulledGroups = new List<JsonObject>();
             var pulledHosts = new List<JsonObject>();
+            var pulledKeychain = new List<JsonObject>();
+            var pulledTunnels = new List<JsonObject>();
+            var pulledSnippets = new List<JsonObject>();
+            var pulledWorkspaces = new List<JsonObject>();
             var deletedGroupIds = new HashSet<string>(StringComparer.Ordinal);
             var deletedHostIds = new HashSet<string>(StringComparer.Ordinal);
+            var deletedKeychainIds = new HashSet<string>(StringComparer.Ordinal);
+            var deletedTunnelIds = new HashSet<string>(StringComparer.Ordinal);
+            var deletedSnippetIds = new HashSet<string>(StringComparer.Ordinal);
+            var deletedWorkspaceIds = new HashSet<string>(StringComparer.Ordinal);
             var pulledCount = 0;
             var pushedCount = 0;
             var email = "";
@@ -1095,10 +1104,14 @@ public sealed partial class MainWindow : Window
                 }
             }
 
-            // Parse local groups & hosts for push across primary & all linked servers
+            // Parse local vault records for push across primary & all linked servers
             var localDoc = JsonNode.Parse(localVaultJson) as JsonObject ?? new JsonObject();
             var localGroups = localDoc["groups"] as JsonArray ?? new JsonArray();
             var localHosts = localDoc["hosts"] as JsonArray ?? new JsonArray();
+            var localKeychain = localDoc["keychain_items"] as JsonArray ?? new JsonArray();
+            var localTunnels = localDoc["tunnels"] as JsonArray ?? new JsonArray();
+            var localSnippets = localDoc["snippets"] as JsonArray ?? new JsonArray();
+            var localWorkspaces = localDoc["workspaces"] as JsonArray ?? new JsonArray();
 
             void SyncServerWorkspace(string srvOrigin, string srvToken, string? serverId, string? serverLabel, bool includePersonalVault)
             {
@@ -1259,6 +1272,10 @@ public sealed partial class MainWindow : Window
                                         {
                                             if (kind == "group") deletedGroupIds.Add(rid);
                                             else if (kind == "host") deletedHostIds.Add(rid);
+                                            else if (kind == "keychain_item") deletedKeychainIds.Add(rid);
+                                            else if (kind == "tunnel_rule") deletedTunnelIds.Add(rid);
+                                            else if (kind == "snippet") deletedSnippetIds.Add(rid);
+                                            else if (kind == "workspace") deletedWorkspaceIds.Add(rid);
                                             continue;
                                         }
                                         if (!rec.TryGetProperty("fields", out var fieldsEl) || fieldsEl.ValueKind != JsonValueKind.Object) continue;
@@ -1273,6 +1290,26 @@ public sealed partial class MainWindow : Window
                                         else if (kind == "host")
                                         {
                                             pulledHosts.Add(obj);
+                                            pulledCount++;
+                                        }
+                                        else if (kind == "keychain_item")
+                                        {
+                                            pulledKeychain.Add(obj);
+                                            pulledCount++;
+                                        }
+                                        else if (kind == "tunnel_rule")
+                                        {
+                                            pulledTunnels.Add(obj);
+                                            pulledCount++;
+                                        }
+                                        else if (kind == "snippet")
+                                        {
+                                            pulledSnippets.Add(obj);
+                                            pulledCount++;
+                                        }
+                                        else if (kind == "workspace")
+                                        {
+                                            pulledWorkspaces.Add(obj);
                                             pulledCount++;
                                         }
                                     }
@@ -1336,6 +1373,91 @@ public sealed partial class MainWindow : Window
                                 ["patch"] = patch,
                             });
                         }
+                        foreach (var kn in localKeychain)
+                        {
+                            if (kn is not JsonObject k) continue;
+                            var kv = k["vault_id"]?.GetValue<string>();
+                            if ((string.IsNullOrWhiteSpace(kv) ? "personal" : kv) != localScope) continue;
+                            var kid = k["id"]?.GetValue<string>() ?? "";
+                            if (string.IsNullOrEmpty(kid) || deletedKeychainIds.Contains(kid)) continue;
+                            var patch = k.DeepClone() as JsonObject;
+                            if (patch is null) continue;
+                            patch.Remove("id");
+                            patch.Remove("local_secret_handle");
+                            patch["vault_id"] = wireScope;
+                            serverVersions.TryGetValue($"keychain_item|{kid}", out var baseVer);
+                            changes.Add(new JsonObject
+                            {
+                                ["kind"] = "keychain_item",
+                                ["record_id"] = kid,
+                                ["base_version"] = baseVer,
+                                ["op"] = "merge_patch",
+                                ["patch"] = patch,
+                            });
+                        }
+                        foreach (var tn in localTunnels)
+                        {
+                            if (tn is not JsonObject t) continue;
+                            var tv = t["vault_id"]?.GetValue<string>();
+                            if ((string.IsNullOrWhiteSpace(tv) ? "personal" : tv) != localScope) continue;
+                            var tid = t["id"]?.GetValue<string>() ?? "";
+                            if (string.IsNullOrEmpty(tid) || deletedTunnelIds.Contains(tid)) continue;
+                            var patch = t.DeepClone() as JsonObject;
+                            if (patch is null) continue;
+                            patch.Remove("id");
+                            patch["vault_id"] = wireScope;
+                            serverVersions.TryGetValue($"tunnel_rule|{tid}", out var baseVer);
+                            changes.Add(new JsonObject
+                            {
+                                ["kind"] = "tunnel_rule",
+                                ["record_id"] = tid,
+                                ["base_version"] = baseVer,
+                                ["op"] = "merge_patch",
+                                ["patch"] = patch,
+                            });
+                        }
+                        foreach (var sn in localSnippets)
+                        {
+                            if (sn is not JsonObject s) continue;
+                            var sv = s["vault_id"]?.GetValue<string>();
+                            if ((string.IsNullOrWhiteSpace(sv) ? "personal" : sv) != localScope) continue;
+                            var sidRec = s["id"]?.GetValue<string>() ?? "";
+                            if (string.IsNullOrEmpty(sidRec) || deletedSnippetIds.Contains(sidRec)) continue;
+                            var patch = s.DeepClone() as JsonObject;
+                            if (patch is null) continue;
+                            patch.Remove("id");
+                            patch["vault_id"] = wireScope;
+                            serverVersions.TryGetValue($"snippet|{sidRec}", out var baseVer);
+                            changes.Add(new JsonObject
+                            {
+                                ["kind"] = "snippet",
+                                ["record_id"] = sidRec,
+                                ["base_version"] = baseVer,
+                                ["op"] = "merge_patch",
+                                ["patch"] = patch,
+                            });
+                        }
+                        foreach (var wn in localWorkspaces)
+                        {
+                            if (wn is not JsonObject w) continue;
+                            var wv = w["vault_id"]?.GetValue<string>();
+                            if ((string.IsNullOrWhiteSpace(wv) ? "personal" : wv) != localScope) continue;
+                            var wid = w["id"]?.GetValue<string>() ?? "";
+                            if (string.IsNullOrEmpty(wid) || deletedWorkspaceIds.Contains(wid)) continue;
+                            var patch = w.DeepClone() as JsonObject;
+                            if (patch is null) continue;
+                            patch.Remove("id");
+                            patch["vault_id"] = wireScope;
+                            serverVersions.TryGetValue($"workspace|{wid}", out var baseVer);
+                            changes.Add(new JsonObject
+                            {
+                                ["kind"] = "workspace",
+                                ["record_id"] = wid,
+                                ["base_version"] = baseVer,
+                                ["op"] = "merge_patch",
+                                ["patch"] = patch,
+                            });
+                        }
 
                         if (changes.Count > 0)
                         {
@@ -1393,7 +1515,7 @@ public sealed partial class MainWindow : Window
 
             if (!meCheck.ok)
             {
-                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
+                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, pulledCount, pushedCount);
             }
             email = meCheck.email;
 
@@ -1494,7 +1616,7 @@ public sealed partial class MainWindow : Window
                 catch { }
             }
 
-            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
+            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, pulledCount, pushedCount);
         });
 
         try
@@ -1523,17 +1645,46 @@ public sealed partial class MainWindow : Window
                 _linkedServers.Clear(); _linkedServers.AddRange(result.linkedServers);
                 if (_selectedOrgId is null && _orgs.Count > 0) _selectedOrgId = _orgs[0].Id;
 
-                // Merge pulled Personal / Org / Team vault groups & hosts into local vault.json!
-                if (result.pulledGroups.Count > 0 || result.pulledHosts.Count > 0 || result.deletedGroupIds.Count > 0 || result.deletedHostIds.Count > 0)
+                // Merge pulled Personal / Org / Team vault records into local vault.json!
+                if (result.pulledGroups.Count > 0 || result.pulledHosts.Count > 0 || result.pulledKeychain.Count > 0
+                    || result.pulledTunnels.Count > 0 || result.pulledSnippets.Count > 0 || result.pulledWorkspaces.Count > 0
+                    || result.deletedGroupIds.Count > 0 || result.deletedHostIds.Count > 0 || result.deletedKeychainIds.Count > 0
+                    || result.deletedTunnelIds.Count > 0 || result.deletedSnippetIds.Count > 0 || result.deletedWorkspaceIds.Count > 0)
                 {
                     var vaultObj = LoadOrCreateVaultObject();
                     var gArr = vaultObj["groups"] as JsonArray ?? new JsonArray();
                     var hArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
+                    var kArr = vaultObj["keychain_items"] as JsonArray ?? new JsonArray();
+                    var tArr = vaultObj["tunnels"] as JsonArray ?? new JsonArray();
+                    var sArr = vaultObj["snippets"] as JsonArray ?? new JsonArray();
+                    var wArr = vaultObj["workspaces"] as JsonArray ?? new JsonArray();
                     vaultObj["groups"] = gArr;
                     vaultObj["hosts"] = hArr;
+                    vaultObj["keychain_items"] = kArr;
+                    vaultObj["tunnels"] = tArr;
+                    vaultObj["snippets"] = sArr;
+                    vaultObj["workspaces"] = wArr;
 
-                    for (var i = gArr.Count - 1; i >= 0; i--)
-                        if (result.deletedGroupIds.Contains(gArr[i]?["id"]?.GetValue<string>() ?? "")) gArr.RemoveAt(i);
+                    static void ApplyDeletions(JsonArray arr, HashSet<string> ids)
+                    {
+                        for (var i = arr.Count - 1; i >= 0; i--)
+                            if (ids.Contains(arr[i]?["id"]?.GetValue<string>() ?? "")) arr.RemoveAt(i);
+                    }
+                    static void ApplyUpserts(JsonArray arr, List<JsonObject> pulled)
+                    {
+                        foreach (var rec in pulled)
+                        {
+                            var rid = rec["id"]?.GetValue<string>() ?? "";
+                            var replaced = false;
+                            for (var i = 0; i < arr.Count; i++)
+                            {
+                                if (arr[i]?["id"]?.GetValue<string>() == rid) { arr[i] = rec; replaced = true; break; }
+                            }
+                            if (!replaced) arr.Add(rec);
+                        }
+                    }
+
+                    ApplyDeletions(gArr, result.deletedGroupIds);
                     for (var i = hArr.Count - 1; i >= 0; i--)
                     {
                         var hid = hArr[i]?["id"]?.GetValue<string>() ?? "";
@@ -1541,27 +1692,17 @@ public sealed partial class MainWindow : Window
                         if (!string.Equals(proto, "local_pty", StringComparison.OrdinalIgnoreCase) && result.deletedHostIds.Contains(hid))
                             hArr.RemoveAt(i);
                     }
+                    ApplyDeletions(kArr, result.deletedKeychainIds);
+                    ApplyDeletions(tArr, result.deletedTunnelIds);
+                    ApplyDeletions(sArr, result.deletedSnippetIds);
+                    ApplyDeletions(wArr, result.deletedWorkspaceIds);
 
-                    foreach (var pg in result.pulledGroups)
-                    {
-                        var gid = pg["id"]?.GetValue<string>() ?? "";
-                        var replaced = false;
-                        for (var i = 0; i < gArr.Count; i++)
-                        {
-                            if (gArr[i]?["id"]?.GetValue<string>() == gid) { gArr[i] = pg; replaced = true; break; }
-                        }
-                        if (!replaced) gArr.Add(pg);
-                    }
-                    foreach (var ph in result.pulledHosts)
-                    {
-                        var hid = ph["id"]?.GetValue<string>() ?? "";
-                        var replaced = false;
-                        for (var i = 0; i < hArr.Count; i++)
-                        {
-                            if (hArr[i]?["id"]?.GetValue<string>() == hid) { hArr[i] = ph; replaced = true; break; }
-                        }
-                        if (!replaced) hArr.Add(ph);
-                    }
+                    ApplyUpserts(gArr, result.pulledGroups);
+                    ApplyUpserts(hArr, result.pulledHosts);
+                    ApplyUpserts(kArr, result.pulledKeychain);
+                    ApplyUpserts(tArr, result.pulledTunnels);
+                    ApplyUpserts(sArr, result.pulledSnippets);
+                    ApplyUpserts(wArr, result.pulledWorkspaces);
 
                     var normalized = NormalizeVaultDocument(vaultObj);
                     _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, normalized.ToJsonString()));
@@ -2301,9 +2442,13 @@ public sealed partial class MainWindow : Window
         {
             var captured = k;
             var kid = GetStr(k, "id");
+            var kv = GetStr(k, "vault_id", "personal");
+            var vaultTag = _activeVaultScope == "all" || (!string.IsNullOrEmpty(kv) && kv != "personal")
+                ? $" · {DisplayNameForVaultScope(kv)}"
+                : "";
             var card = MakeRowCard(
                 GetStr(k, "label", "Identity"),
-                $"{GetStr(k, "kind", "password").ToUpperInvariant()} · {GetStr(k, "default_username", GetStr(k, "username", "—"))} · AES-256-GCM Vault",
+                $"{GetStr(k, "kind", "password").ToUpperInvariant()} · {GetStr(k, "default_username", GetStr(k, "username", "—"))}{vaultTag} · AES-256-GCM Vault",
                 p,
                 ("Details", async () => await ShowKeychainDetailsDialogAsync(captured)),
                 ("Edit", async () => await ShowKeychainEditorDialogAsync(captured)),
@@ -2324,7 +2469,7 @@ public sealed partial class MainWindow : Window
     {
         var p = CurrentPalette;
         var q = SearchBox.Text?.Trim().ToLowerInvariant() ?? "";
-        var items = _tunnels.Where(t => string.IsNullOrEmpty(q) || GetStr(t, "label").Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        var items = _tunnels.Where(t => MatchesActiveVault(t) && (string.IsNullOrEmpty(q) || GetStr(t, "label").Contains(q, StringComparison.OrdinalIgnoreCase))).ToList();
         MainContentPanel.Children.Add(MakeSectionLabel($"PORT FORWARDING TUNNELS ({items.Count}) · {_activeTunnels.Count} ACTIVE"));
         if (items.Count == 0)
         {
@@ -2364,7 +2509,7 @@ public sealed partial class MainWindow : Window
     {
         var p = CurrentPalette;
         var q = SearchBox.Text?.Trim().ToLowerInvariant() ?? "";
-        var items = _snippets.Where(s => string.IsNullOrEmpty(q) || GetStr(s, "name").Contains(q, StringComparison.OrdinalIgnoreCase) || GetStr(s, "body").Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+        var items = _snippets.Where(s => MatchesActiveVault(s) && (string.IsNullOrEmpty(q) || GetStr(s, "name").Contains(q, StringComparison.OrdinalIgnoreCase) || GetStr(s, "body").Contains(q, StringComparison.OrdinalIgnoreCase))).ToList();
         MainContentPanel.Children.Add(MakeSectionLabel($"SNIPPETS ({items.Count})"));
         if (items.Count == 0)
         {
@@ -2404,13 +2549,14 @@ public sealed partial class MainWindow : Window
     private void RenderWorkspacesSection()
     {
         var p = CurrentPalette;
-        MainContentPanel.Children.Add(MakeSectionLabel($"SPLIT WORKSPACES ({_workspaces.Count})"));
-        if (_workspaces.Count == 0)
+        var items = _workspaces.Where(MatchesActiveVault).ToList();
+        MainContentPanel.Children.Add(MakeSectionLabel($"SPLIT WORKSPACES ({items.Count})"));
+        if (items.Count == 0)
         {
             MainContentPanel.Children.Add(MakeEmptyState("No saved split workspaces", "Save multi-pane host layouts and launch them in a single click.", "New Split Workspace", async () => await ShowWorkspaceEditorDialogAsync(null)));
             return;
         }
-        foreach (var w in _workspaces)
+        foreach (var w in items)
         {
             var captured = w;
             var wid = GetStr(w, "id");

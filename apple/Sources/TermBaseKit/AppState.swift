@@ -302,8 +302,11 @@ public final class TermBaseAppState {
         var linkedAny = false
 
         func findOrCreateIdentity(kind: String, username: String, fallbackLabel: String, secret: String, vaultScope: String) -> String? {
+            let normScope = vaultScope.isEmpty ? "personal" : vaultScope
             if let existing = keychainItems.first(where: { entry in
-                entry.kind == kind
+                let entryScope = entry.vaultId.isEmpty ? "personal" : entry.vaultId
+                return entryScope == normScope
+                    && entry.kind == kind
                     && entry.defaultUsername.caseInsensitiveCompare(username) == .orderedSame
                     && NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath) == secret
             }) {
@@ -454,6 +457,28 @@ public final class TermBaseAppState {
 
     public var scopedGroups: [SavedGroup] {
         groups.filter { matchesActiveVault($0.vaultId) }
+    }
+
+    public var scopedKeychainItems: [KeychainEntry] {
+        keychainItems.filter { matchesActiveVault($0.vaultId) }
+    }
+
+    public var scopedTunnels: [PortForwardRule] {
+        tunnels.filter { matchesActiveVault($0.vaultId) }
+    }
+
+    public var scopedSnippets: [SnippetItem] {
+        snippets.filter { matchesActiveVault($0.vaultId) }
+    }
+
+    public var scopedWorkspaces: [SavedWorkspace] {
+        workspaces.filter { matchesActiveVault($0.vaultId) }
+    }
+
+    public func keychainItems(forVaultScope scope: String) -> [KeychainEntry] {
+        if scope == "all" { return keychainItems }
+        let normTarget = scope.isEmpty ? "personal" : scope
+        return keychainItems.filter { ($0.vaultId.isEmpty ? "personal" : $0.vaultId) == normTarget }
     }
 
     public var palette: TermBasePalette {
@@ -819,9 +844,12 @@ public final class TermBaseAppState {
                 }
                 deleteVaultSecret(account: "host:\(resolved.id):password")
             } else {
-                // Save password into TermBase's own Keychain vault so it's visible & reusable.
+                // Save password into TermBase's own Keychain vault scoped to this host's vault.
+                let hostScope = resolved.vaultId.isEmpty ? "personal" : resolved.vaultId
                 if let existingMatch = keychainItems.first(where: { entry in
-                    entry.kind == "password"
+                    let entryScope = entry.vaultId.isEmpty ? "personal" : entry.vaultId
+                    return entryScope == hostScope
+                        && entry.kind == "password"
                         && entry.defaultUsername.caseInsensitiveCompare(resolved.username) == .orderedSame
                         && NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath) == password
                 }) {
@@ -1946,14 +1974,26 @@ public final class TermBaseAppState {
         guard !scopesSnapshot.isEmpty else { return }
         let hostsSnapshot = hosts
         let groupsSnapshot = groups
+        let keychainSnapshot = keychainItems
+        let tunnelsSnapshot = tunnels
+        let snippetsSnapshot = snippets
+        let workspacesSnapshot = workspaces
         let versionsSnapshot = syncRecordVersions
 
         Task {
             let outcome = await Task.detached(priority: .utility) { () -> (
                 pulledGroups: [SavedGroup],
                 pulledHosts: [SavedHost],
+                pulledKeychain: [KeychainEntry],
+                pulledTunnels: [PortForwardRule],
+                pulledSnippets: [SnippetItem],
+                pulledWorkspaces: [SavedWorkspace],
                 deletedGroupIds: Set<String>,
                 deletedHostIds: Set<String>,
+                deletedKeychainIds: Set<String>,
+                deletedTunnelIds: Set<String>,
+                deletedSnippetIds: Set<String>,
+                deletedWorkspaceIds: Set<String>,
                 versions: [String: Int64],
                 pushedCount: Int,
                 pulledCount: Int
@@ -1962,8 +2002,16 @@ public final class TermBaseAppState {
                 var versions = versionsSnapshot
                 var pulledGroups: [SavedGroup] = []
                 var pulledHosts: [SavedHost] = []
+                var pulledKeychain: [KeychainEntry] = []
+                var pulledTunnels: [PortForwardRule] = []
+                var pulledSnippets: [SnippetItem] = []
+                var pulledWorkspaces: [SavedWorkspace] = []
                 var deletedGroupIds: Set<String> = []
                 var deletedHostIds: Set<String> = []
+                var deletedKeychainIds: Set<String> = []
+                var deletedTunnelIds: Set<String> = []
+                var deletedSnippetIds: Set<String> = []
+                var deletedWorkspaceIds: Set<String> = []
                 var pulledCount = 0
                 var pushedCount = 0
 
@@ -2001,7 +2049,11 @@ public final class TermBaseAppState {
                                 versions["\(sc.scope)|\(kind)|\(recId)"] = ver
                                 if deleted {
                                     if kind == "group" { deletedGroupIds.insert(recId) }
-                                    if kind == "host" { deletedHostIds.insert(recId) }
+                                    else if kind == "host" { deletedHostIds.insert(recId) }
+                                    else if kind == "keychain_item" { deletedKeychainIds.insert(recId) }
+                                    else if kind == "tunnel_rule" { deletedTunnelIds.insert(recId) }
+                                    else if kind == "snippet" { deletedSnippetIds.insert(recId) }
+                                    else if kind == "workspace" { deletedWorkspaceIds.insert(recId) }
                                     continue
                                 }
                                 guard var fields = rec["fields"] as? [String: Any] else { continue }
@@ -2012,6 +2064,18 @@ public final class TermBaseAppState {
                                     pulledCount += 1
                                 } else if kind == "host", let host = SavedHost.fromRustDict(fields) {
                                     pulledHosts.append(host)
+                                    pulledCount += 1
+                                } else if kind == "keychain_item", let kc = KeychainEntry.fromRustDict(fields) {
+                                    pulledKeychain.append(kc)
+                                    pulledCount += 1
+                                } else if kind == "tunnel_rule", let tun = PortForwardRule.fromRustDict(fields, hosts: hostsSnapshot + pulledHosts) {
+                                    pulledTunnels.append(tun)
+                                    pulledCount += 1
+                                } else if kind == "snippet", let snip = SnippetItem.fromRustDict(fields) {
+                                    pulledSnippets.append(snip)
+                                    pulledCount += 1
+                                } else if kind == "workspace", let ws = SavedWorkspace.fromRustDict(fields) {
+                                    pulledWorkspaces.append(ws)
                                     pulledCount += 1
                                 }
                             }
@@ -2058,6 +2122,63 @@ public final class TermBaseAppState {
                             "patch": patch,
                         ])
                     }
+                    for kc in keychainSnapshot where (kc.vaultId.isEmpty ? "personal" : kc.vaultId) == sc.scope {
+                        let key = "\(sc.scope)|keychain_item|\(kc.id)"
+                        let baseVer = versions[key] ?? 0
+                        var patch = kc.toRustDict()
+                        patch.removeValue(forKey: "id")
+                        patch.removeValue(forKey: "local_secret_handle")
+                        patch["vault_id"] = wireScope
+                        changes.append([
+                            "kind": "keychain_item",
+                            "record_id": kc.id,
+                            "base_version": baseVer,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        ])
+                    }
+                    for tun in tunnelsSnapshot where (tun.vaultId.isEmpty ? "personal" : tun.vaultId) == sc.scope {
+                        let key = "\(sc.scope)|tunnel_rule|\(tun.id)"
+                        let baseVer = versions[key] ?? 0
+                        var patch = tun.toRustDict()
+                        patch.removeValue(forKey: "id")
+                        patch["vault_id"] = wireScope
+                        changes.append([
+                            "kind": "tunnel_rule",
+                            "record_id": tun.id,
+                            "base_version": baseVer,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        ])
+                    }
+                    for snip in snippetsSnapshot where (snip.vaultId.isEmpty ? "personal" : snip.vaultId) == sc.scope {
+                        let key = "\(sc.scope)|snippet|\(snip.id)"
+                        let baseVer = versions[key] ?? 0
+                        var patch = snip.toRustDict()
+                        patch.removeValue(forKey: "id")
+                        patch["vault_id"] = wireScope
+                        changes.append([
+                            "kind": "snippet",
+                            "record_id": snip.id,
+                            "base_version": baseVer,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        ])
+                    }
+                    for ws in workspacesSnapshot where (ws.vaultId.isEmpty ? "personal" : ws.vaultId) == sc.scope {
+                        let key = "\(sc.scope)|workspace|\(ws.id)"
+                        let baseVer = versions[key] ?? 0
+                        var patch = ws.toRustDict()
+                        patch.removeValue(forKey: "id")
+                        patch["vault_id"] = wireScope
+                        changes.append([
+                            "kind": "workspace",
+                            "record_id": ws.id,
+                            "base_version": baseVer,
+                            "op": "merge_patch",
+                            "patch": patch,
+                        ])
+                    }
                     guard !changes.isEmpty else { continue }
                     let pushPayload: [String: Any] = [
                         "epoch": sc.epoch,
@@ -2084,7 +2205,11 @@ public final class TermBaseAppState {
                         }
                     }
                 }
-                return (pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, versions, pushedCount, pulledCount)
+                return (
+                    pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces,
+                    deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds,
+                    versions, pushedCount, pulledCount
+                )
             }.value
 
             var changed = false
@@ -2097,6 +2222,26 @@ public final class TermBaseAppState {
                 let before = self.hosts.count
                 self.hosts.removeAll { $0.id == hid && $0.protocolKind != .localPty }
                 if self.hosts.count != before { changed = true }
+            }
+            for kid in outcome.deletedKeychainIds {
+                let before = self.keychainItems.count
+                self.keychainItems.removeAll { $0.id == kid }
+                if self.keychainItems.count != before { changed = true }
+            }
+            for tid in outcome.deletedTunnelIds {
+                let before = self.tunnels.count
+                self.tunnels.removeAll { $0.id == tid }
+                if self.tunnels.count != before { changed = true }
+            }
+            for sid in outcome.deletedSnippetIds {
+                let before = self.snippets.count
+                self.snippets.removeAll { $0.id == sid }
+                if self.snippets.count != before { changed = true }
+            }
+            for wid in outcome.deletedWorkspaceIds {
+                let before = self.workspaces.count
+                self.workspaces.removeAll { $0.id == wid }
+                if self.workspaces.count != before { changed = true }
             }
             for grp in outcome.pulledGroups {
                 if let idx = self.groups.firstIndex(where: { $0.id == grp.id }) {
@@ -2117,6 +2262,50 @@ public final class TermBaseAppState {
                     }
                 } else {
                     self.hosts.append(host)
+                    changed = true
+                }
+            }
+            for kc in outcome.pulledKeychain {
+                if let idx = self.keychainItems.firstIndex(where: { $0.id == kc.id }) {
+                    if self.keychainItems[idx] != kc {
+                        self.keychainItems[idx] = kc
+                        changed = true
+                    }
+                } else {
+                    self.keychainItems.append(kc)
+                    changed = true
+                }
+            }
+            for tun in outcome.pulledTunnels {
+                if let idx = self.tunnels.firstIndex(where: { $0.id == tun.id }) {
+                    if self.tunnels[idx] != tun {
+                        self.tunnels[idx] = tun
+                        changed = true
+                    }
+                } else {
+                    self.tunnels.append(tun)
+                    changed = true
+                }
+            }
+            for snip in outcome.pulledSnippets {
+                if let idx = self.snippets.firstIndex(where: { $0.id == snip.id }) {
+                    if self.snippets[idx] != snip {
+                        self.snippets[idx] = snip
+                        changed = true
+                    }
+                } else {
+                    self.snippets.append(snip)
+                    changed = true
+                }
+            }
+            for ws in outcome.pulledWorkspaces {
+                if let idx = self.workspaces.firstIndex(where: { $0.id == ws.id }) {
+                    if self.workspaces[idx] != ws {
+                        self.workspaces[idx] = ws
+                        changed = true
+                    }
+                } else {
+                    self.workspaces.append(ws)
                     changed = true
                 }
             }

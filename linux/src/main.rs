@@ -818,10 +818,13 @@ fn launch_gtk_app() -> ExitCode {
         // Wire shared tokio runtime for live Linux RDP sessions
         let rdp_rt = Rc::new(tokio::runtime::Runtime::new().ok());
 
-        // Deferred parent window slot & host editor / keychain refresh callbacks
+        // Deferred parent window slot & host editor / vault-scoped section refresh callbacks
         let window_slot: Rc<RefCell<Option<adw::ApplicationWindow>>> = Rc::new(RefCell::new(None));
         let open_host_editor: Rc<RefCell<Option<HostEditorFn>>> = Rc::new(RefCell::new(None));
         let render_keychain: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let render_tunnels: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let render_snippets: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let render_workspaces: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
 
         // Populate Termius-style Groups + Host Cards Grid helper
         let render_hosts: Rc<RefCell<Option<HostRenderFn>>> = Rc::new(RefCell::new(None));
@@ -1622,6 +1625,10 @@ fn launch_gtk_app() -> ExitCode {
             let st_v = Rc::clone(&state);
             let st_stack = stack.clone();
             let render_v = Rc::clone(&render_hosts_fn);
+            let rk_v = Rc::clone(&render_keychain);
+            let rt_v = Rc::clone(&render_tunnels);
+            let rs_v = Rc::clone(&render_snippets);
+            let rw_v = Rc::clone(&render_workspaces);
             let tags_ref = Rc::clone(&vault_scope_tags);
             let sup_ref = Rc::clone(&suppress_vault_cb);
             let connect_slot = Rc::clone(&connect_server_slot);
@@ -1679,8 +1686,33 @@ fn launch_gtk_app() -> ExitCode {
                         st.active_vault_scope = scope_tag;
                         st.active_group_id = None;
                     }
-                    st_stack.set_visible_child_name("Hosts");
+                    let cur_page = st_stack.visible_child_name();
+                    let keep_page = matches!(
+                        cur_page.as_deref(),
+                        Some(
+                            "Hosts"
+                                | "Keychain"
+                                | "Port Forwarding"
+                                | "Snippets"
+                                | "Workspaces"
+                        )
+                    );
+                    if !keep_page {
+                        st_stack.set_visible_child_name("Hosts");
+                    }
                     render_v("");
+                    if let Some(f) = rk_v.borrow().as_ref() {
+                        f();
+                    }
+                    if let Some(f) = rt_v.borrow().as_ref() {
+                        f();
+                    }
+                    if let Some(f) = rs_v.borrow().as_ref() {
+                        f();
+                    }
+                    if let Some(f) = rw_v.borrow().as_ref() {
+                        f();
+                    }
                 }
             });
         }
@@ -2577,26 +2609,6 @@ fn launch_gtk_app() -> ExitCode {
                 let user_e = gtk4::Entry::new();
                 user_e.set_placeholder_text(Some("Username"));
 
-                // Keychain Identity picker
-                let kc_items: Vec<(String, String)> = st_ed
-                    .borrow()
-                    .doc
-                    .keychain_items
-                    .iter()
-                    .map(|k| (k.id.clone(), format!("{} ({:?})", k.label, k.kind)))
-                    .collect();
-                let mut kc_labels: Vec<String> = vec!["(No Keychain item — direct credentials)".to_owned()];
-                for (_, l) in &kc_items {
-                    kc_labels.push(l.clone());
-                }
-                let kc_refs: Vec<&str> = kc_labels.iter().map(String::as_str).collect();
-                let kc_dd = gtk4::DropDown::from_strings(&kc_refs);
-
-                let pass_e = gtk4::PasswordEntry::new();
-                pass_e.set_placeholder_text(Some("Password (optional, saved in AES-256-GCM Vault)"));
-                let pem_e = gtk4::Entry::new();
-                pem_e.set_placeholder_text(Some("SSH Private Key PEM or ~/.ssh/id_ed25519 path (optional)"));
-
                 // Target Vault picker across Primary + Linked Self-Hosted servers
                 let (vault_choices, init_vault_scope) = {
                     let s = st_ed.borrow();
@@ -2648,6 +2660,97 @@ fn launch_gtk_app() -> ExitCode {
                 {
                     vault_dd.set_selected(u32::try_from(vpos).unwrap_or(0));
                 }
+
+                // Vault-scoped Keychain Identity picker (updates dynamically when vault changes)
+                let kc_items_cell: Rc<RefCell<Vec<(String, String)>>> =
+                    Rc::new(RefCell::new(Vec::new()));
+                let kc_dd =
+                    gtk4::DropDown::from_strings(&["(No Keychain item — direct credentials)"]);
+                let populate_kc_dd: Rc<dyn Fn(&str, Option<&str>)> = {
+                    let st_k = Rc::clone(&st_ed);
+                    let kc_cell = Rc::clone(&kc_items_cell);
+                    let dd = kc_dd.clone();
+                    Rc::new(move |target_vault: &str, preserve_id: Option<&str>| {
+                        let norm_target = if target_vault.trim().is_empty() {
+                            "personal"
+                        } else {
+                            target_vault
+                        };
+                        let s = st_k.borrow();
+                        let mut filtered_kc: Vec<(String, String)> = Vec::new();
+                        let mut labels: Vec<String> =
+                            vec!["(No Keychain item — direct credentials)".to_owned()];
+                        let mut sel_idx: usize = 0;
+
+                        if let Some(pid) = preserve_id.filter(|id| !id.is_empty())
+                            && let Some(bound) = s.doc.keychain_items.iter().find(|k| k.id == pid)
+                        {
+                            let bv = if bound.vault_id.trim().is_empty() {
+                                "personal"
+                            } else {
+                                bound.vault_id.as_str()
+                            };
+                            if bv != norm_target {
+                                let vdisp = s.vault_display_name(bv);
+                                let disp =
+                                    format!("{} ({:?}) · {vdisp}", bound.label, bound.kind);
+                                labels.push(disp.clone());
+                                filtered_kc.push((bound.id.clone(), disp));
+                                sel_idx = 1;
+                            }
+                        }
+                        for k in &s.doc.keychain_items {
+                            if filtered_kc.iter().any(|(id, _)| id == &k.id) {
+                                continue;
+                            }
+                            let kv = if k.vault_id.trim().is_empty() {
+                                "personal"
+                            } else {
+                                k.vault_id.as_str()
+                            };
+                            if norm_target != "all" && kv != norm_target {
+                                continue;
+                            }
+                            let disp = format!("{} ({:?})", k.label, k.kind);
+                            labels.push(disp.clone());
+                            filtered_kc.push((k.id.clone(), disp));
+                            if preserve_id == Some(k.id.as_str()) {
+                                sel_idx = filtered_kc.len();
+                            }
+                        }
+                        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        let model = gtk4::StringList::new(&refs);
+                        dd.set_model(Some(&model));
+                        dd.set_selected(u32::try_from(sel_idx).unwrap_or(0));
+                        *kc_cell.borrow_mut() = filtered_kc;
+                    })
+                };
+                populate_kc_dd(
+                    &init_vault_scope,
+                    existing.as_ref().and_then(|h| h.keychain_item_id.as_deref()),
+                );
+                {
+                    let vc_ref = vault_choices.clone();
+                    let kc_cell_ref = Rc::clone(&kc_items_cell);
+                    let kc_dd_ref = kc_dd.clone();
+                    let pop_ref = Rc::clone(&populate_kc_dd);
+                    vault_dd.connect_selected_notify(move |dd| {
+                        let v_idx = usize::try_from(dd.selected()).unwrap_or(0);
+                        let next_v = vc_ref
+                            .get(v_idx)
+                            .map_or("personal", |(sc, _)| sc.as_str());
+                        let cur_kc = usize::try_from(kc_dd_ref.selected())
+                            .ok()
+                            .and_then(|i| i.checked_sub(1))
+                            .and_then(|i| kc_cell_ref.borrow().get(i).map(|(id, _)| id.clone()));
+                        pop_ref(next_v, cur_kc.as_deref());
+                    });
+                }
+
+                let pass_e = gtk4::PasswordEntry::new();
+                pass_e.set_placeholder_text(Some("Password (optional, saved in AES-256-GCM Vault)"));
+                let pem_e = gtk4::Entry::new();
+                pem_e.set_placeholder_text(Some("SSH Private Key PEM or ~/.ssh/id_ed25519 path (optional)"));
 
                 let env_dd = gtk4::DropDown::from_strings(&["Default", "Local", "Staging", "Production"]);
                 let safe_dd = gtk4::DropDown::from_strings(&["Safe Mode: Off", "Safe Mode: Alert", "Safe Mode: Guarded"]);
@@ -2731,11 +2834,6 @@ fn launch_gtk_app() -> ExitCode {
                     }
                     if let Some(ref u) = h.username {
                         user_e.set_text(u);
-                    }
-                    if let Some(ref kid) = h.keychain_item_id
-                        && let Some(pos) = kc_items.iter().position(|(id, _)| id == kid)
-                    {
-                        kc_dd.set_selected(u32::try_from(pos + 1).unwrap_or(0));
                     }
                     env_dd.set_selected(match h.environment {
                         EnvironmentTier::Local => 1,
@@ -2834,8 +2932,7 @@ fn launch_gtk_app() -> ExitCode {
                     let selected_kc = usize::try_from(kc_dd.selected())
                         .ok()
                         .and_then(|i| i.checked_sub(1))
-                        .and_then(|i| kc_items.get(i))
-                        .map(|(id, _)| id.clone());
+                        .and_then(|i| kc_items_cell.borrow().get(i).map(|(id, _)| id.clone()));
                     let user_txt = user_e.text().trim().to_owned();
                     let pass_txt = pass_e.text().to_string();
                     let pem_raw = pem_e.text().trim().to_owned();
@@ -2924,28 +3021,210 @@ fn launch_gtk_app() -> ExitCode {
         *open_host_editor.borrow_mut() = Some(Rc::clone(&host_editor_fn));
 
         // Interactive renderers for Keychain, Port Forwarding, Snippets, Workspaces, Known Hosts & SFTP
+        let open_keychain_editor: Rc<dyn Fn(Option<tb_core::KeychainItem>)> = {
+            let st_k = Rc::clone(&state);
+            let win_k = window.clone();
+            let rk_slot = Rc::clone(&render_keychain);
+            Rc::new(move |existing: Option<tb_core::KeychainItem>| {
+                let is_edit = existing.is_some();
+                let dlg = adw::AlertDialog::new(
+                    Some(if is_edit {
+                        "Edit Keychain Identity"
+                    } else {
+                        "New Keychain Identity"
+                    }),
+                    Some("Encrypted inside TermBase's own AES-256-GCM vault."),
+                );
+                let box_f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                box_f.set_width_request(380);
+                let label_e = gtk4::Entry::new();
+                label_e.set_placeholder_text(Some("Identity label (e.g. Deploy Key)"));
+                let kind_dd =
+                    gtk4::DropDown::from_strings(&["Password", "Ed25519 SSH Key", "RSA SSH Key"]);
+                let user_e = gtk4::Entry::new();
+                user_e.set_placeholder_text(Some("Default username (optional)"));
+
+                // Vault Scope dropdown across Primary + Linked Self-Hosted servers
+                let (kv_choices, init_kv) = {
+                    let s = st_k.borrow();
+                    let mut opts: Vec<(String, String)> =
+                        vec![("personal".to_owned(), "Vault: Personal Vault".to_owned())];
+                    for srv in s.linked_servers.iter().filter(|l| l.include_personal_vault) {
+                        opts.push((
+                            srv.scoped_vault_id("personal"),
+                            format!("Vault: Personal Vault ({})", srv.display_title()),
+                        ));
+                    }
+                    for o in &s.orgs {
+                        let lbl = match &o.server_label {
+                            Some(sl) if o.server_id.is_some() => {
+                                format!("Vault: {} ({sl})", o.name)
+                            }
+                            _ => format!("Vault: {}", o.name),
+                        };
+                        opts.push((o.vault_scope(), lbl));
+                    }
+                    for t in &s.teams {
+                        let lbl = match &t.server_label {
+                            Some(sl) if t.server_id.is_some() => {
+                                format!("Vault: Team {} ({sl})", t.name)
+                            }
+                            _ => format!("Vault: Team {}", t.name),
+                        };
+                        opts.push((t.vault_scope(), lbl));
+                    }
+                    let cur = existing
+                        .as_ref()
+                        .map_or_else(|| s.effective_write_vault(), |k| k.vault_id.clone());
+                    let cur_norm = if cur.trim().is_empty() {
+                        "personal".to_owned()
+                    } else {
+                        cur
+                    };
+                    if !opts.iter().any(|(sc, _)| sc == &cur_norm) {
+                        let disp = s.vault_display_name(&cur_norm);
+                        opts.push((cur_norm.clone(), format!("Vault: {disp}")));
+                    }
+                    (opts, cur_norm)
+                };
+                let kv_lbls: Vec<&str> = kv_choices.iter().map(|(_, l)| l.as_str()).collect();
+                let kv_dd = gtk4::DropDown::from_strings(&kv_lbls);
+                if let Some(pos) = kv_choices.iter().position(|(sc, _)| sc == &init_kv) {
+                    kv_dd.set_selected(u32::try_from(pos).unwrap_or(0));
+                }
+
+                let secret_e = gtk4::PasswordEntry::new();
+                secret_e.set_placeholder_text(Some(if is_edit {
+                    "Leave blank to keep existing secret, or enter new secret"
+                } else {
+                    "Password or PEM private key"
+                }));
+
+                if let Some(ref ex) = existing {
+                    label_e.set_text(&ex.label);
+                    kind_dd.set_selected(match ex.kind {
+                        tb_core::KeyKind::Ed25519 => 1,
+                        tb_core::KeyKind::Rsa => 2,
+                        _ => 0,
+                    });
+                    if let Some(ref u) = ex.default_username {
+                        user_e.set_text(u);
+                    }
+                }
+
+                let gen_btn = gtk4::Button::with_label("Generate Ed25519 Keypair");
+                gen_btn.add_css_class("tb-btn-neutral");
+                {
+                    let sec_ref = secret_e.clone();
+                    let k_dd = kind_dd.clone();
+                    gen_btn.connect_clicked(move |_| {
+                        if let Ok(kp) = tb_ssh::generate_ed25519_keypair("termbase-linux") {
+                            k_dd.set_selected(1);
+                            sec_ref.set_text(kp.private_key_pem.as_str());
+                        }
+                    });
+                }
+                box_f.append(&label_e);
+                box_f.append(&kind_dd);
+                box_f.append(&user_e);
+                box_f.append(&kv_dd);
+                box_f.append(&secret_e);
+                box_f.append(&gen_btn);
+                dlg.set_extra_child(Some(&box_f));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("save", if is_edit { "Save" } else { "Save Identity" });
+                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+                let st_c = Rc::clone(&st_k);
+                let rk_c = Rc::clone(&rk_slot);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "save" {
+                        return;
+                    }
+                    let lbl = label_e.text().trim().to_owned();
+                    let sec = secret_e.text().to_string();
+                    if lbl.is_empty() {
+                        return;
+                    }
+                    let kind = match kind_dd.selected() {
+                        1 => tb_core::KeyKind::Ed25519,
+                        2 => tb_core::KeyKind::Rsa,
+                        _ => tb_core::KeyKind::Password,
+                    };
+                    let u = user_e.text().trim().to_owned();
+                    let mut st = st_c.borrow_mut();
+                    let chosen_vault = usize::try_from(kv_dd.selected())
+                        .ok()
+                        .and_then(|i| kv_choices.get(i))
+                        .map_or_else(|| st.effective_write_vault(), |(sc, _)| sc.clone());
+                    let id = existing.as_ref().map_or_else(
+                        || format!("kc-{}", st.doc.keychain_items.len() + 1),
+                        |e| e.id.clone(),
+                    );
+                    let item = tb_core::KeychainItem {
+                        id,
+                        vault_id: chosen_vault,
+                        label: lbl,
+                        kind,
+                        default_username: (!u.is_empty()).then_some(u),
+                        public_key_fingerprint: existing
+                            .as_ref()
+                            .and_then(|e| e.public_key_fingerprint.clone()),
+                        public_key_openssh: existing
+                            .as_ref()
+                            .and_then(|e| e.public_key_openssh.clone()),
+                        hardware_backed: existing.as_ref().is_some_and(|e| e.hardware_backed),
+                        local_secret_handle: None,
+                    };
+                    let _ = st.upsert_keychain_item(item, (!sec.is_empty()).then_some(sec.as_str()));
+                    drop(st);
+                    if let Some(f) = rk_c.borrow().as_ref() {
+                        f();
+                    }
+                });
+                dlg.present(Some(&win_k));
+            })
+        };
+
         let render_keychain_fn: RefreshFn = {
             let st_k = Rc::clone(&state);
             let box_k = keychain_dynamic_box.clone();
             let win_k = window.clone();
             let self_k = Rc::clone(&render_keychain);
+            let edit_k = Rc::clone(&open_keychain_editor);
             Rc::new(move || {
                 while let Some(c) = box_k.first_child() {
                     box_k.remove(&c);
                 }
-                let items = st_k.borrow().doc.keychain_items.clone();
+                let (items, active_scope) = {
+                    let s = st_k.borrow();
+                    let list: Vec<(tb_core::KeychainItem, String)> = s
+                        .doc
+                        .keychain_items
+                        .iter()
+                        .filter(|k| s.matches_active_vault(&k.vault_id))
+                        .map(|k| (k.clone(), s.vault_display_name(&k.vault_id)))
+                        .collect();
+                    (list, s.active_vault_scope.clone())
+                };
                 if items.is_empty() {
-                    let lbl = gtk4::Label::new(Some("No Keychain identities yet. Click + above to create a Password or SSH Key identity."));
+                    let lbl = gtk4::Label::new(Some("No Keychain identities in this vault yet. Click + above to create a Password or SSH Key identity."));
                     lbl.set_xalign(0.0);
                     lbl.add_css_class("tb-muted");
                     box_k.append(&lbl);
                     return;
                 }
-                for item in items {
+                for (item, vault_disp) in items {
                     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                     row.add_css_class("tb-card");
+                    let vtag = if active_scope == "all"
+                        || (!item.vault_id.is_empty() && item.vault_id != "personal")
+                    {
+                        format!(" · {vault_disp}")
+                    } else {
+                        String::new()
+                    };
                     let info = gtk4::Label::new(Some(&format!(
-                        "{} · {:?} · {} · AES-256-GCM",
+                        "{} · {:?} · {}{vtag} · AES-256-GCM",
                         item.label,
                         item.kind,
                         item.default_username.as_deref().unwrap_or("any user")
@@ -2960,18 +3239,27 @@ fn launch_gtk_app() -> ExitCode {
                         let st_c = Rc::clone(&st_k);
                         let w_c = win_k.clone();
                         let it = item.clone();
+                        let vdisp_c = vault_disp.clone();
                         details_btn.connect_clicked(move |_| {
                             let sec = st_c.borrow().keychain_secret(&it.id).unwrap_or_else(|| "(empty)".to_owned());
                             let body = format!(
-                                "Type: {:?}\nDefault User: {}\nVault: {}\n\nStored Secret:\n{sec}",
+                                "Type: {:?}\nDefault User: {}\nVault: {vdisp_c}\n\nStored Secret:\n{sec}",
                                 it.kind,
-                                it.default_username.as_deref().unwrap_or("any user"),
-                                it.vault_id
+                                it.default_username.as_deref().unwrap_or("any user")
                             );
                             let dlg = adw::AlertDialog::new(Some(&it.label), Some(&body));
                             dlg.add_response("close", "Close");
                             dlg.present(Some(&w_c));
                         });
+                    }
+
+                    let edit_btn = gtk4::Button::from_icon_name("document-edit-symbolic");
+                    edit_btn.set_tooltip_text(Some("Edit Identity"));
+                    edit_btn.add_css_class("tb-btn-neutral");
+                    {
+                        let ed_cb = Rc::clone(&edit_k);
+                        let it = item.clone();
+                        edit_btn.connect_clicked(move |_| ed_cb(Some(it.clone())));
                     }
 
                     let copy_btn = gtk4::Button::from_icon_name("edit-copy-symbolic");
@@ -3006,6 +3294,7 @@ fn launch_gtk_app() -> ExitCode {
 
                     row.append(&info);
                     row.append(&details_btn);
+                    row.append(&edit_btn);
                     row.append(&copy_btn);
                     row.append(&trash_btn);
                     box_k.append(&row);
@@ -3015,83 +3304,11 @@ fn launch_gtk_app() -> ExitCode {
         *render_keychain.borrow_mut() = Some(Rc::clone(&render_keychain_fn));
         render_keychain_fn();
         {
-            let st_k = Rc::clone(&state);
-            let win_k = window.clone();
-            let rk = Rc::clone(&render_keychain_fn);
-            keychain_add_btn.connect_clicked(move |_| {
-                let dlg = adw::AlertDialog::new(
-                    Some("New Keychain Identity"),
-                    Some("Encrypted inside TermBase's own AES-256-GCM vault."),
-                );
-                let box_f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-                box_f.set_width_request(380);
-                let label_e = gtk4::Entry::new();
-                label_e.set_placeholder_text(Some("Identity label (e.g. Deploy Key)"));
-                let kind_dd = gtk4::DropDown::from_strings(&["Password", "Ed25519 SSH Key", "RSA SSH Key"]);
-                let user_e = gtk4::Entry::new();
-                user_e.set_placeholder_text(Some("Default username (optional)"));
-                let secret_e = gtk4::PasswordEntry::new();
-                secret_e.set_placeholder_text(Some("Password or PEM private key"));
-                let gen_btn = gtk4::Button::with_label("Generate Ed25519 Keypair");
-                gen_btn.add_css_class("tb-btn-neutral");
-                {
-                    let sec_ref = secret_e.clone();
-                    let k_dd = kind_dd.clone();
-                    gen_btn.connect_clicked(move |_| {
-                        if let Ok(kp) = tb_ssh::generate_ed25519_keypair("termbase-linux") {
-                            k_dd.set_selected(1);
-                            sec_ref.set_text(kp.private_key_pem.as_str());
-                        }
-                    });
-                }
-                box_f.append(&label_e);
-                box_f.append(&kind_dd);
-                box_f.append(&user_e);
-                box_f.append(&secret_e);
-                box_f.append(&gen_btn);
-                dlg.set_extra_child(Some(&box_f));
-                dlg.add_response("cancel", "Cancel");
-                dlg.add_response("save", "Save Identity");
-                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-                let st_c = Rc::clone(&st_k);
-                let rk_c = Rc::clone(&rk);
-                dlg.connect_response(None, move |_, resp| {
-                    if resp != "save" {
-                        return;
-                    }
-                    let lbl = label_e.text().trim().to_owned();
-                    let sec = secret_e.text().to_string();
-                    if lbl.is_empty() {
-                        return;
-                    }
-                    let kind = match kind_dd.selected() {
-                        1 => tb_core::KeyKind::Ed25519,
-                        2 => tb_core::KeyKind::Rsa,
-                        _ => tb_core::KeyKind::Password,
-                    };
-                    let u = user_e.text().trim().to_owned();
-                    let mut st = st_c.borrow_mut();
-                    let item = tb_core::KeychainItem {
-                        id: format!("kc-{}", st.doc.keychain_items.len() + 1),
-                        vault_id: st.effective_write_vault(),
-                        label: lbl,
-                        kind,
-                        default_username: (!u.is_empty()).then_some(u),
-                        public_key_fingerprint: None,
-                        public_key_openssh: None,
-                        hardware_backed: false,
-                        local_secret_handle: None,
-                    };
-                    let _ = st.upsert_keychain_item(item, (!sec.is_empty()).then_some(sec.as_str()));
-                    drop(st);
-                    rk_c();
-                });
-                dlg.present(Some(&win_k));
-            });
+            let ed_add = Rc::clone(&open_keychain_editor);
+            keychain_add_btn.connect_clicked(move |_| ed_add(None));
         }
 
         // Port Forwarding interactive page with LIVE Start/Stop + 1s RX/TX telemetry + (-L/-R/-D)
-        let render_tunnels: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_tunnels_fn: RefreshFn = {
             let st_t = Rc::clone(&state);
             let box_t = tunnels_dynamic_box.clone();
@@ -3103,7 +3320,15 @@ fn launch_gtk_app() -> ExitCode {
                 while let Some(c) = box_t.first_child() {
                     box_t.remove(&c);
                 }
-                let rules = st_t.borrow().doc.tunnels.clone();
+                let rules: Vec<TunnelRule> = {
+                    let s = st_t.borrow();
+                    s.doc
+                        .tunnels
+                        .iter()
+                        .filter(|r| s.matches_active_vault(&r.vault_id))
+                        .cloned()
+                        .collect()
+                };
                 if rules.is_empty() {
                     let lbl = gtk4::Label::new(Some("No port forwarding rules yet. Click + above to create one."));
                     lbl.set_xalign(0.0);
@@ -3344,7 +3569,6 @@ fn launch_gtk_app() -> ExitCode {
         }
 
         // Snippets interactive page (Run through Safe Mode / MultiExec, Copy, Delete)
-        let render_snippets: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_snippets_fn: RefreshFn = {
             let st_s = Rc::clone(&state);
             let box_s = snippets_dynamic_box.clone();
@@ -3357,7 +3581,15 @@ fn launch_gtk_app() -> ExitCode {
                 while let Some(c) = box_s.first_child() {
                     box_s.remove(&c);
                 }
-                let snips = st_s.borrow().doc.snippets.clone();
+                let snips: Vec<tb_core::Snippet> = {
+                    let s = st_s.borrow();
+                    s.doc
+                        .snippets
+                        .iter()
+                        .filter(|sn| s.matches_active_vault(&sn.vault_id))
+                        .cloned()
+                        .collect()
+                };
                 if snips.is_empty() {
                     let lbl = gtk4::Label::new(Some("No command snippets yet. Click + above to save one."));
                     lbl.set_xalign(0.0);
@@ -3465,7 +3697,6 @@ fn launch_gtk_app() -> ExitCode {
         }
 
         // Workspaces interactive page (REAL 2-Pane Split Launcher!)
-        let render_workspaces: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_workspaces_fn: RefreshFn = {
             let st_w = Rc::clone(&state);
             let box_w = workspaces_dynamic_box.clone();
@@ -3475,7 +3706,15 @@ fn launch_gtk_app() -> ExitCode {
                 while let Some(c) = box_w.first_child() {
                     box_w.remove(&c);
                 }
-                let list = st_w.borrow().doc.workspaces.clone();
+                let list: Vec<tb_core::WorkspaceLayout> = {
+                    let s = st_w.borrow();
+                    s.doc
+                        .workspaces
+                        .iter()
+                        .filter(|w| s.matches_active_vault(&w.vault_id))
+                        .cloned()
+                        .collect()
+                };
                 if list.is_empty() {
                     let lbl = gtk4::Label::new(Some("No saved workspaces yet. Click + above to create a split layout."));
                     lbl.set_xalign(0.0);
@@ -5419,6 +5658,10 @@ fn launch_gtk_app() -> ExitCode {
             let box_o = orgs_dynamic_box.clone();
             let stack_o = stack.clone();
             let render_h = Rc::clone(&render_hosts_fn);
+            let rk_o = Rc::clone(&render_keychain);
+            let rt_o = Rc::clone(&render_tunnels);
+            let rs_o = Rc::clone(&render_snippets);
+            let rw_o = Rc::clone(&render_workspaces);
             let rebuild_sw = Rc::clone(&rebuild_vault_switcher);
             let sync_o = Rc::clone(&cloud_sync_slot);
             let pkce_o = Rc::clone(&start_linked_server_pkce);
@@ -6083,6 +6326,10 @@ fn launch_gtk_app() -> ExitCode {
                             let target_scope = scope_val.clone();
                             let page_stack = stack_o.clone();
                             let hosts_renderer = Rc::clone(&render_h);
+                            let rk_sw = Rc::clone(&rk_o);
+                            let rt_sw = Rc::clone(&rt_o);
+                            let rs_sw = Rc::clone(&rs_o);
+                            let rw_sw = Rc::clone(&rw_o);
                             let switcher_builder = Rc::clone(&rebuild_sw);
                             switch_btn.connect_clicked(move |_| {
                                 {
@@ -6093,6 +6340,18 @@ fn launch_gtk_app() -> ExitCode {
                                 switcher_builder();
                                 page_stack.set_visible_child_name("Hosts");
                                 hosts_renderer("");
+                                if let Some(f) = rk_sw.borrow().as_ref() {
+                                    f();
+                                }
+                                if let Some(f) = rt_sw.borrow().as_ref() {
+                                    f();
+                                }
+                                if let Some(f) = rs_sw.borrow().as_ref() {
+                                    f();
+                                }
+                                if let Some(f) = rw_sw.borrow().as_ref() {
+                                    f();
+                                }
                             });
                         }
                         row.append(&info_lbl);
@@ -6137,6 +6396,10 @@ fn launch_gtk_app() -> ExitCode {
                             let target_scope = scope_val.clone();
                             let page_stack = stack_o.clone();
                             let hosts_renderer = Rc::clone(&render_h);
+                            let rk_sw = Rc::clone(&rk_o);
+                            let rt_sw = Rc::clone(&rt_o);
+                            let rs_sw = Rc::clone(&rs_o);
+                            let rw_sw = Rc::clone(&rw_o);
                             let switcher_builder = Rc::clone(&rebuild_sw);
                             switch_btn.connect_clicked(move |_| {
                                 {
@@ -6147,6 +6410,18 @@ fn launch_gtk_app() -> ExitCode {
                                 switcher_builder();
                                 page_stack.set_visible_child_name("Hosts");
                                 hosts_renderer("");
+                                if let Some(f) = rk_sw.borrow().as_ref() {
+                                    f();
+                                }
+                                if let Some(f) = rt_sw.borrow().as_ref() {
+                                    f();
+                                }
+                                if let Some(f) = rs_sw.borrow().as_ref() {
+                                    f();
+                                }
+                                if let Some(f) = rw_sw.borrow().as_ref() {
+                                    f();
+                                }
                             });
                         }
                         row.append(&t_lbl);
@@ -6168,17 +6443,20 @@ fn launch_gtk_app() -> ExitCode {
             let sw_fn = Rc::clone(&rebuild_vault_switcher);
             let org_fn = Rc::clone(&render_orgs_page);
             let host_fn = Rc::clone(&render_hosts_fn);
+            let rk_fn = Rc::clone(&render_keychain);
+            let rt_fn = Rc::clone(&render_tunnels);
+            let rs_fn = Rc::clone(&render_snippets);
+            let rw_fn = Rc::clone(&render_workspaces);
             let toast_s = Rc::clone(&show_toast);
             Rc::new(move || {
-                let (origin, token_opt, refresh_opt, vpath, local_groups, local_hosts) = {
+                let (origin, token_opt, refresh_opt, vpath, local_doc) = {
                     let st = st_s.borrow();
                     (
                         st.server_origin.clone(),
                         st.access_token.clone(),
                         st.refresh_token.clone(),
                         st.vault_path.clone(),
-                        st.doc.groups.clone(),
-                        st.doc.hosts.clone(),
+                        st.doc.clone(),
                     )
                 };
                 let Some(tok) = token_opt else {
@@ -6199,8 +6477,7 @@ fn launch_gtk_app() -> ExitCode {
                                 &tok,
                                 refresh_opt.as_deref(),
                                 &vpath,
-                                local_groups,
-                                local_hosts,
+                                local_doc,
                             ))
                             .map_err(|e| {
                                 let expired = e.code == tb_core::ErrorCode::AuthFailed;
@@ -6218,6 +6495,10 @@ fn launch_gtk_app() -> ExitCode {
                 let switcher_refresh = Rc::clone(&sw_fn);
                 let orgs_refresh = Rc::clone(&org_fn);
                 let hosts_refresh = Rc::clone(&host_fn);
+                let rk_refresh = Rc::clone(&rk_fn);
+                let rt_refresh = Rc::clone(&rt_fn);
+                let rs_refresh = Rc::clone(&rs_fn);
+                let rw_refresh = Rc::clone(&rw_fn);
                 let toast_c = Rc::clone(&toast_s);
                 gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
                     match rx.try_recv() {
@@ -6246,6 +6527,18 @@ fn launch_gtk_app() -> ExitCode {
                             switcher_refresh();
                             orgs_refresh();
                             hosts_refresh("");
+                            if let Some(f) = rk_refresh.borrow().as_ref() {
+                                f();
+                            }
+                            if let Some(f) = rt_refresh.borrow().as_ref() {
+                                f();
+                            }
+                            if let Some(f) = rs_refresh.borrow().as_ref() {
+                                f();
+                            }
+                            if let Some(f) = rw_refresh.borrow().as_ref() {
+                                f();
+                            }
                             gtk4::glib::ControlFlow::Break
                         }
                         Ok(Err((expired, err))) => {

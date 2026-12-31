@@ -467,9 +467,10 @@ struct PortForwardingPanel: View {
     @State private var query = ""
 
     private var filtered: [PortForwardRule] {
+        let base = state.scopedTunnels
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return state.tunnels }
-        return state.tunnels.filter {
+        if q.isEmpty { return base }
+        return base.filter {
             $0.label.lowercased().contains(q)
                 || $0.bindEndpoint.lowercased().contains(q)
                 || $0.targetEndpoint.lowercased().contains(q)
@@ -649,9 +650,10 @@ struct KeychainPanel: View {
     @State private var query = ""
 
     private var filtered: [KeychainEntry] {
+        let base = state.scopedKeychainItems
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return state.keychainItems }
-        return state.keychainItems.filter {
+        if q.isEmpty { return base }
+        return base.filter {
             $0.label.lowercased().contains(q)
                 || $0.kind.lowercased().contains(q)
                 || $0.defaultUsername.lowercased().contains(q)
@@ -740,7 +742,10 @@ struct KeychainPanel: View {
                                                 .clipShape(Capsule())
                                         }
                                     }
-                                    Text("\(item.kind.uppercased()) · \(item.defaultUsername.isEmpty ? "any user" : item.defaultUsername) · AES-256-GCM Vault")
+                                    let vaultTag = state.activeVaultScope == "all" || (item.vaultId != "personal" && !item.vaultId.isEmpty)
+                                        ? " · \(state.displayName(forVaultScope: item.vaultId))"
+                                        : ""
+                                    Text("\(item.kind.uppercased()) · \(item.defaultUsername.isEmpty ? "any user" : item.defaultUsername)\(vaultTag) · AES-256-GCM Vault")
                                         .font(.system(size: 11.5, design: .monospaced))
                                         .foregroundStyle(p.muted.swiftUIColor)
                                 }
@@ -850,9 +855,10 @@ struct SnippetsPanel: View {
     @State private var query = ""
 
     private var filtered: [SnippetItem] {
+        let base = state.scopedSnippets
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return state.snippets }
-        return state.snippets.filter {
+        if q.isEmpty { return base }
+        return base.filter {
             $0.name.lowercased().contains(q)
                 || $0.body.lowercased().contains(q)
                 || $0.folder.lowercased().contains(q)
@@ -1016,9 +1022,10 @@ struct WorkspacesPanel: View {
     @State private var query = ""
 
     private var filtered: [SavedWorkspace] {
+        let base = state.scopedWorkspaces
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return state.workspaces }
-        return state.workspaces.filter { $0.name.lowercased().contains(q) }
+        if q.isEmpty { return base }
+        return base.filter { $0.name.lowercased().contains(q) }
     }
 
     var body: some View {

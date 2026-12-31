@@ -584,7 +584,7 @@ struct KeychainDetailsSheet: View {
                         tbSheetDivider(p)
                         TBDetailRow(label: "Default Username", value: entry.defaultUsername.isEmpty ? "Any user" : entry.defaultUsername, mono: true, copyable: !entry.defaultUsername.isEmpty, palette: p)
                         tbSheetDivider(p)
-                        TBDetailRow(label: "Vault Scope", value: entry.vaultId, mono: true, palette: p)
+                        TBDetailRow(label: "Vault Scope", value: state.displayName(forVaultScope: entry.vaultId), palette: p)
                         if !entry.publicKeyFingerprint.isEmpty {
                             tbSheetDivider(p)
                             TBDetailRow(label: "Fingerprint", value: entry.publicKeyFingerprint, mono: true, copyable: true, palette: p)

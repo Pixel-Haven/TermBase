@@ -1931,11 +1931,11 @@ struct MacWorkspaceRootView: View {
                                     Text("\(state.scopedHosts.count)")
                                         .font(.system(size: 10, design: .monospaced))
                                         .foregroundStyle(p.subtle.swiftUIColor)
-                                } else if sec == .keychain && !state.keychainItems.isEmpty {
-                                    Text("\(state.keychainItems.count)")
+                                } else if sec == .keychain && !state.scopedKeychainItems.isEmpty {
+                                    Text("\(state.scopedKeychainItems.count)")
                                         .font(.system(size: 10, design: .monospaced))
                                         .foregroundStyle(p.subtle.swiftUIColor)
-                                } else if sec == .portForwarding && state.tunnels.contains(where: { $0.active }) {
+                                } else if sec == .portForwarding && state.scopedTunnels.contains(where: { $0.active }) {
                                     Circle()
                                         .fill(p.brandEmerald.swiftUIColor)
                                         .frame(width: 6, height: 6)

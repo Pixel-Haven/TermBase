@@ -375,14 +375,29 @@
               <p class="page-sub">Zero-knowledge Suite tb1 personal, organization, and nested team vaults.</p>
             </div>
             <div class="page-actions">
+              <button id="btn-open-link-server-modal" class="btn" type="button">+ Connect server</button>
               <button id="btn-copy-token" class="btn btn-primary" type="button">Copy desktop token</button>
+            </div>
+          </div>
+
+          <div class="table-surface section-block">
+            <table class="p-table">
+              <thead><tr><th>Vault</th><th>Role</th><th>Epoch</th><th>Revision</th><th class="cell-actions">Key Status</th></tr></thead>
+              <tbody id="sync-tbody"></tbody>
+            </table>
+          </div>
+
+          <div class="page-header" style="margin-top:28px;">
+            <div>
+              <h2 style="font-size:17px;margin:0 0 4px;">Connected Self-Hosted Servers</h2>
+              <p class="page-sub">Saved to your account so every macOS, Windows, and Linux app knows which private or self-hosted TermBase servers to authenticate and check for orgs &amp; invitations. Credentials stay strictly on each device.</p>
             </div>
           </div>
 
           <div class="table-surface">
             <table class="p-table">
-              <thead><tr><th>Vault</th><th>Role</th><th>Epoch</th><th>Revision</th><th class="cell-actions">Key Status</th></tr></thead>
-              <tbody id="sync-tbody"></tbody>
+              <thead><tr><th>Server</th><th>Origin</th><th>Reachability</th><th>Personal Vault</th><th class="cell-actions">Actions</th></tr></thead>
+              <tbody id="linked-servers-tbody"></tbody>
             </table>
           </div>
         </section>
@@ -761,6 +776,34 @@
     </form>
   </dialog>
 
+  <dialog id="modal-link-server" class="p-modal" aria-labelledby="modal-link-server-title">
+    <form id="link-server-form">
+      <div class="p-modal-head">
+        <h2 id="modal-link-server-title">Connect Self-Hosted Server</h2>
+        <button class="icon-btn" type="button" data-close-modal="modal-link-server" aria-label="Close">✕</button>
+      </div>
+      <div class="p-modal-body">
+        <div class="field">
+          <label for="link-server-origin">Server URL</label>
+          <input id="link-server-origin" class="input mono" placeholder="https://termbase.company.internal" required>
+          <span class="field-hint">HTTPS URL (or private LAN/VPN HTTP URL). Saved to your account so every device checks it automatically — tokens never leave your device.</span>
+        </div>
+        <div class="field">
+          <label for="link-server-label">Display name (optional)</label>
+          <input id="link-server-label" class="input" placeholder="e.g. Dhivehi Insurance Vault">
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;">
+          <input id="link-server-personal" type="checkbox">
+          <span>Also sync this server's Personal Vault (off by default — Primary server owns Personal Vault)</span>
+        </label>
+      </div>
+      <div class="p-modal-foot">
+        <button class="btn" type="button" data-close-modal="modal-link-server">Cancel</button>
+        <button class="btn btn-primary" type="submit">Save server</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="modal-create-adjustment" class="p-modal p-modal-wide" aria-labelledby="modal-adj-title">
     <form id="create-adjustment-form">
       <div class="p-modal-head">
@@ -917,6 +960,6 @@
     </div>
   </div>
 
-  <script src="/portal.js?v=8"></script>
+  <script src="/portal.js?v=9"></script>
 </body>
 </html>

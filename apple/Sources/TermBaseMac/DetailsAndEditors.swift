@@ -78,15 +78,7 @@ struct HostDetailsSheet: View {
     }
 
     private var vaultTitle: String {
-        let scope = liveHost.vaultId.isEmpty ? "personal" : liveHost.vaultId
-        if scope == "personal" { return "Personal Vault" }
-        if scope.hasPrefix("org:"), let org = state.orgs.first(where: { "org:\($0.id)" == scope }) {
-            return "Org · \(org.name)"
-        }
-        if scope.hasPrefix("team:"), let team = state.allTeams.first(where: { "team:\($0.id)" == scope }) {
-            return "Team · \(team.name)"
-        }
-        return scope
+        state.displayName(forVaultScope: liveHost.vaultId)
     }
 
     var body: some View {
@@ -357,11 +349,14 @@ struct KeychainEditorSheet: View {
                             .foregroundStyle(p.muted.swiftUIColor)
                         TBSelectMenu(title: scopeLabel(vaultScope), icon: "lock.shield", palette: p) {
                             Button("Personal Vault") { vaultScope = "personal" }
-                            ForEach(state.orgs) { org in
-                                Button("Org · \(org.name)") { vaultScope = "org:\(org.id)" }
+                            ForEach(state.linkedServers.filter { $0.includePersonalVault && $0.signedIn }) { srv in
+                                Button("Personal Vault (\(srv.label))") { vaultScope = srv.scopedVaultId("personal") }
+                            }
+                            ForEach(state.orgs, id: \.uniqueKey) { org in
+                                Button(state.displayName(forVaultScope: org.vaultScope)) { vaultScope = org.vaultScope }
                             }
                             ForEach(state.allTeams) { team in
-                                Button("Team · \(team.name)") { vaultScope = "team:\(team.id)" }
+                                Button(state.displayName(forVaultScope: team.vaultScope)) { vaultScope = team.vaultScope }
                             }
                         }
                     }
@@ -501,14 +496,7 @@ struct KeychainEditorSheet: View {
     }
 
     private func scopeLabel(_ scope: String) -> String {
-        if scope == "personal" { return "Personal Vault" }
-        if scope.hasPrefix("org:"), let org = state.orgs.first(where: { "org:\($0.id)" == scope }) {
-            return "Org · \(org.name)"
-        }
-        if scope.hasPrefix("team:"), let team = state.allTeams.first(where: { "team:\($0.id)" == scope }) {
-            return "Team · \(team.name)"
-        }
-        return scope
+        state.displayName(forVaultScope: scope)
     }
 
     private func saveIdentity() {

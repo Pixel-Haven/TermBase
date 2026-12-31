@@ -196,6 +196,21 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_cloud_get_me_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint CloudGetMeJson(string apiOrigin, string bearer);
 
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_probe_server_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudProbeServerJson(string apiOrigin);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_list_linked_servers_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudListLinkedServersJson(string apiOrigin, string bearer);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_add_linked_server_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudAddLinkedServerJson(string apiOrigin, string bearer, string serverOrigin, string label, byte includePersonalVault);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_update_linked_server_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudUpdateLinkedServerJson(string apiOrigin, string bearer, string serverId, string? label, sbyte includePersonalVault);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_delete_linked_server_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudDeleteLinkedServerJson(string apiOrigin, string bearer, string serverId);
+
     [LibraryImport(LibName, EntryPoint = "tb_cloud_list_orgs_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint CloudListOrgsJson(string apiOrigin, string bearer);
 

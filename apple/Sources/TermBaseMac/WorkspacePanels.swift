@@ -1293,9 +1293,16 @@ struct OrgsAndTeamsPanel: View {
     @State private var showNewOrgForm: Bool = false
     @State private var newOrgName: String = ""
     @State private var newOrgSlug: String = ""
+    @State private var newOrgServerId: String = ""
     @State private var showNewTeamForm: Bool = false
     @State private var newTeamName: String = ""
     @State private var newTeamSlug: String = ""
+    @State private var showAddServerForm: Bool = false
+    @State private var newServerOrigin: String = ""
+    @State private var newServerLabel: String = ""
+    @State private var newServerIncludePersonal: Bool = false
+    @State private var tokenPromptServerId: String? = nil
+    @State private var tokenPromptValue: String = ""
 
     private func slugify(_ raw: String) -> String {
         let lower = raw.lowercased()
@@ -1332,6 +1339,17 @@ struct OrgsAndTeamsPanel: View {
                     }
                 } else {
                     HStack(spacing: 6) {
+                        TBChromeIconButton(
+                            systemImage: "server.rack",
+                            tooltip: "Connect Self-Hosted Server",
+                            palette: p,
+                            isActive: showAddServerForm,
+                            width: 28,
+                            height: 26,
+                            iconSize: 11.5
+                        ) {
+                            showAddServerForm.toggle()
+                        }
                         TBChromeIconButton(
                             systemImage: "building.2.crop.circle",
                             tooltip: "New Organization",
@@ -1376,8 +1394,52 @@ struct OrgsAndTeamsPanel: View {
                     .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
             }
 
+            if showAddServerForm && state.isSignedIn {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Connect Self-Hosted TermBase Server (Saved to Your Account)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    HStack(spacing: 8) {
+                        tbInputField("https://termbase.company.internal", text: $newServerOrigin, mono: true, palette: p)
+                        tbInputField("Display name (optional)", text: $newServerLabel, width: 190, palette: p)
+                        Button("Save Server") {
+                            state.addLinkedServer(
+                                origin: newServerOrigin,
+                                label: newServerLabel,
+                                includePersonalVault: newServerIncludePersonal
+                            )
+                            if !newServerOrigin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                newServerOrigin = ""
+                                newServerLabel = ""
+                                newServerIncludePersonal = false
+                                showAddServerForm = false
+                            }
+                        }
+                        .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                    }
+                    Toggle("Also sync this server's Personal Vault (Primary server owns Personal Vault by default)", isOn: $newServerIncludePersonal)
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                        .toggleStyle(.checkbox)
+                }
+                .padding(10)
+                .background(p.panel.swiftUIColor)
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            }
+
             if showNewOrgForm && state.isSignedIn {
                 HStack(spacing: 8) {
+                    if !state.linkedServers.filter({ $0.signedIn }).isEmpty {
+                        Picker("Server", selection: $newOrgServerId) {
+                            Text(state.primaryServerDisplayName).tag("")
+                            ForEach(state.linkedServers.filter { $0.signedIn }) { srv in
+                                Text(srv.label).tag(srv.id)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 160)
+                    }
                     tbInputField("Organization name (e.g. Pixel Haven)", text: $newOrgName, palette: p)
                         .onChange(of: newOrgName) { _, next in
                             if newOrgSlug.isEmpty || newOrgSlug == slugify(String(next.dropLast())) {
@@ -1387,7 +1449,7 @@ struct OrgsAndTeamsPanel: View {
                     tbInputField("slug", text: $newOrgSlug, width: 150, mono: true, palette: p)
                     Button("Create") {
                         let s = newOrgSlug.isEmpty ? slugify(newOrgName) : newOrgSlug
-                        state.createOrganization(name: newOrgName, slug: s)
+                        state.createOrganization(name: newOrgName, slug: s, serverId: newOrgServerId.isEmpty ? nil : newOrgServerId)
                         if !newOrgName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             newOrgName = ""
                             newOrgSlug = ""
@@ -1439,6 +1501,106 @@ struct OrgsAndTeamsPanel: View {
                     state.accountModalVisible = true
                 }
             } else {
+                // Connected Servers (Primary + Account-Synced Self-Hosted Servers)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Connected Servers (\(state.linkedServers.count + 1))")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(p.muted.swiftUIColor)
+                        Spacer()
+                        Button("+ Connect Server") { showAddServerForm.toggle() }
+                            .buttonStyle(TBOutlineButtonStyle(palette: p))
+                    }
+
+                    // Primary server card
+                    HStack(spacing: 10) {
+                        Circle().fill(p.brandEmerald.swiftUIColor).frame(width: 7, height: 7)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(state.primaryServerDisplayName)
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                Text("PRIMARY · PERSONAL + AI + OTA")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(p.brandEmerald.swiftUIColor)
+                            }
+                            Text("\(state.serverOrigin) · \(state.account?.email ?? "")")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(p.muted.swiftUIColor)
+                        }
+                        Spacer()
+                    }
+                    .padding(10)
+                    .background(p.panel.swiftUIColor)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    ForEach(state.linkedServers) { srv in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(srv.reachable && srv.signedIn ? p.brandEmerald.swiftUIColor : EnvironmentTier.staging.accentHex.swiftUIColor)
+                                    .frame(width: 7, height: 7)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    HStack(spacing: 6) {
+                                        Text(srv.label)
+                                            .font(.system(size: 12.5, weight: .semibold))
+                                        Text(srv.reachable ? (srv.signedIn ? "ONLINE" : srv.reachabilityLabel.uppercased()) : srv.reachabilityLabel.uppercased())
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(srv.reachable && srv.signedIn ? p.brandEmerald.swiftUIColor : EnvironmentTier.staging.accentHex.swiftUIColor)
+                                    }
+                                    Text(srv.reachable
+                                        ? "\(srv.origin)\(srv.accountEmail.map { " · \($0)" } ?? "")"
+                                        : "\(srv.origin) · Not publicly exposed or VPN/LAN required")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(p.muted.swiftUIColor)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if srv.reachable && !srv.signedIn {
+                                    Button("Sign In") {
+                                        if let url = state.beginOAuthSignIn(provider: nil, serverId: srv.id) {
+                                            NSWorkspace.shared.open(url)
+                                        }
+                                    }
+                                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                                    Button("Token") {
+                                        tokenPromptServerId = tokenPromptServerId == srv.id ? nil : srv.id
+                                        tokenPromptValue = ""
+                                    }
+                                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                                } else if srv.signedIn {
+                                    Button(srv.includePersonalVault ? "Personal: On" : "Orgs Only") {
+                                        state.toggleLinkedServerPersonalVault(serverId: srv.id)
+                                    }
+                                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                                    Button("Sign Out") { state.signOutLinkedServer(serverId: srv.id) }
+                                        .buttonStyle(TBOutlineButtonStyle(palette: p))
+                                } else {
+                                    Button("Retry") { state.refreshCloudAccount(interactive: true) }
+                                        .buttonStyle(TBOutlineButtonStyle(palette: p))
+                                }
+                                Button("Remove") { state.removeLinkedServer(serverId: srv.id) }
+                                    .buttonStyle(TBOutlineButtonStyle(palette: p))
+                            }
+                            if tokenPromptServerId == srv.id {
+                                HStack(spacing: 8) {
+                                    tbInputField("Paste desktop access token from \(srv.label)", text: $tokenPromptValue, mono: true, palette: p)
+                                    Button("Save Token") {
+                                        state.signInLinkedServerWithToken(serverId: srv.id, rawToken: tokenPromptValue)
+                                        tokenPromptServerId = nil
+                                        tokenPromptValue = ""
+                                    }
+                                    .buttonStyle(TBPrimaryEmeraldButtonStyle())
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .background(p.panel.swiftUIColor)
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(srv.reachable ? p.border.swiftUIColor : EnvironmentTier.staging.accentHex.swiftUIColor.opacity(0.45), lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+
                 if !state.incomingInvitations.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Incoming Invitations")
@@ -1447,8 +1609,18 @@ struct OrgsAndTeamsPanel: View {
                         ForEach(state.incomingInvitations) { inv in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(inv.targetName) (\(inv.kind.uppercased()) · \(inv.role))")
-                                        .font(.system(size: 13, weight: .semibold))
+                                    HStack(spacing: 6) {
+                                        Text("\(inv.targetName) (\(inv.kind.uppercased()) · \(inv.role))")
+                                            .font(.system(size: 13, weight: .semibold))
+                                        if let srvLbl = inv.serverLabel, !srvLbl.isEmpty {
+                                            Text(srvLbl)
+                                                .font(.system(size: 9.5, weight: .semibold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(p.activeTab.swiftUIColor)
+                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        }
+                                    }
                                     Text(inv.email)
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(p.muted.swiftUIColor)
@@ -1472,8 +1644,8 @@ struct OrgsAndTeamsPanel: View {
                         Text("Organizations (\(state.orgs.count))")
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(p.muted.swiftUIColor)
-                        ForEach(state.orgs) { org in
-                            let scope = "org:\(org.id)"
+                        ForEach(state.orgs, id: \.uniqueKey) { org in
+                            let scope = org.vaultScope
                             let role = VaultRole(rawValue: org.role.capitalized) ?? .member
                             let isActiveScope = state.activeVaultScope == scope
                             HStack(spacing: 8) {
@@ -1487,7 +1659,7 @@ struct OrgsAndTeamsPanel: View {
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(org.name)
                                                 .font(.system(size: 13, weight: state.selectedOrgId == org.id ? .semibold : .regular))
-                                            Text(org.slug)
+                                            Text(org.serverLabel.map { "\(org.slug) · \($0)" } ?? org.slug)
                                                 .font(.system(size: 10, design: .monospaced))
                                                 .foregroundStyle(p.muted.swiftUIColor)
                                         }
@@ -1531,7 +1703,7 @@ struct OrgsAndTeamsPanel: View {
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(p.muted.swiftUIColor)
                         ForEach(flattenedTeams(state.orgTeams), id: \.team.id) { item in
-                            let scope = "team:\(item.team.id)"
+                            let scope = item.team.vaultScope
                             let role = VaultRole(rawValue: item.team.role.capitalized) ?? state.activeVaultRole
                             let isActiveScope = state.activeVaultScope == scope
                             HStack(spacing: 6) {

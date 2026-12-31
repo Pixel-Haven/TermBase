@@ -2066,7 +2066,7 @@ struct MacWorkspaceRootView: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(p.brandEmerald.swiftUIColor.opacity(0.16))
                         .frame(width: 24, height: 24)
-                    Image(systemName: state.activeVaultScope == "all" ? "square.stack.3d.up" : (state.activeVaultScope.hasPrefix("org:") ? "building.2" : (state.activeVaultScope.hasPrefix("team:") ? "person.3" : "lock.shield")))
+                    Image(systemName: state.activeVaultScope == "all" ? "square.stack.3d.up" : ((state.activeVaultScope.hasPrefix("org:") || state.activeVaultScope.contains("::org:")) ? "building.2" : ((state.activeVaultScope.hasPrefix("team:") || state.activeVaultScope.contains("::team:")) ? "person.3" : "lock.shield")))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(p.brandEmerald.swiftUIColor)
                 }
@@ -2097,41 +2097,55 @@ struct MacWorkspaceRootView: View {
         .focusEffectDisabled()
         .help("Switch Personal, Organization, or Nested Team Vault")
         .popover(isPresented: $showVaultPopover, arrowEdge: .trailing) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("SWITCH VAULT")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(p.subtle.swiftUIColor)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 4)
-
-                popoverActionRow(
-                    title: "All Vaults",
-                    icon: "square.stack.3d.up",
-                    selected: state.activeVaultScope == "all",
-                    palette: p
-                ) {
-                    state.selectWorkspace(scope: "all", name: "All Vaults", role: .owner)
-                    showVaultPopover = false
-                }
-
-                popoverActionRow(
-                    title: "Personal Vault",
-                    icon: "person.crop.circle",
-                    selected: state.activeVaultScope == "personal",
-                    palette: p
-                ) {
-                    state.selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
-                    showVaultPopover = false
-                }
-
-                if !state.orgs.isEmpty {
-                    Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
-                    Text("ORGANIZATIONS")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("SWITCH VAULT")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(p.subtle.swiftUIColor)
                         .padding(.horizontal, 8)
-                    ForEach(state.orgs) { org in
-                        let scope = "org:\(org.id)"
+                        .padding(.top, 4)
+
+                    popoverActionRow(
+                        title: "All Vaults",
+                        icon: "square.stack.3d.up",
+                        selected: state.activeVaultScope == "all",
+                        palette: p
+                    ) {
+                        state.selectWorkspace(scope: "all", name: "All Vaults", role: .owner)
+                        showVaultPopover = false
+                    }
+
+                    // Group 1: Primary Server (owns Personal Vault, AI & OTA)
+                    Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.brandEmerald.swiftUIColor)
+                            .frame(width: 5, height: 5)
+                        Text(state.primaryServerDisplayName.uppercased())
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(p.subtle.swiftUIColor)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("PRIMARY")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(p.brandEmerald.swiftUIColor)
+                    }
+                    .padding(.horizontal, 8)
+
+                    popoverActionRow(
+                        title: "Personal Vault",
+                        icon: "person.crop.circle",
+                        selected: state.activeVaultScope == "personal",
+                        palette: p
+                    ) {
+                        state.selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
+                        showVaultPopover = false
+                    }
+
+                    let primaryOrgs = state.orgs.filter { $0.serverId == nil }
+                    let primaryTeams = (state.allTeams.isEmpty ? state.orgTeams : state.allTeams).filter { $0.serverId == nil }
+                    ForEach(primaryOrgs) { org in
+                        let scope = org.vaultScope
                         let role = VaultRole(rawValue: org.role.capitalized) ?? .member
                         popoverActionRow(
                             title: "\(org.name) (\(org.role))",
@@ -2142,44 +2156,122 @@ struct MacWorkspaceRootView: View {
                             state.selectWorkspace(scope: scope, name: org.name, role: role)
                             showVaultPopover = false
                         }
-                    }
-                }
-
-                let switcherTeams = state.allTeams.isEmpty ? state.orgTeams : state.allTeams
-                if !switcherTeams.isEmpty {
-                    Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
-                    Text("NESTED TEAMS")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(p.subtle.swiftUIColor)
-                        .padding(.horizontal, 8)
-                    ForEach(switcherTeams) { team in
-                        let scope = "team:\(team.id)"
-                        let role = VaultRole(rawValue: team.role.capitalized) ?? state.activeVaultRole
-                        popoverActionRow(
-                            title: team.name,
-                            icon: "person.3",
-                            selected: state.activeVaultScope == scope,
-                            palette: p
-                        ) {
-                            state.selectWorkspace(scope: scope, name: team.name, role: role)
-                            showVaultPopover = false
+                        ForEach(primaryTeams.filter { $0.organizationId == org.id }) { team in
+                            let tScope = team.vaultScope
+                            let tRole = VaultRole(rawValue: team.role.capitalized) ?? role
+                            popoverActionRow(
+                                title: "  ↳ \(team.name)",
+                                icon: "person.3",
+                                selected: state.activeVaultScope == tScope,
+                                palette: p
+                            ) {
+                                state.selectWorkspace(scope: tScope, name: team.name, role: tRole)
+                                showVaultPopover = false
+                            }
                         }
                     }
-                }
 
-                Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
-                popoverActionRow(title: "Manage Orgs & Teams…", icon: "slider.horizontal.3", selected: false, palette: p) {
-                    state.activeSection = .orgsAndTeams
-                    state.activeTabID = "vaults"
-                    showVaultPopover = false
+                    // Group 2..N: Account-Synced Self-Hosted Servers
+                    ForEach(state.linkedServers) { srv in
+                        Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(srv.reachable && srv.signedIn ? p.brandEmerald.swiftUIColor : EnvironmentTier.staging.accentHex.swiftUIColor)
+                                .frame(width: 5, height: 5)
+                            Text(srv.label.uppercased())
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(p.subtle.swiftUIColor)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(srv.reachable ? (srv.signedIn ? "ONLINE" : "SIGN IN") : "PRIVATE")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(srv.reachable && srv.signedIn ? p.brandEmerald.swiftUIColor : EnvironmentTier.staging.accentHex.swiftUIColor)
+                        }
+                        .padding(.horizontal, 8)
+
+                        if !srv.reachable {
+                            Text("\(srv.reachabilityLabel) · VPN or LAN may be required")
+                                .font(.system(size: 10))
+                                .foregroundStyle(EnvironmentTier.staging.accentHex.swiftUIColor)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                        } else if !srv.signedIn {
+                            popoverActionRow(
+                                title: "Sign in to \(srv.label)…",
+                                icon: "person.badge.key",
+                                selected: false,
+                                palette: p
+                            ) {
+                                if let url = state.beginOAuthSignIn(provider: nil, serverId: srv.id) {
+                                    NSWorkspace.shared.open(url)
+                                }
+                                showVaultPopover = false
+                            }
+                        }
+
+                        if srv.includePersonalVault && srv.signedIn {
+                            let pScope = srv.scopedVaultId("personal")
+                            popoverActionRow(
+                                title: "Personal Vault (\(srv.label))",
+                                icon: "person.crop.circle",
+                                selected: state.activeVaultScope == pScope,
+                                palette: p
+                            ) {
+                                state.selectWorkspace(scope: pScope, name: "Personal (\(srv.label))", role: .owner)
+                                showVaultPopover = false
+                            }
+                        }
+
+                        let srvOrgs = state.orgs.filter { $0.serverId == srv.id }
+                        let srvTeams = state.allTeams.filter { $0.serverId == srv.id }
+                        ForEach(srvOrgs) { org in
+                            let scope = org.vaultScope
+                            let role = VaultRole(rawValue: org.role.capitalized) ?? .member
+                            popoverActionRow(
+                                title: "\(org.name) (\(org.role))",
+                                icon: "building.2",
+                                selected: state.activeVaultScope == scope,
+                                palette: p
+                            ) {
+                                state.selectWorkspace(scope: scope, name: org.name, role: role)
+                                showVaultPopover = false
+                            }
+                            ForEach(srvTeams.filter { $0.organizationId == org.id }) { team in
+                                let tScope = team.vaultScope
+                                let tRole = VaultRole(rawValue: team.role.capitalized) ?? role
+                                popoverActionRow(
+                                    title: "  ↳ \(team.name)",
+                                    icon: "person.3",
+                                    selected: state.activeVaultScope == tScope,
+                                    palette: p
+                                ) {
+                                    state.selectWorkspace(scope: tScope, name: team.name, role: tRole)
+                                    showVaultPopover = false
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle().fill(p.border.swiftUIColor).frame(height: 1).padding(.vertical, 3)
+                    popoverActionRow(title: "Connect Self-Hosted Server…", icon: "server.rack", selected: false, palette: p) {
+                        state.activeSection = .orgsAndTeams
+                        state.activeTabID = "vaults"
+                        showVaultPopover = false
+                    }
+                    popoverActionRow(title: "Manage Orgs & Teams…", icon: "slider.horizontal.3", selected: false, palette: p) {
+                        state.activeSection = .orgsAndTeams
+                        state.activeTabID = "vaults"
+                        showVaultPopover = false
+                    }
+                    popoverActionRow(title: state.isSignedIn ? "Account & Sync…" : "Sign In for Team Vaults…", icon: "person.badge.key", selected: false, palette: p) {
+                        state.accountModalVisible = true
+                        showVaultPopover = false
+                    }
                 }
-                popoverActionRow(title: state.isSignedIn ? "Account & Sync…" : "Sign In for Team Vaults…", icon: "person.badge.key", selected: false, palette: p) {
-                    state.accountModalVisible = true
-                    showVaultPopover = false
-                }
+                .padding(8)
             }
-            .padding(8)
-            .frame(width: 240)
+            .frame(width: 270)
+            .frame(maxHeight: 480)
             .background(p.panel.swiftUIColor)
         }
     }

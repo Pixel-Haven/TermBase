@@ -79,6 +79,11 @@ char *tb_updates_check_json(const char *api_origin_utf8, const char *platform_ut
 char *tb_updates_check_verified_json(const char *api_origin_utf8, const char *platform_utf8, const char *arch_utf8, const char *current_version_utf8, uint64_t current_build, const char *preferred_format_utf8);
 char *tb_cloud_auth_providers_json(const char *api_origin_utf8);
 char *tb_cloud_get_me_json(const char *api_origin_utf8, const char *bearer_utf8);
+char *tb_cloud_probe_server_json(const char *api_origin_utf8);
+char *tb_cloud_list_linked_servers_json(const char *api_origin_utf8, const char *bearer_utf8);
+char *tb_cloud_add_linked_server_json(const char *api_origin_utf8, const char *bearer_utf8, const char *server_origin_utf8, const char *label_utf8, uint8_t include_personal_vault);
+char *tb_cloud_update_linked_server_json(const char *api_origin_utf8, const char *bearer_utf8, const char *server_id_utf8, const char *label_utf8, int8_t include_personal_vault);
+char *tb_cloud_delete_linked_server_json(const char *api_origin_utf8, const char *bearer_utf8, const char *server_id_utf8);
 char *tb_cloud_list_orgs_json(const char *api_origin_utf8, const char *bearer_utf8);
 char *tb_cloud_get_org_json(const char *api_origin_utf8, const char *bearer_utf8, const char *org_id_utf8);
 char *tb_cloud_list_invitations_json(const char *api_origin_utf8, const char *bearer_utf8);

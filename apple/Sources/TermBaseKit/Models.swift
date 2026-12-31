@@ -787,17 +787,118 @@ public struct CloudAccountInfo: Codable, Equatable, Sendable {
     }
 }
 
+public struct ServerReachabilityInfo: Codable, Equatable, Sendable {
+    public let reachable: Bool
+    public let origin: String
+    public let profile: String?
+    public let version: String?
+    public let latencyMs: UInt64
+    public let isPrivateOrUnreachable: Bool
+    public let statusLabel: String
+    public let detail: String?
+
+    public init(
+        reachable: Bool,
+        origin: String,
+        profile: String? = nil,
+        version: String? = nil,
+        latencyMs: UInt64 = 0,
+        isPrivateOrUnreachable: Bool = false,
+        statusLabel: String = "Checking…",
+        detail: String? = nil
+    ) {
+        self.reachable = reachable
+        self.origin = origin
+        self.profile = profile
+        self.version = version
+        self.latencyMs = latencyMs
+        self.isPrivateOrUnreachable = isPrivateOrUnreachable
+        self.statusLabel = statusLabel
+        self.detail = detail
+    }
+}
+
+public struct LinkedServerInfo: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let origin: String
+    public var label: String
+    public var includePersonalVault: Bool
+    public var reachable: Bool
+    public var isPrivateOrUnreachable: Bool
+    public var reachabilityLabel: String
+    public var reachabilityDetail: String?
+    public var signedIn: Bool
+    public var accountEmail: String?
+    public var authExpired: Bool
+
+    public init(
+        id: String,
+        origin: String,
+        label: String,
+        includePersonalVault: Bool = false,
+        reachable: Bool = false,
+        isPrivateOrUnreachable: Bool = false,
+        reachabilityLabel: String = "Checking…",
+        reachabilityDetail: String? = nil,
+        signedIn: Bool = false,
+        accountEmail: String? = nil,
+        authExpired: Bool = false
+    ) {
+        self.id = id
+        self.origin = origin
+        self.label = label
+        self.includePersonalVault = includePersonalVault
+        self.reachable = reachable
+        self.isPrivateOrUnreachable = isPrivateOrUnreachable
+        self.reachabilityLabel = reachabilityLabel
+        self.reachabilityDetail = reachabilityDetail
+        self.signedIn = signedIn
+        self.accountEmail = accountEmail
+        self.authExpired = authExpired
+    }
+
+    public func scopedVaultId(_ wireScope: String) -> String {
+        "server:\(id)::\(wireScope)"
+    }
+}
+
 public struct CloudOrgSummary: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let slug: String
     public let role: String
+    public let serverId: String?
+    public let serverLabel: String?
+    public let serverOrigin: String?
 
-    public init(id: String, name: String, slug: String, role: String) {
+    public var vaultScope: String {
+        if let sid = serverId, !sid.isEmpty {
+            return "server:\(sid)::org:\(id)"
+        }
+        return "org:\(id)"
+    }
+
+    public var uniqueKey: String {
+        if let sid = serverId, !sid.isEmpty { return "\(sid)::\(id)" }
+        return id
+    }
+
+    public init(
+        id: String,
+        name: String,
+        slug: String,
+        role: String,
+        serverId: String? = nil,
+        serverLabel: String? = nil,
+        serverOrigin: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.slug = slug
         self.role = role
+        self.serverId = serverId
+        self.serverLabel = serverLabel
+        self.serverOrigin = serverOrigin
     }
 }
 
@@ -807,13 +908,35 @@ public struct CloudTeamSummary: Codable, Identifiable, Equatable, Sendable {
     public let parentTeamId: String?
     public let organizationId: String
     public let role: String
+    public let serverId: String?
+    public let serverLabel: String?
+    public let serverOrigin: String?
 
-    public init(id: String, name: String, parentTeamId: String?, organizationId: String = "", role: String = "member") {
+    public var vaultScope: String {
+        if let sid = serverId, !sid.isEmpty {
+            return "server:\(sid)::team:\(id)"
+        }
+        return "team:\(id)"
+    }
+
+    public init(
+        id: String,
+        name: String,
+        parentTeamId: String?,
+        organizationId: String = "",
+        role: String = "member",
+        serverId: String? = nil,
+        serverLabel: String? = nil,
+        serverOrigin: String? = nil
+    ) {
         self.id = id
         self.name = name
         self.parentTeamId = parentTeamId
         self.organizationId = organizationId
         self.role = role
+        self.serverId = serverId
+        self.serverLabel = serverLabel
+        self.serverOrigin = serverOrigin
     }
 }
 
@@ -823,32 +946,71 @@ public struct CloudIncomingInvitation: Identifiable, Equatable, Sendable {
     public let targetName: String
     public let role: String
     public let email: String
+    public let serverId: String?
+    public let serverLabel: String?
+    public let serverOrigin: String?
 
-    public init(id: String, kind: String, targetName: String, role: String, email: String) {
+    public init(
+        id: String,
+        kind: String,
+        targetName: String,
+        role: String,
+        email: String,
+        serverId: String? = nil,
+        serverLabel: String? = nil,
+        serverOrigin: String? = nil
+    ) {
         self.id = id
         self.kind = kind
         self.targetName = targetName
         self.role = role
         self.email = email
+        self.serverId = serverId
+        self.serverLabel = serverLabel
+        self.serverOrigin = serverOrigin
     }
 }
 
 public struct CloudSyncScopeInfo: Codable, Identifiable, Equatable, Sendable {
     public var id: String { scope }
     public let scope: String
+    public let wireScope: String?
     public let name: String
     public let role: String
     public let epoch: Int64
     public let horizon: Int64
     public let stopped: Bool
+    public let serverId: String?
+    public let serverOrigin: String?
 
-    public init(scope: String, name: String, role: String, epoch: Int64 = 1, horizon: Int64 = 0, stopped: Bool = false) {
+    public var effectiveWireScope: String {
+        if let w = wireScope, !w.isEmpty { return w }
+        if scope.hasPrefix("server:"), let range = scope.range(of: "::") {
+            return String(scope[range.upperBound...])
+        }
+        return scope
+    }
+
+    public init(
+        scope: String,
+        name: String,
+        role: String,
+        epoch: Int64 = 1,
+        horizon: Int64 = 0,
+        stopped: Bool = false,
+        wireScope: String? = nil,
+        serverId: String? = nil,
+        serverOrigin: String? = nil
+    ) {
         self.scope = scope
+        self.wireScope = wireScope
         self.name = name
         self.role = role
         self.epoch = epoch
         self.horizon = horizon
         self.stopped = stopped
+        self.serverId = serverId
+        self.serverOrigin = serverOrigin
     }
 }
 

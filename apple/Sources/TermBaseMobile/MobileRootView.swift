@@ -117,12 +117,31 @@ public struct MobileRootView: View {
                 VStack(spacing: 8) {
                     Divider().overlay(p.border.swiftUIColor)
                     Menu {
-                        Button("Personal Vault") {
-                            state.selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
+                        Button("All Vaults") {
+                            state.selectWorkspace(scope: "all", name: "All Vaults", role: .owner)
                         }
-                        ForEach(state.orgs) { org in
-                            Button("\(org.name) (\(org.role))") {
-                                state.selectWorkspace(scope: "org:\(org.id)", name: org.name, role: VaultRole(rawValue: org.role.capitalized) ?? .member)
+                        Section(state.primaryServerDisplayName) {
+                            Button("Personal Vault") {
+                                state.selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
+                            }
+                            ForEach(state.orgs.filter { $0.serverId == nil }, id: \.uniqueKey) { org in
+                                Button("\(org.name) (\(org.role))") {
+                                    state.selectWorkspace(scope: org.vaultScope, name: org.name, role: VaultRole(rawValue: org.role.capitalized) ?? .member)
+                                }
+                            }
+                        }
+                        ForEach(state.linkedServers) { srv in
+                            Section(srv.reachable ? srv.label : "\(srv.label) (\(srv.reachabilityLabel))") {
+                                if srv.includePersonalVault && srv.signedIn {
+                                    Button("Personal Vault (\(srv.label))") {
+                                        state.selectWorkspace(scope: srv.scopedVaultId("personal"), name: "Personal (\(srv.label))", role: .owner)
+                                    }
+                                }
+                                ForEach(state.orgs.filter { $0.serverId == srv.id }, id: \.uniqueKey) { org in
+                                    Button("\(org.name) (\(org.role))") {
+                                        state.selectWorkspace(scope: org.vaultScope, name: org.name, role: VaultRole(rawValue: org.role.capitalized) ?? .member)
+                                    }
+                                }
                             }
                         }
                         Divider()

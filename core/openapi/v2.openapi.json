@@ -405,6 +405,99 @@
         }
       }
     },
+    "/v2/account/linked-servers": {
+      "get": {
+        "operationId": "listLinkedServers",
+        "tags": [
+          "Account"
+        ],
+        "summary": "List self-hosted TermBase servers linked to the authenticated account",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account-synced linked server bookmarks."
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedProblem"
+          }
+        }
+      },
+      "post": {
+        "operationId": "addLinkedServer",
+        "tags": [
+          "Account"
+        ],
+        "summary": "Save or update a linked self-hosted TermBase server bookmark on the account",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Linked server saved."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestProblem"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedProblem"
+          }
+        }
+      }
+    },
+    "/v2/account/linked-servers/{server_id}": {
+      "patch": {
+        "operationId": "updateLinkedServer",
+        "tags": [
+          "Account"
+        ],
+        "summary": "Update a linked self-hosted server label or personal vault preference",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Linked server updated."
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedProblem"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundProblem"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteLinkedServer",
+        "tags": [
+          "Account"
+        ],
+        "summary": "Remove a linked self-hosted server from the account",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Linked server removed."
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedProblem"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundProblem"
+          }
+        }
+      }
+    },
     "/v2/devices": {
       "get": {
         "operationId": "listDevices",

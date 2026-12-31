@@ -106,11 +106,39 @@ public final class TermBaseAppState {
     public var allTeams: [CloudTeamSummary] = []
     public var incomingInvitations: [CloudIncomingInvitation] = []
     public var syncScopes: [CloudSyncScopeInfo] = []
+    public var linkedServers: [LinkedServerInfo] = []
     public var cloudLoading: Bool = false
     public var cloudError: String?
     public var syncSessionExpired: Bool = false
     public var pendingOAuthState: String?
     public var pendingOAuthVerifier: String?
+    public var pendingOAuthServerId: String?
+
+    public var primaryServerDisplayName: String {
+        if !isSelfHosted { return "TermBase Cloud" }
+        return URL(string: serverOrigin)?.host ?? serverOrigin
+    }
+
+    public func displayName(forVaultScope scope: String) -> String {
+        let s = scope.isEmpty ? "personal" : scope
+        if s == "all" { return "All Vaults" }
+        if s == "personal" { return "Personal Vault" }
+        if let org = orgs.first(where: { $0.vaultScope == s }) {
+            return org.serverLabel.map { "Org · \(org.name) (\($0))" } ?? "Org · \(org.name)"
+        }
+        let teamsPool = allTeams.isEmpty ? orgTeams : allTeams
+        if let team = teamsPool.first(where: { $0.vaultScope == s }) {
+            return team.serverLabel.map { "Team · \(team.name) (\($0))" } ?? "Team · \(team.name)"
+        }
+        if s.hasPrefix("server:"), let r = s.range(of: "::") {
+            let sid = String(s[s.index(s.startIndex, offsetBy: 7) ..< r.lowerBound])
+            let wire = String(s[r.upperBound...])
+            let srvName = linkedServers.first(where: { $0.id == sid })?.label ?? "Self-Hosted"
+            if wire == "personal" { return "Personal Vault (\(srvName))" }
+            return "\(srvName) · \(wire)"
+        }
+        return s
+    }
     private var syncRecordVersions: [String: Int64] = [:]
     private var lastRegisteredAccountId: String?
     private var isApplyingCloudSync: Bool = false
@@ -361,6 +389,7 @@ public final class TermBaseAppState {
         let orgs: [CloudOrgSummary]
         let syncScopes: [CloudSyncScopeInfo]
         let allTeams: [CloudTeamSummary]?
+        let linkedServers: [LinkedServerInfo]?
     }
 
     private func restoreCachedCloudProfile() {
@@ -376,6 +405,7 @@ public final class TermBaseAppState {
         self.account = cached.account
         self.orgs = cached.orgs
         self.allTeams = cached.allTeams ?? []
+        self.linkedServers = cached.linkedServers ?? []
         if let firstOrg = cached.orgs.first, self.selectedOrgId == nil {
             self.selectedOrgId = firstOrg.id
             self.orgTeams = self.allTeams.filter { $0.organizationId == firstOrg.id }
@@ -391,7 +421,8 @@ public final class TermBaseAppState {
             account: acct,
             orgs: orgs,
             syncScopes: syncScopes,
-            allTeams: allTeams
+            allTeams: allTeams,
+            linkedServers: linkedServers
         )
         if let data = try? JSONEncoder().encode(payload) {
             UserDefaults.standard.set(data, forKey: "termbase.cachedCloudProfile")
@@ -1375,9 +1406,15 @@ public final class TermBaseAppState {
         }
     }
 
-    public func beginOAuthSignIn(provider: String? = nil) -> URL? {
+    public func beginOAuthSignIn(provider: String? = nil, serverId: String? = nil) -> URL? {
+        let targetOrigin: String
+        if let sid = serverId, let srv = linkedServers.first(where: { $0.id == sid }) {
+            targetOrigin = srv.origin
+        } else {
+            targetOrigin = serverOrigin
+        }
         guard let pkce = NativeCloud.generatePKCE(
-            origin: serverOrigin,
+            origin: targetOrigin,
             clientId: Self.oauthClientId,
             redirectUri: Self.oauthRedirectURI,
             provider: provider
@@ -1387,6 +1424,7 @@ public final class TermBaseAppState {
         }
         pendingOAuthState = pkce.state
         pendingOAuthVerifier = pkce.verifier
+        pendingOAuthServerId = serverId
         cloudError = nil
         return URL(string: pkce.authorizeURL)
     }
@@ -1400,6 +1438,7 @@ public final class TermBaseAppState {
         })
         if let err = items["error"] {
             cloudError = items["error_description"] ?? err
+            pendingOAuthServerId = nil
             return
         }
         guard let code = items["code"],
@@ -1410,12 +1449,13 @@ public final class TermBaseAppState {
             cloudError = "OAuth state mismatch or missing authorization code"
             return
         }
-        let origin = serverOrigin
+        let targetServerId = pendingOAuthServerId
+        let targetOrigin = targetServerId.flatMap { sid in linkedServers.first(where: { $0.id == sid })?.origin } ?? serverOrigin
         cloudLoading = true
         Task {
             let res = await Task.detached(priority: .userInitiated) {
                 NativeCloud.exchangePKCE(
-                    origin: origin,
+                    origin: targetOrigin,
                     clientId: Self.oauthClientId,
                     code: code,
                     redirectUri: Self.oauthRedirectURI,
@@ -1425,20 +1465,185 @@ public final class TermBaseAppState {
             self.cloudLoading = false
             self.pendingOAuthState = nil
             self.pendingOAuthVerifier = nil
+            self.pendingOAuthServerId = nil
             switch res {
             case let .success(bundle):
-                self.accessToken = bundle.accessToken
-                self.saveVaultSecret(bundle.accessToken, account: "oauth-access-token", namespace: "cloud")
-                if let rt = bundle.refreshToken, !rt.isEmpty {
-                    self.refreshToken = rt
-                    self.saveVaultSecret(rt, account: "oauth-refresh-token", namespace: "cloud")
+                if let sid = targetServerId {
+                    self.saveVaultSecret(bundle.accessToken, account: "linked:\(sid):access-token", namespace: "cloud")
+                    if let rt = bundle.refreshToken, !rt.isEmpty {
+                        self.saveVaultSecret(rt, account: "linked:\(sid):refresh-token", namespace: "cloud")
+                    }
+                    let label = self.linkedServers.first(where: { $0.id == sid })?.label ?? targetOrigin
+                    self.showToast("Signed in to \(label)")
+                } else {
+                    self.accessToken = bundle.accessToken
+                    self.saveVaultSecret(bundle.accessToken, account: "oauth-access-token", namespace: "cloud")
+                    if let rt = bundle.refreshToken, !rt.isEmpty {
+                        self.refreshToken = rt
+                        self.saveVaultSecret(rt, account: "oauth-refresh-token", namespace: "cloud")
+                    }
+                    self.syncSessionExpired = false
+                    self.syncStatusText = "Signed in (tb1)"
                 }
-                self.syncSessionExpired = false
                 self.cloudError = nil
-                self.syncStatusText = "Signed in (tb1)"
                 self.refreshCloudAccount()
             case let .failure(err):
                 self.cloudError = err.localizedDescription
+            }
+        }
+    }
+
+    public func signInLinkedServerWithToken(serverId: String, rawToken: String) {
+        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            cloudError = "Paste a valid access token from that self-hosted server's portal."
+            return
+        }
+        saveVaultSecret(trimmed, account: "linked:\(serverId):access-token", namespace: "cloud")
+        deleteVaultSecret(account: "linked:\(serverId):refresh-token", namespace: "cloud")
+        cloudError = nil
+        let label = linkedServers.first(where: { $0.id == serverId })?.label ?? "self-hosted server"
+        showToast("Token saved for \(label) — syncing…")
+        refreshCloudAccount(interactive: true)
+    }
+
+    public func signOutLinkedServer(serverId: String) {
+        deleteVaultSecret(account: "linked:\(serverId):access-token", namespace: "cloud")
+        deleteVaultSecret(account: "linked:\(serverId):refresh-token", namespace: "cloud")
+        if let idx = linkedServers.firstIndex(where: { $0.id == serverId }) {
+            linkedServers[idx].signedIn = false
+            linkedServers[idx].accountEmail = nil
+            linkedServers[idx].authExpired = false
+            linkedServers[idx].reachabilityLabel = linkedServers[idx].reachable ? "Sign in required" : linkedServers[idx].reachabilityLabel
+        }
+        orgs.removeAll { $0.serverId == serverId }
+        allTeams.removeAll { $0.serverId == serverId }
+        incomingInvitations.removeAll { $0.serverId == serverId }
+        syncScopes.removeAll { $0.serverId == serverId }
+        if activeVaultScope.hasPrefix("server:\(serverId)::") {
+            selectWorkspace(scope: "personal", name: "Personal Vault", role: .owner)
+        }
+        saveCachedCloudProfile()
+        showToast("Signed out of self-hosted server")
+    }
+
+    public func addLinkedServer(origin rawOrigin: String, label rawLabel: String, includePersonalVault: Bool = false) {
+        guard let initialToken = accessToken, !initialToken.isEmpty else {
+            cloudError = "Sign in to your primary TermBase account first."
+            return
+        }
+        let primaryOrigin = serverOrigin
+        let initialRefresh = refreshToken
+        let clientId = Self.oauthClientId
+        let cleanOrigin = rawOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanOrigin.isEmpty else {
+            cloudError = "Server URL is required."
+            return
+        }
+        cloudError = nil
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) {
+                var activeToken = initialToken
+                var rotAccess: String? = nil
+                var rotRefresh: String? = nil
+                var res = NativeCloud.addLinkedServer(
+                    origin: primaryOrigin,
+                    token: activeToken,
+                    serverOrigin: cleanOrigin,
+                    label: cleanLabel,
+                    includePersonalVault: includePersonalVault
+                )
+                if case let .failure(err) = res,
+                   Self.isAuthExpiredMessage(err.localizedDescription),
+                   let rt = initialRefresh, !rt.isEmpty,
+                   case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: primaryOrigin, clientId: clientId, refreshToken: rt)
+                {
+                    activeToken = bundle.accessToken
+                    rotAccess = bundle.accessToken
+                    rotRefresh = bundle.refreshToken
+                    res = NativeCloud.addLinkedServer(
+                        origin: primaryOrigin,
+                        token: activeToken,
+                        serverOrigin: cleanOrigin,
+                        label: cleanLabel,
+                        includePersonalVault: includePersonalVault
+                    )
+                }
+                var probe: ServerReachabilityInfo? = nil
+                if case let .success(srv) = res {
+                    probe = NativeCloud.probeServer(origin: srv.origin)
+                }
+                return (res: res, probe: probe, rotAccess: rotAccess, rotRefresh: rotRefresh)
+            }.value
+
+            if let nextAccess = outcome.rotAccess, !nextAccess.isEmpty {
+                self.accessToken = nextAccess
+                self.saveVaultSecret(nextAccess, account: "oauth-access-token", namespace: "cloud")
+            }
+            if let nextRefresh = outcome.rotRefresh, !nextRefresh.isEmpty {
+                self.refreshToken = nextRefresh
+                self.saveVaultSecret(nextRefresh, account: "oauth-refresh-token", namespace: "cloud")
+            }
+            switch outcome.res {
+            case var .success(srv):
+                if let p = outcome.probe {
+                    srv.reachable = p.reachable
+                    srv.isPrivateOrUnreachable = p.isPrivateOrUnreachable
+                    srv.reachabilityLabel = p.reachable ? "Sign in required" : p.statusLabel
+                    srv.reachabilityDetail = p.detail
+                }
+                self.linkedServers.removeAll { $0.id == srv.id || $0.origin.caseInsensitiveCompare(srv.origin) == .orderedSame }
+                self.linkedServers.append(srv)
+                self.saveCachedCloudProfile()
+                if srv.reachable {
+                    self.showToast("Saved \(srv.label) to account — click Sign In to authenticate")
+                } else {
+                    self.showToast("Saved \(srv.label) to account (\(srv.reachabilityLabel))")
+                }
+                self.refreshCloudAccount()
+            case let .failure(err):
+                self.cloudError = err.localizedDescription
+                self.showToast("Could not add server: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    public func toggleLinkedServerPersonalVault(serverId: String) {
+        guard let initialToken = accessToken, !initialToken.isEmpty,
+              let current = linkedServers.first(where: { $0.id == serverId })
+        else { return }
+        let nextVal = !current.includePersonalVault
+        let primaryOrigin = serverOrigin
+        Task {
+            let res = await Task.detached(priority: .userInitiated) {
+                NativeCloud.updateLinkedServer(origin: primaryOrigin, token: initialToken, serverId: serverId, includePersonalVault: nextVal)
+            }.value
+            if case let .success(updated) = res {
+                if let idx = self.linkedServers.firstIndex(where: { $0.id == serverId }) {
+                    self.linkedServers[idx].includePersonalVault = updated.includePersonalVault
+                }
+                self.saveCachedCloudProfile()
+                self.showToast(nextVal ? "Personal Vault enabled for \(current.label)" : "\(current.label) scoped to Orgs & Teams")
+                self.refreshCloudAccount()
+            }
+        }
+    }
+
+    public func removeLinkedServer(serverId: String) {
+        guard let token = accessToken, !token.isEmpty else { return }
+        let primaryOrigin = serverOrigin
+        Task {
+            let ok = await Task.detached(priority: .userInitiated) {
+                NativeCloud.deleteLinkedServer(origin: primaryOrigin, token: token, serverId: serverId)
+            }.value
+            if ok {
+                self.signOutLinkedServer(serverId: serverId)
+                self.linkedServers.removeAll { $0.id == serverId }
+                self.saveCachedCloudProfile()
+                self.showToast("Removed linked server from account")
+            } else {
+                self.showToast("Failed to remove linked server")
             }
         }
     }
@@ -1547,35 +1752,115 @@ public final class TermBaseAppState {
                         invs: [CloudIncomingInvitation](),
                         scopes: [CloudSyncScopeInfo](),
                         teamsAll: [CloudTeamSummary](),
-                        dskSeed: String?.none
+                        linkedServers: [LinkedServerInfo](),
+                        dskSeedsByServer: [String: String]()
                     )
                 }
 
-                let orgs = NativeCloud.listOrgs(origin: origin, token: activeToken)
-                let invs = NativeCloud.listInvitations(origin: origin, token: activeToken)
-                let scopes = NativeCloud.listSyncScopes(origin: origin, token: activeToken)
+                var allOrgs = NativeCloud.listOrgs(origin: origin, token: activeToken)
+                var allInvs = NativeCloud.listInvitations(origin: origin, token: activeToken)
+                var allScopes = NativeCloud.listSyncScopes(origin: origin, token: activeToken)
                 var teamsAll: [CloudTeamSummary] = []
-                for org in orgs {
+                for org in allOrgs {
                     let tList = NativeCloud.listTeams(origin: origin, token: activeToken, orgId: org.id)
                     teamsAll.append(contentsOf: tList)
                 }
-                let dskSeed = Self.ensureDeviceIdentityAndRegister(
+                var dskSeedsByServer: [String: String] = [:]
+                if let primarySeed = Self.ensureDeviceIdentityAndRegister(
                     origin: origin,
                     token: activeToken,
                     vaultPath: vPath,
                     appVersion: appVer
-                )
+                ) {
+                    dskSeedsByServer[""] = primarySeed
+                }
+
+                // Fetch account-synced self-hosted servers, probe reachability, and reconcile their orgs, teams & invitations!
+                var resolvedLinked = NativeCloud.listLinkedServers(origin: origin, token: activeToken)
+                for idx in resolvedLinked.indices {
+                    let ls = resolvedLinked[idx]
+                    let probe = NativeCloud.probeServer(origin: ls.origin)
+                    resolvedLinked[idx].reachable = probe.reachable
+                    resolvedLinked[idx].isPrivateOrUnreachable = probe.isPrivateOrUnreachable
+                    resolvedLinked[idx].reachabilityDetail = probe.detail
+
+                    let lsAccessKey = "linked:\(ls.id):access-token"
+                    let lsRefreshKey = "linked:\(ls.id):refresh-token"
+                    var lsToken = NativeSecretVault.get(account: lsAccessKey, namespace: "cloud", vaultPath: vPath) ?? ""
+                    let lsRefresh = NativeSecretVault.get(account: lsRefreshKey, namespace: "cloud", vaultPath: vPath)
+
+                    if !probe.reachable {
+                        resolvedLinked[idx].reachabilityLabel = probe.statusLabel
+                        resolvedLinked[idx].signedIn = !lsToken.isEmpty
+                        continue
+                    }
+
+                    if lsToken.isEmpty {
+                        resolvedLinked[idx].signedIn = false
+                        resolvedLinked[idx].authExpired = false
+                        resolvedLinked[idx].reachabilityLabel = "Sign in required"
+                        continue
+                    }
+
+                    var lsMe = NativeCloud.getMeDetailed(origin: ls.origin, token: lsToken)
+                    if lsMe.account == nil, lsMe.authExpired, let rt = lsRefresh, !rt.isEmpty {
+                        if case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: ls.origin, clientId: clientId, refreshToken: rt) {
+                            lsToken = bundle.accessToken
+                            NativeSecretVault.set(bundle.accessToken, account: lsAccessKey, namespace: "cloud", vaultPath: vPath)
+                            if let nextRt = bundle.refreshToken, !nextRt.isEmpty {
+                                NativeSecretVault.set(nextRt, account: lsRefreshKey, namespace: "cloud", vaultPath: vPath)
+                            }
+                            lsMe = NativeCloud.getMeDetailed(origin: ls.origin, token: lsToken)
+                        }
+                    }
+
+                    guard let lsAcct = lsMe.account else {
+                        resolvedLinked[idx].signedIn = false
+                        resolvedLinked[idx].authExpired = lsMe.authExpired
+                        resolvedLinked[idx].reachabilityLabel = lsMe.authExpired ? "Session expired" : "Auth error"
+                        continue
+                    }
+
+                    resolvedLinked[idx].signedIn = true
+                    resolvedLinked[idx].authExpired = false
+                    resolvedLinked[idx].accountEmail = lsAcct.email
+                    resolvedLinked[idx].reachabilityLabel = "Online"
+
+                    let lsOrgs = NativeCloud.listOrgs(origin: ls.origin, token: lsToken, serverId: ls.id, serverLabel: ls.label)
+                    allOrgs.append(contentsOf: lsOrgs)
+                    for o in lsOrgs {
+                        let lt = NativeCloud.listTeams(origin: ls.origin, token: lsToken, orgId: o.id, serverId: ls.id, serverLabel: ls.label)
+                        teamsAll.append(contentsOf: lt)
+                    }
+                    let lsInvs = NativeCloud.listInvitations(origin: ls.origin, token: lsToken, serverId: ls.id, serverLabel: ls.label)
+                    allInvs.append(contentsOf: lsInvs)
+                    let lsScopes = NativeCloud.listSyncScopes(origin: ls.origin, token: lsToken, serverId: ls.id).filter { sc in
+                        ls.includePersonalVault || sc.effectiveWireScope != "personal"
+                    }
+                    allScopes.append(contentsOf: lsScopes)
+
+                    if let lsSeed = Self.ensureDeviceIdentityAndRegister(
+                        origin: ls.origin,
+                        token: lsToken,
+                        vaultPath: vPath,
+                        appVersion: appVer
+                    ) {
+                        dskSeedsByServer[ls.id] = lsSeed
+                    }
+                }
+
                 return (
                     me: Optional(me),
                     authExpired: false,
                     err: String?.none,
                     rotatedAccess: rotatedAccess,
                     rotatedRefresh: rotatedRefresh,
-                    orgs: orgs,
-                    invs: invs,
-                    scopes: scopes,
+                    orgs: allOrgs,
+                    invs: allInvs,
+                    scopes: allScopes,
                     teamsAll: teamsAll,
-                    dskSeed: dskSeed
+                    linkedServers: resolvedLinked,
+                    dskSeedsByServer: dskSeedsByServer
                 )
             }.value
             self.cloudLoading = false
@@ -1591,37 +1876,48 @@ public final class TermBaseAppState {
                 self.syncSessionExpired = false
                 self.cloudError = nil
                 self.account = acct
-                self.orgs = payload.orgs
+                // Preserve cached orgs/teams for temporarily unreachable private servers so offline hosts stay selectable!
+                let unreachableIds = Set(payload.linkedServers.filter { !$0.reachable }.map { $0.id })
+                let retainedOrgs = self.orgs.filter { $0.serverId.map { unreachableIds.contains($0) } ?? false }
+                let retainedTeams = self.allTeams.filter { $0.serverId.map { unreachableIds.contains($0) } ?? false }
+                self.orgs = payload.orgs + retainedOrgs
                 self.incomingInvitations = payload.invs
-                self.allTeams = payload.teamsAll
+                self.allTeams = payload.teamsAll + retainedTeams
+                self.linkedServers = payload.linkedServers
                 let enrichedScopes = payload.scopes.map { sc -> CloudSyncScopeInfo in
-                    if sc.scope == "personal" {
-                        return CloudSyncScopeInfo(scope: sc.scope, name: "Personal Vault", role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
+                    let wire = sc.effectiveWireScope
+                    if wire == "personal" {
+                        let srvName = sc.serverId.flatMap { sid in payload.linkedServers.first(where: { $0.id == sid })?.label }
+                        let lbl = srvName.map { "Personal Vault (\($0))" } ?? "Personal Vault"
+                        return CloudSyncScopeInfo(scope: sc.scope, name: lbl, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped, wireScope: wire, serverId: sc.serverId, serverOrigin: sc.serverOrigin)
                     }
-                    if sc.scope.hasPrefix("org:") {
-                        let oid = String(sc.scope.dropFirst(4))
-                        let label = payload.orgs.first(where: { $0.id == oid })?.name ?? sc.name
-                        return CloudSyncScopeInfo(scope: sc.scope, name: label, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
+                    if wire.hasPrefix("org:") {
+                        let oid = String(wire.dropFirst(4))
+                        let label = self.orgs.first(where: { $0.id == oid && $0.serverId == sc.serverId })?.name ?? sc.name
+                        return CloudSyncScopeInfo(scope: sc.scope, name: label, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped, wireScope: wire, serverId: sc.serverId, serverOrigin: sc.serverOrigin)
                     }
-                    if sc.scope.hasPrefix("team:") {
-                        let tid = String(sc.scope.dropFirst(5))
-                        let label = payload.teamsAll.first(where: { $0.id == tid })?.name ?? sc.name
-                        return CloudSyncScopeInfo(scope: sc.scope, name: label, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped)
+                    if wire.hasPrefix("team:") {
+                        let tid = String(wire.dropFirst(5))
+                        let label = self.allTeams.first(where: { $0.id == tid && $0.serverId == sc.serverId })?.name ?? sc.name
+                        return CloudSyncScopeInfo(scope: sc.scope, name: label, role: sc.role, epoch: sc.epoch, horizon: sc.horizon, stopped: sc.stopped, wireScope: wire, serverId: sc.serverId, serverOrigin: sc.serverOrigin)
                     }
                     return sc
                 }
                 self.syncScopes = enrichedScopes
-                let chosenOrgId = self.selectedOrgId.flatMap { id in payload.orgs.contains(where: { $0.id == id }) ? id : nil } ?? payload.orgs.first?.id
+                let chosenOrgId = self.selectedOrgId.flatMap { id in self.orgs.contains(where: { $0.id == id }) ? id : nil } ?? self.orgs.first?.id
                 self.selectedOrgId = chosenOrgId
                 if let oid = chosenOrgId {
-                    self.orgTeams = payload.teamsAll.filter { $0.organizationId == oid }
+                    self.orgTeams = self.allTeams.filter { $0.organizationId == oid }
                 } else {
                     self.orgTeams = []
                 }
                 self.lastRegisteredAccountId = acct.id
                 self.saveCachedCloudProfile()
-                self.syncStatusText = "E2EE Synced · \(payload.orgs.count) org(s)"
-                self.syncAllVaults(preloadedDskSeed: payload.dskSeed, interactive: interactive)
+                let linkedCount = self.linkedServers.count
+                self.syncStatusText = linkedCount > 0
+                    ? "E2EE Synced · \(self.orgs.count) org(s) · \(linkedCount + 1) servers"
+                    : "E2EE Synced · \(self.orgs.count) org(s)"
+                self.syncAllVaults(preloadedDskSeeds: payload.dskSeedsByServer, interactive: interactive)
             } else if payload.authExpired {
                 self.syncSessionExpired = true
                 self.syncStatusText = "Session expired · Sign in"
@@ -1641,9 +1937,9 @@ public final class TermBaseAppState {
         }
     }
 
-    public func syncAllVaults(preloadedDskSeed: String? = nil, interactive: Bool = false) {
-        guard let token = accessToken, !token.isEmpty else { return }
-        let origin = serverOrigin
+    public func syncAllVaults(preloadedDskSeeds: [String: String] = [:], interactive: Bool = false) {
+        guard let primaryToken = accessToken, !primaryToken.isEmpty else { return }
+        let primaryOrigin = serverOrigin
         let vPath = vaultPath
         let appVer = TermBaseUpdater.currentAppVersion
         let scopesSnapshot = syncScopes.filter { !$0.stopped }
@@ -1662,12 +1958,7 @@ public final class TermBaseAppState {
                 pushedCount: Int,
                 pulledCount: Int
             ) in
-                let dskSeed = preloadedDskSeed ?? Self.ensureDeviceIdentityAndRegister(
-                    origin: origin,
-                    token: token,
-                    vaultPath: vPath,
-                    appVersion: appVer
-                )
+                var seedCache = preloadedDskSeeds
                 var versions = versionsSnapshot
                 var pulledGroups: [SavedGroup] = []
                 var pulledHosts: [SavedHost] = []
@@ -1677,10 +1968,29 @@ public final class TermBaseAppState {
                 var pushedCount = 0
 
                 for sc in scopesSnapshot {
+                    let sid = sc.serverId ?? ""
+                    let scOrigin = sc.serverOrigin ?? primaryOrigin
+                    let scToken: String
+                    if sid.isEmpty {
+                        scToken = primaryToken
+                    } else if let lt = NativeSecretVault.get(account: "linked:\(sid):access-token", namespace: "cloud", vaultPath: vPath), !lt.isEmpty {
+                        scToken = lt
+                    } else {
+                        continue
+                    }
+                    let wireScope = sc.effectiveWireScope
+                    let dskSeed = seedCache[sid] ?? Self.ensureDeviceIdentityAndRegister(
+                        origin: scOrigin,
+                        token: scToken,
+                        vaultPath: vPath,
+                        appVersion: appVer
+                    )
+                    if let dskSeed { seedCache[sid] = dskSeed }
+
                     // 1. Pull records for this scope (paginating all pages via cursor / next_cursor)
                     var cursor: String? = nil
                     for _ in 0 ..< 20 {
-                        guard let page = NativeCloud.syncPull(origin: origin, token: token, scope: sc.scope, cursor: cursor) else { break }
+                        guard let page = NativeCloud.syncPull(origin: scOrigin, token: scToken, scope: wireScope, cursor: cursor) else { break }
                         if let records = page["records"] as? [[String: Any]] {
                             for rec in records {
                                 guard let kind = rec["kind"] as? String,
@@ -1722,6 +2032,7 @@ public final class TermBaseAppState {
                         let baseVer = versions[key] ?? 0
                         var patch = grp.toRustDict()
                         patch.removeValue(forKey: "id")
+                        patch["vault_id"] = wireScope
                         changes.append([
                             "kind": "group",
                             "record_id": grp.id,
@@ -1735,6 +2046,7 @@ public final class TermBaseAppState {
                         let baseVer = versions[key] ?? 0
                         var patch = host.toRustDict()
                         patch.removeValue(forKey: "id")
+                        patch["vault_id"] = wireScope
                         // Never transmit hook strings if scope disables hook_sync; keep metadata strictly non-secret.
                         patch.removeValue(forKey: "pre_connect_hook")
                         patch.removeValue(forKey: "post_disconnect_hook")
@@ -1753,7 +2065,7 @@ public final class TermBaseAppState {
                     ]
                     if let data = try? JSONSerialization.data(withJSONObject: pushPayload),
                        let bodyJSON = String(data: data, encoding: .utf8),
-                       let res = NativeCloud.syncPush(origin: origin, token: token, dskSeedB64: seed, scope: sc.scope, payloadJSON: bodyJSON),
+                       let res = NativeCloud.syncPush(origin: scOrigin, token: scToken, dskSeedB64: seed, scope: wireScope, payloadJSON: bodyJSON),
                        let results = res["results"] as? [[String: Any]]
                     {
                         for r in results {
@@ -1822,13 +2134,30 @@ public final class TermBaseAppState {
         }
     }
 
-    public func createOrganization(name: String, slug: String) {
-        guard let initialToken = accessToken, !initialToken.isEmpty else {
-            cloudError = "Sign in to TermBase Cloud first."
-            return
+    public func createOrganization(name: String, slug: String, serverId: String? = nil) {
+        let targetOrigin: String
+        let initialToken: String
+        let initialRefresh: String?
+        let targetLabel: String?
+        if let sid = serverId, !sid.isEmpty, let srv = linkedServers.first(where: { $0.id == sid }) {
+            guard let lt = loadVaultSecret(account: "linked:\(sid):access-token", namespace: "cloud"), !lt.isEmpty else {
+                cloudError = "Sign in to \(srv.label) first."
+                return
+            }
+            targetOrigin = srv.origin
+            initialToken = lt
+            initialRefresh = loadVaultSecret(account: "linked:\(sid):refresh-token", namespace: "cloud")
+            targetLabel = srv.label
+        } else {
+            guard let tok = accessToken, !tok.isEmpty else {
+                cloudError = "Sign in to TermBase Cloud first."
+                return
+            }
+            targetOrigin = serverOrigin
+            initialToken = tok
+            initialRefresh = refreshToken
+            targetLabel = nil
         }
-        let origin = serverOrigin
-        let initialRefresh = refreshToken
         let clientId = Self.oauthClientId
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1843,31 +2172,48 @@ public final class TermBaseAppState {
                 var activeToken = initialToken
                 var rotatedAccess: String? = nil
                 var rotatedRefresh: String? = nil
-                var res = NativeCloud.createOrg(origin: origin, token: activeToken, name: cleanName, slug: cleanSlug)
+                var res = NativeCloud.createOrg(origin: targetOrigin, token: activeToken, name: cleanName, slug: cleanSlug)
                 if case let .failure(err) = res,
                    Self.isAuthExpiredMessage(err.localizedDescription),
                    let rt = initialRefresh, !rt.isEmpty,
-                   case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: origin, clientId: clientId, refreshToken: rt)
+                   case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: targetOrigin, clientId: clientId, refreshToken: rt)
                 {
                     activeToken = bundle.accessToken
                     rotatedAccess = bundle.accessToken
                     rotatedRefresh = bundle.refreshToken
-                    res = NativeCloud.createOrg(origin: origin, token: activeToken, name: cleanName, slug: cleanSlug)
+                    res = NativeCloud.createOrg(origin: targetOrigin, token: activeToken, name: cleanName, slug: cleanSlug)
                 }
                 return (res: res, rotatedAccess: rotatedAccess, rotatedRefresh: rotatedRefresh)
             }.value
             self.cloudLoading = false
             if let nextAccess = outcome.rotatedAccess, !nextAccess.isEmpty {
-                self.accessToken = nextAccess
-                self.saveVaultSecret(nextAccess, account: "oauth-access-token", namespace: "cloud")
+                if let sid = serverId, !sid.isEmpty {
+                    self.saveVaultSecret(nextAccess, account: "linked:\(sid):access-token", namespace: "cloud")
+                } else {
+                    self.accessToken = nextAccess
+                    self.saveVaultSecret(nextAccess, account: "oauth-access-token", namespace: "cloud")
+                }
             }
             if let nextRefresh = outcome.rotatedRefresh, !nextRefresh.isEmpty {
-                self.refreshToken = nextRefresh
-                self.saveVaultSecret(nextRefresh, account: "oauth-refresh-token", namespace: "cloud")
+                if let sid = serverId, !sid.isEmpty {
+                    self.saveVaultSecret(nextRefresh, account: "linked:\(sid):refresh-token", namespace: "cloud")
+                } else {
+                    self.refreshToken = nextRefresh
+                    self.saveVaultSecret(nextRefresh, account: "oauth-refresh-token", namespace: "cloud")
+                }
             }
             switch outcome.res {
-            case let .success(org):
-                self.orgs.removeAll { $0.id == org.id }
+            case let .success(rawOrg):
+                let org = CloudOrgSummary(
+                    id: rawOrg.id,
+                    name: rawOrg.name,
+                    slug: rawOrg.slug,
+                    role: rawOrg.role,
+                    serverId: serverId,
+                    serverLabel: targetLabel,
+                    serverOrigin: serverId == nil ? nil : targetOrigin
+                )
+                self.orgs.removeAll { $0.id == org.id && $0.serverId == org.serverId }
                 self.orgs.append(org)
                 self.selectedOrgId = org.id
                 self.saveCachedCloudProfile()
@@ -1881,12 +2227,28 @@ public final class TermBaseAppState {
     }
 
     public func createTeam(orgId: String, name: String, slug: String, parentTeamId: String? = nil) {
-        guard let initialToken = accessToken, !initialToken.isEmpty else {
-            cloudError = "Sign in to TermBase Cloud first."
-            return
+        let owningOrg = orgs.first(where: { $0.id == orgId })
+        let serverId = owningOrg?.serverId
+        let targetOrigin: String
+        let initialToken: String
+        let initialRefresh: String?
+        if let sid = serverId, !sid.isEmpty, let srv = linkedServers.first(where: { $0.id == sid }) {
+            guard let lt = loadVaultSecret(account: "linked:\(sid):access-token", namespace: "cloud"), !lt.isEmpty else {
+                cloudError = "Sign in to \(srv.label) first."
+                return
+            }
+            targetOrigin = srv.origin
+            initialToken = lt
+            initialRefresh = loadVaultSecret(account: "linked:\(sid):refresh-token", namespace: "cloud")
+        } else {
+            guard let tok = accessToken, !tok.isEmpty else {
+                cloudError = "Sign in to TermBase Cloud first."
+                return
+            }
+            targetOrigin = serverOrigin
+            initialToken = tok
+            initialRefresh = refreshToken
         }
-        let origin = serverOrigin
-        let initialRefresh = refreshToken
         let clientId = Self.oauthClientId
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1901,31 +2263,49 @@ public final class TermBaseAppState {
                 var activeToken = initialToken
                 var rotatedAccess: String? = nil
                 var rotatedRefresh: String? = nil
-                var res = NativeCloud.createTeam(origin: origin, token: activeToken, orgId: orgId, name: cleanName, slug: cleanSlug, parentTeamId: parentTeamId)
+                var res = NativeCloud.createTeam(origin: targetOrigin, token: activeToken, orgId: orgId, name: cleanName, slug: cleanSlug, parentTeamId: parentTeamId)
                 if case let .failure(err) = res,
                    Self.isAuthExpiredMessage(err.localizedDescription),
                    let rt = initialRefresh, !rt.isEmpty,
-                   case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: origin, clientId: clientId, refreshToken: rt)
+                   case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: targetOrigin, clientId: clientId, refreshToken: rt)
                 {
                     activeToken = bundle.accessToken
                     rotatedAccess = bundle.accessToken
                     rotatedRefresh = bundle.refreshToken
-                    res = NativeCloud.createTeam(origin: origin, token: activeToken, orgId: orgId, name: cleanName, slug: cleanSlug, parentTeamId: parentTeamId)
+                    res = NativeCloud.createTeam(origin: targetOrigin, token: activeToken, orgId: orgId, name: cleanName, slug: cleanSlug, parentTeamId: parentTeamId)
                 }
                 return (res: res, rotatedAccess: rotatedAccess, rotatedRefresh: rotatedRefresh)
             }.value
             self.cloudLoading = false
             if let nextAccess = outcome.rotatedAccess, !nextAccess.isEmpty {
-                self.accessToken = nextAccess
-                self.saveVaultSecret(nextAccess, account: "oauth-access-token", namespace: "cloud")
+                if let sid = serverId, !sid.isEmpty {
+                    self.saveVaultSecret(nextAccess, account: "linked:\(sid):access-token", namespace: "cloud")
+                } else {
+                    self.accessToken = nextAccess
+                    self.saveVaultSecret(nextAccess, account: "oauth-access-token", namespace: "cloud")
+                }
             }
             if let nextRefresh = outcome.rotatedRefresh, !nextRefresh.isEmpty {
-                self.refreshToken = nextRefresh
-                self.saveVaultSecret(nextRefresh, account: "oauth-refresh-token", namespace: "cloud")
+                if let sid = serverId, !sid.isEmpty {
+                    self.saveVaultSecret(nextRefresh, account: "linked:\(sid):refresh-token", namespace: "cloud")
+                } else {
+                    self.refreshToken = nextRefresh
+                    self.saveVaultSecret(nextRefresh, account: "oauth-refresh-token", namespace: "cloud")
+                }
             }
             switch outcome.res {
-            case let .success(team):
-                self.allTeams.removeAll { $0.id == team.id }
+            case let .success(rawTeam):
+                let team = CloudTeamSummary(
+                    id: rawTeam.id,
+                    name: rawTeam.name,
+                    parentTeamId: rawTeam.parentTeamId,
+                    organizationId: rawTeam.organizationId,
+                    role: rawTeam.role,
+                    serverId: serverId,
+                    serverLabel: owningOrg?.serverLabel,
+                    serverOrigin: owningOrg?.serverOrigin
+                )
+                self.allTeams.removeAll { $0.id == team.id && $0.serverId == team.serverId }
                 self.allTeams.append(team)
                 if self.selectedOrgId == orgId {
                     self.orgTeams.removeAll { $0.id == team.id }
@@ -1951,64 +2331,97 @@ public final class TermBaseAppState {
         activeVaultName = name
         activeVaultRole = role
         activeGroupId = nil
-        if scope.hasPrefix("org:") {
-            let orgId = String(scope.dropFirst(4))
+        let wire: String
+        if scope.hasPrefix("server:"), let r = scope.range(of: "::") {
+            wire = String(scope[r.upperBound...])
+        } else {
+            wire = scope
+        }
+        if wire.hasPrefix("org:") {
+            let orgId = String(wire.dropFirst(4))
             selectOrg(orgId)
         }
     }
 
     public func selectOrg(_ orgId: String) {
         selectedOrgId = orgId
-        let cached = allTeams.filter { $0.organizationId == orgId }
+        let owningOrg = orgs.first(where: { $0.id == orgId })
+        let cached = allTeams.filter { $0.organizationId == orgId && $0.serverId == owningOrg?.serverId }
         if !cached.isEmpty {
             orgTeams = cached
         }
-        guard let token = accessToken else { return }
-        let origin = serverOrigin
+        let targetOrigin = owningOrg?.serverOrigin ?? serverOrigin
+        let token: String?
+        if let sid = owningOrg?.serverId, !sid.isEmpty {
+            token = loadVaultSecret(account: "linked:\(sid):access-token", namespace: "cloud")
+        } else {
+            token = accessToken
+        }
+        guard let token, !token.isEmpty else { return }
+        let sid = owningOrg?.serverId
+        let sLbl = owningOrg?.serverLabel
         Task {
             let teams = await Task.detached(priority: .userInitiated) {
-                NativeCloud.listTeams(origin: origin, token: token, orgId: orgId)
+                NativeCloud.listTeams(origin: targetOrigin, token: token, orgId: orgId, serverId: sid, serverLabel: sLbl)
             }.value
             if self.selectedOrgId == orgId {
                 self.orgTeams = teams
             }
-            self.allTeams.removeAll { $0.organizationId == orgId }
+            self.allTeams.removeAll { $0.organizationId == orgId && $0.serverId == sid }
             self.allTeams.append(contentsOf: teams)
             self.saveCachedCloudProfile()
         }
     }
 
     public func acceptInvitation(_ inv: CloudIncomingInvitation) {
-        guard let token = accessToken else { return }
-        let origin = serverOrigin
+        let targetOrigin = inv.serverOrigin ?? serverOrigin
+        let token: String?
+        if let sid = inv.serverId, !sid.isEmpty {
+            token = loadVaultSecret(account: "linked:\(sid):access-token", namespace: "cloud")
+        } else {
+            token = accessToken
+        }
+        guard let token, !token.isEmpty else { return }
         Task {
             let ok = await Task.detached(priority: .userInitiated) {
-                NativeCloud.acceptInvitation(origin: origin, token: token, kind: inv.kind, id: inv.id)
+                NativeCloud.acceptInvitation(origin: targetOrigin, token: token, kind: inv.kind, id: inv.id)
             }.value
             if ok {
                 self.showToast("Joined \(inv.targetName)")
                 self.refreshCloudAccount()
             } else {
                 self.cloudError = "Failed to accept invitation"
+                self.showToast("Failed to accept invitation")
             }
         }
     }
 
     public func declineInvitation(_ inv: CloudIncomingInvitation) {
-        guard let token = accessToken else { return }
-        let origin = serverOrigin
+        let targetOrigin = inv.serverOrigin ?? serverOrigin
+        let token: String?
+        if let sid = inv.serverId, !sid.isEmpty {
+            token = loadVaultSecret(account: "linked:\(sid):access-token", namespace: "cloud")
+        } else {
+            token = accessToken
+        }
+        guard let token, !token.isEmpty else { return }
         Task {
             let ok = await Task.detached(priority: .userInitiated) {
-                NativeCloud.declineInvitation(origin: origin, token: token, kind: inv.kind, id: inv.id)
+                NativeCloud.declineInvitation(origin: targetOrigin, token: token, kind: inv.kind, id: inv.id)
             }.value
             if ok {
-                self.incomingInvitations.removeAll { $0.id == inv.id }
+                self.incomingInvitations.removeAll { $0.id == inv.id && $0.serverId == inv.serverId }
+                self.showToast("Declined invitation to \(inv.targetName)")
             }
         }
     }
 
     public func signOut() {
         pendingAutoSyncTask?.cancel()
+        for ls in linkedServers {
+            deleteVaultSecret(account: "linked:\(ls.id):access-token", namespace: "cloud")
+            deleteVaultSecret(account: "linked:\(ls.id):refresh-token", namespace: "cloud")
+        }
         accessToken = nil
         refreshToken = nil
         syncSessionExpired = false
@@ -2018,6 +2431,7 @@ public final class TermBaseAppState {
         allTeams = []
         incomingInvitations = []
         syncScopes = []
+        linkedServers = []
         selectedOrgId = nil
         lastRegisteredAccountId = nil
         activeVaultScope = "personal"

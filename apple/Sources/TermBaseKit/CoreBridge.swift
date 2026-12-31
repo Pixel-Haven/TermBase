@@ -843,7 +843,122 @@ public enum NativeCloud {
         return (acct, false, nil)
     }
 
-    public static func listOrgs(origin: String, token: String) -> [CloudOrgSummary] {
+    public static func probeServer(origin: String) -> ServerReachabilityInfo {
+        let raw = origin.withCString { cO in consumeCString(tb_cloud_probe_server_json(cO)) }
+        guard let dict = parseJSONDict(raw) else {
+            return ServerReachabilityInfo(
+                reachable: false,
+                origin: origin,
+                isPrivateOrUnreachable: true,
+                statusLabel: "Private / Unreachable",
+                detail: "Empty response from reachability probe"
+            )
+        }
+        return ServerReachabilityInfo(
+            reachable: (dict["reachable"] as? Bool) ?? false,
+            origin: (dict["origin"] as? String) ?? origin,
+            profile: dict["profile"] as? String,
+            version: dict["version"] as? String,
+            latencyMs: (dict["latency_ms"] as? NSNumber)?.uint64Value ?? 0,
+            isPrivateOrUnreachable: (dict["is_private_or_unreachable"] as? Bool) ?? !((dict["reachable"] as? Bool) ?? false),
+            statusLabel: (dict["status_label"] as? String) ?? "Unreachable",
+            detail: dict["detail"] as? String
+        )
+    }
+
+    public static func listLinkedServers(origin: String, token: String) -> [LinkedServerInfo] {
+        let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_list_linked_servers_json(cO, cT)) } }
+        guard let dict = parseJSONDict(raw), let arr = dict["linked_servers"] as? [[String: Any]] else { return [] }
+        return arr.compactMap { row in
+            guard let id = row["id"] as? String, let srvOrigin = row["origin"] as? String else { return nil }
+            let label = (row["label"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (URL(string: srvOrigin)?.host ?? srvOrigin)
+            let incPv = (row["include_personal_vault"] as? Bool) ?? false
+            return LinkedServerInfo(id: id, origin: srvOrigin, label: label, includePersonalVault: incPv)
+        }
+    }
+
+    public static func addLinkedServer(
+        origin: String,
+        token: String,
+        serverOrigin: String,
+        label: String,
+        includePersonalVault: Bool
+    ) -> Result<LinkedServerInfo, Error> {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                serverOrigin.withCString { cS in
+                    label.withCString { cL in
+                        consumeCString(tb_cloud_add_linked_server_json(cO, cT, cS, cL, includePersonalVault ? 1 : 0))
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) != false,
+              let id = dict["id"] as? String,
+              let savedOrigin = dict["origin"] as? String
+        else {
+            let msg = (parseJSONDict(raw)?["error"] as? String) ?? "Failed to save linked server"
+            return .failure(NSError(domain: "TermBase.Cloud", code: 4, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        let savedLabel = (dict["label"] as? String) ?? label
+        let incPv = (dict["include_personal_vault"] as? Bool) ?? includePersonalVault
+        return .success(LinkedServerInfo(id: id, origin: savedOrigin, label: savedLabel, includePersonalVault: incPv))
+    }
+
+    public static func updateLinkedServer(
+        origin: String,
+        token: String,
+        serverId: String,
+        label: String? = nil,
+        includePersonalVault: Bool? = nil
+    ) -> Result<LinkedServerInfo, Error> {
+        let incFlag: Int8 = includePersonalVault == nil ? -1 : (includePersonalVault! ? 1 : 0)
+        let raw: String? = origin.withCString { cO in
+            token.withCString { cT in
+                serverId.withCString { cId in
+                    if let lbl = label, !lbl.isEmpty {
+                        return lbl.withCString { cL in
+                            consumeCString(tb_cloud_update_linked_server_json(cO, cT, cId, cL, incFlag))
+                        }
+                    }
+                    return consumeCString(tb_cloud_update_linked_server_json(cO, cT, cId, nil, incFlag))
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) != false,
+              let id = dict["id"] as? String,
+              let savedOrigin = dict["origin"] as? String
+        else {
+            let msg = (parseJSONDict(raw)?["error"] as? String) ?? "Failed to update linked server"
+            return .failure(NSError(domain: "TermBase.Cloud", code: 5, userInfo: [NSLocalizedDescriptionKey: msg]))
+        }
+        return .success(LinkedServerInfo(
+            id: id,
+            origin: savedOrigin,
+            label: (dict["label"] as? String) ?? savedOrigin,
+            includePersonalVault: (dict["include_personal_vault"] as? Bool) ?? false
+        ))
+    }
+
+    public static func deleteLinkedServer(origin: String, token: String, serverId: String) -> Bool {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                serverId.withCString { cId in
+                    consumeCString(tb_cloud_delete_linked_server_json(cO, cT, cId))
+                }
+            }
+        }
+        return (parseJSONDict(raw)?["ok"] as? Bool) == true
+    }
+
+    public static func listOrgs(
+        origin: String,
+        token: String,
+        serverId: String? = nil,
+        serverLabel: String? = nil
+    ) -> [CloudOrgSummary] {
         let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_list_orgs_json(cO, cT)) } }
         guard let dict = parseJSONDict(raw),
               let arr = (dict["organizations"] as? [[String: Any]]) ?? (dict["orgs"] as? [[String: Any]])
@@ -855,12 +970,21 @@ public enum NativeCloud {
                 id: id,
                 name: name,
                 slug: (row["slug"] as? String) ?? "",
-                role: role
+                role: role,
+                serverId: serverId,
+                serverLabel: serverLabel,
+                serverOrigin: serverId == nil ? nil : origin
             )
         }
     }
 
-    public static func listTeams(origin: String, token: String, orgId: String) -> [CloudTeamSummary] {
+    public static func listTeams(
+        origin: String,
+        token: String,
+        orgId: String,
+        serverId: String? = nil,
+        serverLabel: String? = nil
+    ) -> [CloudTeamSummary] {
         let raw = origin.withCString { cO in
             token.withCString { cT in
                 orgId.withCString { cId in
@@ -877,12 +1001,20 @@ public enum NativeCloud {
                 name: name,
                 parentTeamId: row["parent_team_id"] as? String,
                 organizationId: orgId,
-                role: role
+                role: role,
+                serverId: serverId,
+                serverLabel: serverLabel,
+                serverOrigin: serverId == nil ? nil : origin
             )
         }
     }
 
-    public static func listInvitations(origin: String, token: String) -> [CloudIncomingInvitation] {
+    public static func listInvitations(
+        origin: String,
+        token: String,
+        serverId: String? = nil,
+        serverLabel: String? = nil
+    ) -> [CloudIncomingInvitation] {
         let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_list_invitations_json(cO, cT)) } }
         guard let dict = parseJSONDict(raw), let arr = dict["invitations"] as? [[String: Any]] else { return [] }
         return arr.compactMap { row in
@@ -903,7 +1035,10 @@ public enum NativeCloud {
                 kind: kind,
                 targetName: targetName,
                 role: (row["role"] as? String) ?? "member",
-                email: email
+                email: email,
+                serverId: serverId,
+                serverLabel: serverLabel,
+                serverOrigin: serverId == nil ? nil : origin
             )
         }
     }
@@ -935,21 +1070,33 @@ public enum NativeCloud {
         return (parseJSONDict(raw)?["ok"] as? Bool) == true
     }
 
-    public static func listSyncScopes(origin: String, token: String) -> [CloudSyncScopeInfo] {
+    public static func listSyncScopes(
+        origin: String,
+        token: String,
+        serverId: String? = nil
+    ) -> [CloudSyncScopeInfo] {
         let raw = origin.withCString { cO in token.withCString { cT in consumeCString(tb_cloud_list_sync_scopes_json(cO, cT)) } }
         guard let dict = parseJSONDict(raw), let arr = dict["scopes"] as? [[String: Any]] else { return [] }
         return arr.compactMap { row in
-            guard let scope = row["scope"] as? String else { return nil }
+            guard let wire = row["scope"] as? String else { return nil }
+            let localScope = serverId.flatMap { $0.isEmpty ? nil : "server:\($0)::\(wire)" } ?? wire
             let epoch = (row["epoch"] as? NSNumber)?.int64Value ?? 1
             let horizon = (row["horizon"] as? NSNumber)?.int64Value ?? 0
             let stopped = (row["stopped"] as? Bool) ?? false
+            let displayName = (row["display_name"] as? String)
+                ?? (row["organization_name"] as? String)
+                ?? (row["name"] as? String)
+                ?? wire
             return CloudSyncScopeInfo(
-                scope: scope,
-                name: (row["name"] as? String) ?? scope,
+                scope: localScope,
+                name: displayName,
                 role: (row["role"] as? String) ?? "member",
                 epoch: epoch,
                 horizon: horizon,
-                stopped: stopped
+                stopped: stopped,
+                wireScope: wire,
+                serverId: serverId,
+                serverOrigin: serverId == nil ? nil : origin
             )
         }
     }

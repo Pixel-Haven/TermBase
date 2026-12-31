@@ -85,6 +85,17 @@ public sealed partial class MainWindow : Window
     private readonly List<CloudTeamRecord> _teams = new();
     private readonly List<CloudScopeRecord> _syncScopes = new();
     private readonly List<CloudInvitationRecord> _invitations = new();
+    private readonly List<LinkedServerRecord> _linkedServers = new();
+
+    private string PrimaryServerDisplayName
+    {
+        get
+        {
+            if (string.Equals(_serverOrigin.TrimEnd('/'), "https://api.termbase.app", StringComparison.OrdinalIgnoreCase))
+                return "TermBase Cloud";
+            return Uri.TryCreate(_serverOrigin, UriKind.Absolute, out var u) ? u.Host : _serverOrigin;
+        }
+    }
 
     private bool _uiReady;
     private ThemePalette CurrentPalette => ThemePalette.ForMode(_isDarkTheme);
@@ -816,6 +827,7 @@ public sealed partial class MainWindow : Window
                     _autoCheckUpdates = cache.AutoCheckUpdates;
                     if (cache.Orgs is not null) { _orgs.Clear(); _orgs.AddRange(cache.Orgs); }
                     if (cache.Teams is not null) { _teams.Clear(); _teams.AddRange(cache.Teams); }
+                    if (cache.LinkedServers is not null) { _linkedServers.Clear(); _linkedServers.AddRange(cache.LinkedServers); }
                 }
             }
             _accessToken = GetVaultSecret("cloud", "oauth-access-token");
@@ -828,7 +840,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            var cache = new CloudUiCache(_serverOrigin, _cachedAccountEmail, _orgs.ToList(), _teams.ToList(), null, _autoCheckUpdates);
+            var cache = new CloudUiCache(_serverOrigin, _cachedAccountEmail, _orgs.ToList(), _teams.ToList(), null, _autoCheckUpdates, _linkedServers.ToList());
             File.WriteAllText(Path.Combine(AppDataDir(), "cloud_ui_cache.json"), JsonSerializer.Serialize(cache));
         }
         catch { }
@@ -879,6 +891,11 @@ public sealed partial class MainWindow : Window
 
     private void SignOutAccount()
     {
+        foreach (var ls in _linkedServers)
+        {
+            DeleteVaultSecret("cloud", $"linked:{ls.Id}:access-token");
+            DeleteVaultSecret("cloud", $"linked:{ls.Id}:refresh-token");
+        }
         _accessToken = null;
         _refreshToken = null;
         _cachedAccountEmail = "";
@@ -889,6 +906,7 @@ public sealed partial class MainWindow : Window
         _teams.Clear();
         _invitations.Clear();
         _syncScopes.Clear();
+        _linkedServers.Clear();
         _activeVaultScope = "personal";
         DeleteVaultSecret("cloud", "oauth-access-token");
         DeleteVaultSecret("cloud", "oauth-refresh-token");
@@ -906,16 +924,77 @@ public sealed partial class MainWindow : Window
         _suppressVaultSelectorEvent = true;
         try
         {
+            var p = CurrentPalette;
             VaultScopeSelector.Items.Clear();
             VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "All Vaults", Tag = "all" });
+
+            // Group 1: Primary Server (owns Personal Vault, AI & OTA)
+            VaultScopeSelector.Items.Add(new ComboBoxItem
+            {
+                Content = $"— {PrimaryServerDisplayName} (Primary) —",
+                Tag = "hdr:primary",
+                IsEnabled = false,
+                Foreground = PureNeutralTokens.Brush(p.Subtle),
+                FontSize = 10.5,
+            });
             VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "Personal Vault", Tag = "personal" });
-            foreach (var o in _orgs) VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"{o.Name} ({o.Role})", Tag = $"org:{o.Id}" });
-            foreach (var t in _teams) VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"Team · {t.Name}", Tag = $"team:{t.Id}" });
+            foreach (var o in _orgs.Where(x => string.IsNullOrEmpty(x.ServerId)))
+            {
+                VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"{o.Name} ({o.Role})", Tag = o.VaultScope });
+                foreach (var t in _teams.Where(x => string.IsNullOrEmpty(x.ServerId) && x.OrgId == o.Id))
+                    VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"  ↳ {t.Name}", Tag = t.VaultScope });
+            }
+
+            // Group 2..N: Account-Synced Self-Hosted Servers
+            foreach (var srv in _linkedServers)
+            {
+                var st = srv.Reachable ? (srv.SignedIn ? "Online" : "Sign in") : srv.ReachabilityLabel;
+                VaultScopeSelector.Items.Add(new ComboBoxItem
+                {
+                    Content = $"— {srv.Label} ({st}) —",
+                    Tag = $"hdr:{srv.Id}",
+                    IsEnabled = false,
+                    Foreground = PureNeutralTokens.Brush(srv.Reachable && srv.SignedIn ? p.BrandEmerald : "#D97706"),
+                    FontSize = 10.5,
+                });
+                if (!srv.Reachable)
+                {
+                    VaultScopeSelector.Items.Add(new ComboBoxItem
+                    {
+                        Content = "  Private / VPN required",
+                        Tag = $"hdr:priv:{srv.Id}",
+                        IsEnabled = false,
+                        Foreground = PureNeutralTokens.Brush("#D97706"),
+                        FontSize = 10.5,
+                    });
+                }
+                else if (!srv.SignedIn)
+                {
+                    VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"  Sign in to {srv.Label}…", Tag = $"signin:{srv.Id}" });
+                }
+
+                if (srv.IncludePersonalVault && srv.SignedIn)
+                {
+                    VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"Personal Vault ({srv.Label})", Tag = srv.ScopedVaultId("personal") });
+                }
+                foreach (var o in _orgs.Where(x => x.ServerId == srv.Id))
+                {
+                    VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"{o.Name} ({o.Role})", Tag = o.VaultScope });
+                    foreach (var t in _teams.Where(x => x.ServerId == srv.Id && x.OrgId == o.Id))
+                        VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"  ↳ {t.Name}", Tag = t.VaultScope });
+                }
+            }
+
+            VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "+ Connect Self-Hosted Server…", Tag = "connect-server" });
             VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "Manage Orgs & Teams…", Tag = "manage" });
-            var match = 1;
+            var match = 2; // Personal Vault default
             for (var i = 0; i < VaultScopeSelector.Items.Count; i++)
             {
-                if (VaultScopeSelector.Items[i] is ComboBoxItem ci && (ci.Tag as string) == _activeVaultScope) { match = i; break; }
+                if (VaultScopeSelector.Items[i] is ComboBoxItem ci && ci.IsEnabled && (ci.Tag as string) == _activeVaultScope)
+                {
+                    match = i;
+                    break;
+                }
             }
             VaultScopeSelector.SelectedIndex = match;
         }
@@ -976,6 +1055,7 @@ public sealed partial class MainWindow : Window
             var teams = new List<CloudTeamRecord>();
             var invites = new List<CloudInvitationRecord>();
             var scopes = new List<CloudScopeRecord>();
+            var linkedServers = new List<LinkedServerRecord>();
             var pulledGroups = new List<JsonObject>();
             var pulledHosts = new List<JsonObject>();
             var deletedGroupIds = new HashSet<string>(StringComparer.Ordinal);
@@ -1015,6 +1095,271 @@ public sealed partial class MainWindow : Window
                 }
             }
 
+            // Parse local groups & hosts for push across primary & all linked servers
+            var localDoc = JsonNode.Parse(localVaultJson) as JsonObject ?? new JsonObject();
+            var localGroups = localDoc["groups"] as JsonArray ?? new JsonArray();
+            var localHosts = localDoc["hosts"] as JsonArray ?? new JsonArray();
+
+            void SyncServerWorkspace(string srvOrigin, string srvToken, string? serverId, string? serverLabel, bool includePersonalVault)
+            {
+                // Orgs
+                var serverOrgs = new List<CloudOrgRecord>();
+                var orgsRaw = NativeBridge.ConsumeString(NativeBridge.CloudListOrgsJson(srvOrigin, srvToken));
+                if (!string.IsNullOrWhiteSpace(orgsRaw))
+                {
+                    try
+                    {
+                        using var od = JsonDocument.Parse(orgsRaw);
+                        if ((od.RootElement.TryGetProperty("organizations", out var arr) || od.RootElement.TryGetProperty("orgs", out arr)) && arr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var r in arr.EnumerateArray())
+                            {
+                                var oid = GetStr(r, "id");
+                                var oname = GetStr(r, "name");
+                                if (string.IsNullOrEmpty(oid) || string.IsNullOrEmpty(oname)) continue;
+                                var orole = GetStr(r, "caller_role", GetStr(r, "role", "member"));
+                                var rec = new CloudOrgRecord(oid, oname, GetStr(r, "slug"), orole, serverId, serverLabel, serverId is null ? null : srvOrigin);
+                                serverOrgs.Add(rec);
+                                orgs.Add(rec);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                // Teams per org
+                foreach (var o in serverOrgs)
+                {
+                    var detRaw = NativeBridge.ConsumeString(NativeBridge.CloudGetOrgJson(srvOrigin, srvToken, o.Id));
+                    if (string.IsNullOrWhiteSpace(detRaw)) continue;
+                    try
+                    {
+                        using var dd = JsonDocument.Parse(detRaw);
+                        if (dd.RootElement.TryGetProperty("teams", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var t in tArr.EnumerateArray())
+                            {
+                                var tid = GetStr(t, "id");
+                                var tname = GetStr(t, "name");
+                                if (string.IsNullOrEmpty(tid) || string.IsNullOrEmpty(tname)) continue;
+                                var pid = t.TryGetProperty("parent_team_id", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
+                                teams.Add(new CloudTeamRecord(tid, o.Id, pid, tname, GetStr(t, "caller_role", GetStr(t, "role", "member")), serverId, serverLabel, serverId is null ? null : srvOrigin));
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                // Incoming Invitations
+                var invRaw = NativeBridge.ConsumeString(NativeBridge.CloudListInvitationsJson(srvOrigin, srvToken));
+                if (!string.IsNullOrWhiteSpace(invRaw))
+                {
+                    try
+                    {
+                        using var idoc = JsonDocument.Parse(invRaw);
+                        if (idoc.RootElement.TryGetProperty("invitations", out var iArr) && iArr.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var r in iArr.EnumerateArray())
+                            {
+                                var iid = GetStr(r, "id");
+                                if (string.IsNullOrEmpty(iid)) continue;
+                                var tName = GetStr(r, "team_name");
+                                if (string.IsNullOrEmpty(tName)) tName = GetStr(r, "organization_name");
+                                if (string.IsNullOrEmpty(tName)) tName = GetStr(r, "target_name", GetStr(r, "org_name", "Vault"));
+                                invites.Add(new CloudInvitationRecord(
+                                    iid,
+                                    GetStr(r, "kind", "org"),
+                                    tName,
+                                    GetStr(r, "role", "member"),
+                                    GetStr(r, "inviter_email", ""),
+                                    serverId,
+                                    serverLabel,
+                                    serverId is null ? null : srvOrigin));
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                // Device registration (origin-keyed)
+                var devKeyAccount = $"device-identity:{srvOrigin}";
+                var devJson = GetVaultSecret("cloud", devKeyAccount);
+                if (string.IsNullOrWhiteSpace(devJson))
+                {
+                    devJson = NativeBridge.ConsumeString(NativeBridge.CloudGenerateDeviceKeysJson());
+                    if (!string.IsNullOrWhiteSpace(devJson)) SetVaultSecret("cloud", devKeyAccount, devJson);
+                }
+                string? dskSeedB64 = null;
+                if (!string.IsNullOrWhiteSpace(devJson))
+                {
+                    try
+                    {
+                        using var ddoc = JsonDocument.Parse(devJson);
+                        var dr = ddoc.RootElement;
+                        dskSeedB64 = GetStr(dr, "dsk_seed_b64");
+                        var reg = new JsonObject
+                        {
+                            ["machine_id_hash"] = GetStr(dr, "machine_id_hash"),
+                            ["install_id"] = GetStr(dr, "install_id"),
+                            ["platform"] = "windows",
+                            ["name"] = Environment.MachineName,
+                            ["app_version"] = AppVersion,
+                            ["os_version"] = $"Windows {Environment.OSVersion.Version}",
+                            ["key_device_id"] = GetStr(dr, "key_device_id"),
+                            ["dsk_public_key_b64"] = GetStr(dr, "dsk_public_key_b64", GetStr(dr, "dsk_pub_b64")),
+                            ["dek_public_key_b64"] = GetStr(dr, "dek_public_key_b64", GetStr(dr, "dek_pub_b64")),
+                        };
+                        _ = NativeBridge.ConsumeString(NativeBridge.CloudRegisterDeviceJson(srvOrigin, srvToken, reg.ToJsonString()));
+                    }
+                    catch { }
+                }
+
+                // Sync scopes pull + push (mapping wireScope <-> localScope cleanly)
+                var scopesRaw = NativeBridge.ConsumeString(NativeBridge.CloudListSyncScopesJson(srvOrigin, srvToken));
+                if (string.IsNullOrWhiteSpace(scopesRaw)) return;
+                try
+                {
+                    using var sdoc = JsonDocument.Parse(scopesRaw);
+                    if (!sdoc.RootElement.TryGetProperty("scopes", out var scArr) || scArr.ValueKind != JsonValueKind.Array) return;
+                    foreach (var sRow in scArr.EnumerateArray())
+                    {
+                        var wireScope = GetStr(sRow, "scope");
+                        if (string.IsNullOrEmpty(wireScope)) continue;
+                        if (!string.IsNullOrEmpty(serverId) && !includePersonalVault && wireScope == "personal") continue;
+
+                        var localScope = string.IsNullOrEmpty(serverId) ? wireScope : $"server:{serverId}::{wireScope}";
+                        var role = GetStr(sRow, "role", "member");
+                        var epoch = sRow.TryGetProperty("epoch", out var epEl) ? epEl.GetInt64() : 1;
+                        var horizon = sRow.TryGetProperty("horizon", out var hEl) ? hEl.GetInt64() : 0;
+                        var stopped = sRow.TryGetProperty("stopped", out var stEl) && stEl.GetBoolean();
+                        scopes.Add(new CloudScopeRecord(localScope, role, epoch, horizon, stopped, wireScope, serverId, serverId is null ? null : srvOrigin));
+                        if (stopped) continue;
+
+                        var serverVersions = new Dictionary<string, long>(StringComparer.Ordinal);
+                        string? cursor = null;
+                        for (var pageIdx = 0; pageIdx < 20; pageIdx++)
+                        {
+                            var pullRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPullJson(srvOrigin, srvToken, wireScope, cursor));
+                            if (string.IsNullOrWhiteSpace(pullRaw)) break;
+                            try
+                            {
+                                using var pdoc = JsonDocument.Parse(pullRaw);
+                                var pr = pdoc.RootElement;
+                                if (pr.TryGetProperty("records", out var recs) && recs.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var rec in recs.EnumerateArray())
+                                    {
+                                        var kind = GetStr(rec, "kind");
+                                        var rid = GetStr(rec, "record_id");
+                                        if (string.IsNullOrEmpty(kind) || string.IsNullOrEmpty(rid)) continue;
+                                        var ver = rec.TryGetProperty("version", out var vEl) && vEl.TryGetInt64(out var vl) ? vl : 0;
+                                        serverVersions[$"{kind}|{rid}"] = ver;
+                                        var deleted = rec.TryGetProperty("deleted", out var delEl) && delEl.ValueKind == JsonValueKind.True;
+                                        if (deleted)
+                                        {
+                                            if (kind == "group") deletedGroupIds.Add(rid);
+                                            else if (kind == "host") deletedHostIds.Add(rid);
+                                            continue;
+                                        }
+                                        if (!rec.TryGetProperty("fields", out var fieldsEl) || fieldsEl.ValueKind != JsonValueKind.Object) continue;
+                                        if (JsonNode.Parse(fieldsEl.GetRawText()) is not JsonObject obj) continue;
+                                        obj["id"] = rid;
+                                        obj["vault_id"] = localScope;
+                                        if (kind == "group")
+                                        {
+                                            pulledGroups.Add(obj);
+                                            pulledCount++;
+                                        }
+                                        else if (kind == "host")
+                                        {
+                                            pulledHosts.Add(obj);
+                                            pulledCount++;
+                                        }
+                                    }
+                                }
+                                var hasMore = pr.TryGetProperty("has_more", out var hmEl) && hmEl.ValueKind == JsonValueKind.True;
+                                string? nextCur = null;
+                                if (pr.TryGetProperty("cursor", out var curEl) && curEl.ValueKind == JsonValueKind.String) nextCur = curEl.GetString();
+                                else if (pr.TryGetProperty("next_cursor", out var ncEl) && ncEl.ValueKind == JsonValueKind.String) nextCur = ncEl.GetString();
+                                if (!hasMore || string.IsNullOrWhiteSpace(nextCur) || nextCur == cursor) break;
+                                cursor = nextCur;
+                            }
+                            catch { break; }
+                        }
+
+                        if (string.Equals(role, "readonly", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(dskSeedB64))
+                            continue;
+
+                        var changes = new JsonArray();
+                        foreach (var gn in localGroups)
+                        {
+                            if (gn is not JsonObject g) continue;
+                            var gv = g["vault_id"]?.GetValue<string>();
+                            if ((string.IsNullOrWhiteSpace(gv) ? "personal" : gv) != localScope) continue;
+                            var gid = g["id"]?.GetValue<string>() ?? "";
+                            if (string.IsNullOrEmpty(gid) || deletedGroupIds.Contains(gid)) continue;
+                            var patch = g.DeepClone() as JsonObject;
+                            if (patch is null) continue;
+                            patch.Remove("id");
+                            patch["vault_id"] = wireScope;
+                            serverVersions.TryGetValue($"group|{gid}", out var baseVer);
+                            changes.Add(new JsonObject
+                            {
+                                ["kind"] = "group",
+                                ["record_id"] = gid,
+                                ["base_version"] = baseVer,
+                                ["op"] = "merge_patch",
+                                ["patch"] = patch,
+                            });
+                        }
+                        foreach (var hn in localHosts)
+                        {
+                            if (hn is not JsonObject h) continue;
+                            if (string.Equals(h["protocol"]?.GetValue<string>(), "local_pty", StringComparison.OrdinalIgnoreCase)) continue;
+                            var hv = h["vault_id"]?.GetValue<string>();
+                            if ((string.IsNullOrWhiteSpace(hv) ? "personal" : hv) != localScope) continue;
+                            var hid = h["id"]?.GetValue<string>() ?? "";
+                            if (string.IsNullOrEmpty(hid) || deletedHostIds.Contains(hid)) continue;
+                            var patch = h.DeepClone() as JsonObject;
+                            if (patch is null) continue;
+                            patch.Remove("id");
+                            patch["vault_id"] = wireScope;
+                            patch.Remove("pre_connect_hook");
+                            patch.Remove("post_disconnect_hook");
+                            serverVersions.TryGetValue($"host|{hid}", out var baseVer);
+                            changes.Add(new JsonObject
+                            {
+                                ["kind"] = "host",
+                                ["record_id"] = hid,
+                                ["base_version"] = baseVer,
+                                ["op"] = "merge_patch",
+                                ["patch"] = patch,
+                            });
+                        }
+
+                        if (changes.Count > 0)
+                        {
+                            var pushBody = new JsonObject { ["epoch"] = epoch, ["changes"] = changes };
+                            var pushRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPushJson(srvOrigin, srvToken, dskSeedB64, wireScope, pushBody.ToJsonString()));
+                            if (!string.IsNullOrWhiteSpace(pushRaw))
+                            {
+                                try
+                                {
+                                    using var pushDoc = JsonDocument.Parse(pushRaw);
+                                    if (pushDoc.RootElement.TryGetProperty("results", out var resArr) && resArr.ValueKind == JsonValueKind.Array)
+                                    {
+                                        foreach (var rr in resArr.EnumerateArray())
+                                            if (GetStr(rr, "status") == "applied") pushedCount++;
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
             var meCheck = ParseMe(NativeBridge.ConsumeString(NativeBridge.CloudGetMeJson(origin, token)));
 
             // If 1-hour access token expired, transparently rotate the 30-day refresh_token and retry!
@@ -1048,265 +1393,108 @@ public sealed partial class MainWindow : Window
 
             if (!meCheck.ok)
             {
-                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
+                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
             }
             email = meCheck.email;
 
-            // Orgs
-            var orgsRaw = NativeBridge.ConsumeString(NativeBridge.CloudListOrgsJson(origin, token));
-            if (!string.IsNullOrWhiteSpace(orgsRaw))
+            // 1. Sync Primary Server (Personal Vault + Orgs + Teams + Invitations)
+            SyncServerWorkspace(origin, token, null, null, true);
+
+            // 2. Fetch account-synced self-hosted servers from Primary, probe reachability, and reconcile each!
+            var lsRaw = NativeBridge.ConsumeString(NativeBridge.CloudListLinkedServersJson(origin, token));
+            if (!string.IsNullOrWhiteSpace(lsRaw))
             {
                 try
                 {
-                    using var od = JsonDocument.Parse(orgsRaw);
-                    if ((od.RootElement.TryGetProperty("organizations", out var arr) || od.RootElement.TryGetProperty("orgs", out arr)) && arr.ValueKind == JsonValueKind.Array)
+                    using var lsDoc = JsonDocument.Parse(lsRaw);
+                    if (lsDoc.RootElement.TryGetProperty("linked_servers", out var lsArr) && lsArr.ValueKind == JsonValueKind.Array)
                     {
-                        foreach (var r in arr.EnumerateArray())
+                        foreach (var row in lsArr.EnumerateArray())
                         {
-                            var oid = GetStr(r, "id");
-                            var oname = GetStr(r, "name");
-                            if (string.IsNullOrEmpty(oid) || string.IsNullOrEmpty(oname)) continue;
-                            var orole = GetStr(r, "caller_role", GetStr(r, "role", "member"));
-                            orgs.Add(new CloudOrgRecord(oid, oname, GetStr(r, "slug"), orole));
-                        }
-                    }
-                }
-                catch { }
-            }
+                            var sid = GetStr(row, "id");
+                            var sOrigin = GetStr(row, "origin");
+                            if (string.IsNullOrEmpty(sid) || string.IsNullOrEmpty(sOrigin)) continue;
+                            var sLabel = GetStr(row, "label", Uri.TryCreate(sOrigin, UriKind.Absolute, out var su) ? su.Host : sOrigin);
+                            var incPv = row.TryGetProperty("include_personal_vault", out var ipvEl) && ipvEl.ValueKind == JsonValueKind.True;
 
-            // Teams per org
-            foreach (var o in orgs)
-            {
-                var detRaw = NativeBridge.ConsumeString(NativeBridge.CloudGetOrgJson(origin, token, o.Id));
-                if (string.IsNullOrWhiteSpace(detRaw)) continue;
-                try
-                {
-                    using var dd = JsonDocument.Parse(detRaw);
-                    if (dd.RootElement.TryGetProperty("teams", out var tArr) && tArr.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var t in tArr.EnumerateArray())
-                        {
-                            var tid = GetStr(t, "id");
-                            var tname = GetStr(t, "name");
-                            if (string.IsNullOrEmpty(tid) || string.IsNullOrEmpty(tname)) continue;
-                            var pid = t.TryGetProperty("parent_team_id", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
-                            teams.Add(new CloudTeamRecord(tid, o.Id, pid, tname, GetStr(t, "caller_role", GetStr(t, "role", "member"))));
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // Incoming Invitations
-            var invRaw = NativeBridge.ConsumeString(NativeBridge.CloudListInvitationsJson(origin, token));
-            if (!string.IsNullOrWhiteSpace(invRaw))
-            {
-                try
-                {
-                    using var idoc = JsonDocument.Parse(invRaw);
-                    if (idoc.RootElement.TryGetProperty("invitations", out var iArr) && iArr.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var r in iArr.EnumerateArray())
-                        {
-                            var iid = GetStr(r, "id");
-                            if (string.IsNullOrEmpty(iid)) continue;
-                            invites.Add(new CloudInvitationRecord(
-                                iid,
-                                GetStr(r, "kind", "org"),
-                                GetStr(r, "target_name", GetStr(r, "org_name", "Vault")),
-                                GetStr(r, "role", "member"),
-                                GetStr(r, "inviter_email", "")));
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // Device registration (exact server schema matching macOS & Linux 1:1)
-            var devKeyAccount = $"device-identity:{origin}";
-            var devJson = GetVaultSecret("cloud", devKeyAccount);
-            if (string.IsNullOrWhiteSpace(devJson))
-            {
-                devJson = NativeBridge.ConsumeString(NativeBridge.CloudGenerateDeviceKeysJson());
-                if (!string.IsNullOrWhiteSpace(devJson)) SetVaultSecret("cloud", devKeyAccount, devJson);
-            }
-            string? dskSeedB64 = null;
-            if (!string.IsNullOrWhiteSpace(devJson))
-            {
-                try
-                {
-                    using var ddoc = JsonDocument.Parse(devJson);
-                    var dr = ddoc.RootElement;
-                    dskSeedB64 = GetStr(dr, "dsk_seed_b64");
-                    var reg = new JsonObject
-                    {
-                        ["machine_id_hash"] = GetStr(dr, "machine_id_hash"),
-                        ["install_id"] = GetStr(dr, "install_id"),
-                        ["platform"] = "windows",
-                        ["name"] = Environment.MachineName,
-                        ["app_version"] = AppVersion,
-                        ["os_version"] = $"Windows {Environment.OSVersion.Version}",
-                        ["key_device_id"] = GetStr(dr, "key_device_id"),
-                        ["dsk_public_key_b64"] = GetStr(dr, "dsk_public_key_b64", GetStr(dr, "dsk_pub_b64")),
-                        ["dek_public_key_b64"] = GetStr(dr, "dek_public_key_b64", GetStr(dr, "dek_pub_b64")),
-                    };
-                    _ = NativeBridge.ConsumeString(NativeBridge.CloudRegisterDeviceJson(origin, token, reg.ToJsonString()));
-                }
-                catch { }
-            }
-
-            // Parse local groups & hosts for push
-            var localDoc = JsonNode.Parse(localVaultJson) as JsonObject ?? new JsonObject();
-            var localGroups = localDoc["groups"] as JsonArray ?? new JsonArray();
-            var localHosts = localDoc["hosts"] as JsonArray ?? new JsonArray();
-
-            // List sync scopes and perform REAL pull + push across Personal, Org, and Team vaults!
-            var scopesRaw = NativeBridge.ConsumeString(NativeBridge.CloudListSyncScopesJson(origin, token));
-            if (!string.IsNullOrWhiteSpace(scopesRaw))
-            {
-                try
-                {
-                    using var sdoc = JsonDocument.Parse(scopesRaw);
-                    if (sdoc.RootElement.TryGetProperty("scopes", out var scArr) && scArr.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var sRow in scArr.EnumerateArray())
-                        {
-                            var sc = GetStr(sRow, "scope");
-                            if (string.IsNullOrEmpty(sc)) continue;
-                            var role = GetStr(sRow, "role", "member");
-                            var epoch = sRow.TryGetProperty("epoch", out var epEl) ? epEl.GetInt64() : 1;
-                            var horizon = sRow.TryGetProperty("horizon", out var hEl) ? hEl.GetInt64() : 0;
-                            var stopped = sRow.TryGetProperty("stopped", out var stEl) && stEl.GetBoolean();
-                            scopes.Add(new CloudScopeRecord(sc, role, epoch, horizon, stopped));
-                            if (stopped) continue;
-
-                            // 1. Pull remote records for this scope (paginating via cursor if present)
-                            var serverVersions = new Dictionary<string, long>(StringComparer.Ordinal);
-                            string? cursor = null;
-                            for (var pageIdx = 0; pageIdx < 20; pageIdx++)
+                            // Probe reachability (4s fast timeout for private/VPN/LAN detection)
+                            var reachable = false;
+                            var isPrivate = true;
+                            var statusLabel = "Private / Unreachable";
+                            string? detail = null;
+                            var probeRaw = NativeBridge.ConsumeString(NativeBridge.CloudProbeServerJson(sOrigin));
+                            if (!string.IsNullOrWhiteSpace(probeRaw))
                             {
-                                var pullRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPullJson(origin, token, sc, cursor));
-                                if (string.IsNullOrWhiteSpace(pullRaw)) break;
                                 try
                                 {
-                                    using var pdoc = JsonDocument.Parse(pullRaw);
-                                    var pr = pdoc.RootElement;
-                                    if (pr.TryGetProperty("records", out var recs) && recs.ValueKind == JsonValueKind.Array)
-                                    {
-                                        foreach (var rec in recs.EnumerateArray())
-                                        {
-                                            var kind = GetStr(rec, "kind");
-                                            var rid = GetStr(rec, "record_id");
-                                            if (string.IsNullOrEmpty(kind) || string.IsNullOrEmpty(rid)) continue;
-                                            var ver = rec.TryGetProperty("version", out var vEl) && vEl.TryGetInt64(out var vl) ? vl : 0;
-                                            serverVersions[$"{kind}|{rid}"] = ver;
-                                            var deleted = rec.TryGetProperty("deleted", out var delEl) && delEl.ValueKind == JsonValueKind.True;
-                                            if (deleted)
-                                            {
-                                                if (kind == "group") deletedGroupIds.Add(rid);
-                                                else if (kind == "host") deletedHostIds.Add(rid);
-                                                continue;
-                                            }
-                                            if (!rec.TryGetProperty("fields", out var fieldsEl) || fieldsEl.ValueKind != JsonValueKind.Object) continue;
-                                            if (JsonNode.Parse(fieldsEl.GetRawText()) is not JsonObject obj) continue;
-                                            obj["id"] = rid;
-                                            obj["vault_id"] = sc;
-                                            if (kind == "group")
-                                            {
-                                                pulledGroups.Add(obj);
-                                                pulledCount++;
-                                            }
-                                            else if (kind == "host")
-                                            {
-                                                pulledHosts.Add(obj);
-                                                pulledCount++;
-                                            }
-                                        }
-                                    }
-                                    var hasMore = pr.TryGetProperty("has_more", out var hmEl) && hmEl.ValueKind == JsonValueKind.True;
-                                    string? nextCur = null;
-                                    if (pr.TryGetProperty("cursor", out var curEl) && curEl.ValueKind == JsonValueKind.String) nextCur = curEl.GetString();
-                                    else if (pr.TryGetProperty("next_cursor", out var ncEl) && ncEl.ValueKind == JsonValueKind.String) nextCur = ncEl.GetString();
-                                    if (!hasMore || string.IsNullOrWhiteSpace(nextCur) || nextCur == cursor) break;
-                                    cursor = nextCur;
+                                    using var prDoc = JsonDocument.Parse(probeRaw);
+                                    var pr = prDoc.RootElement;
+                                    reachable = pr.TryGetProperty("reachable", out var rEl) && rEl.ValueKind == JsonValueKind.True;
+                                    isPrivate = pr.TryGetProperty("is_private_or_unreachable", out var pEl) ? pEl.ValueKind == JsonValueKind.True : !reachable;
+                                    statusLabel = GetStr(pr, "status_label", reachable ? "Online" : "Private / Unreachable");
+                                    detail = pr.TryGetProperty("detail", out var dEl) && dEl.ValueKind == JsonValueKind.String ? dEl.GetString() : null;
                                 }
-                                catch { break; }
+                                catch { }
                             }
 
-                            // 2. Push local records belonging to this writable scope
-                            if (string.Equals(role, "readonly", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(dskSeedB64))
+                            var lsAccessKey = $"linked:{sid}:access-token";
+                            var lsRefreshKey = $"linked:{sid}:refresh-token";
+                            var lsTok = GetVaultSecret("cloud", lsAccessKey);
+                            var lsRef = GetVaultSecret("cloud", lsRefreshKey);
+
+                            if (!reachable)
+                            {
+                                linkedServers.Add(new LinkedServerRecord(sid, sOrigin, sLabel, incPv, false, isPrivate, statusLabel, detail, !string.IsNullOrWhiteSpace(lsTok), null, false));
                                 continue;
-
-                            var changes = new JsonArray();
-                            foreach (var gn in localGroups)
-                            {
-                                if (gn is not JsonObject g) continue;
-                                var gv = g["vault_id"]?.GetValue<string>();
-                                if ((string.IsNullOrWhiteSpace(gv) ? "personal" : gv) != sc) continue;
-                                var gid = g["id"]?.GetValue<string>() ?? "";
-                                if (string.IsNullOrEmpty(gid) || deletedGroupIds.Contains(gid)) continue;
-                                var patch = g.DeepClone() as JsonObject;
-                                if (patch is null) continue;
-                                patch.Remove("id");
-                                serverVersions.TryGetValue($"group|{gid}", out var baseVer);
-                                changes.Add(new JsonObject
-                                {
-                                    ["kind"] = "group",
-                                    ["record_id"] = gid,
-                                    ["base_version"] = baseVer,
-                                    ["op"] = "merge_patch",
-                                    ["patch"] = patch,
-                                });
                             }
-                            foreach (var hn in localHosts)
+                            if (string.IsNullOrWhiteSpace(lsTok))
                             {
-                                if (hn is not JsonObject h) continue;
-                                if (string.Equals(h["protocol"]?.GetValue<string>(), "local_pty", StringComparison.OrdinalIgnoreCase)) continue;
-                                var hv = h["vault_id"]?.GetValue<string>();
-                                if ((string.IsNullOrWhiteSpace(hv) ? "personal" : hv) != sc) continue;
-                                var hid = h["id"]?.GetValue<string>() ?? "";
-                                if (string.IsNullOrEmpty(hid) || deletedHostIds.Contains(hid)) continue;
-                                var patch = h.DeepClone() as JsonObject;
-                                if (patch is null) continue;
-                                patch.Remove("id");
-                                patch.Remove("pre_connect_hook");
-                                patch.Remove("post_disconnect_hook");
-                                serverVersions.TryGetValue($"host|{hid}", out var baseVer);
-                                changes.Add(new JsonObject
-                                {
-                                    ["kind"] = "host",
-                                    ["record_id"] = hid,
-                                    ["base_version"] = baseVer,
-                                    ["op"] = "merge_patch",
-                                    ["patch"] = patch,
-                                });
+                                linkedServers.Add(new LinkedServerRecord(sid, sOrigin, sLabel, incPv, true, false, "Sign in required", null, false, null, false));
+                                continue;
                             }
 
-                            if (changes.Count > 0)
+                            var lsMe = ParseMe(NativeBridge.ConsumeString(NativeBridge.CloudGetMeJson(sOrigin, lsTok)));
+                            if (!lsMe.ok && lsMe.authExpired && !string.IsNullOrWhiteSpace(lsRef))
                             {
-                                var pushBody = new JsonObject { ["epoch"] = epoch, ["changes"] = changes };
-                                var pushRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPushJson(origin, token, dskSeedB64, sc, pushBody.ToJsonString()));
-                                if (!string.IsNullOrWhiteSpace(pushRaw))
+                                var refRaw = NativeBridge.ConsumeString(NativeBridge.OAuthRefreshJson(sOrigin, "termbase-windows", lsRef));
+                                if (!string.IsNullOrWhiteSpace(refRaw))
                                 {
                                     try
                                     {
-                                        using var pushDoc = JsonDocument.Parse(pushRaw);
-                                        if (pushDoc.RootElement.TryGetProperty("results", out var resArr) && resArr.ValueKind == JsonValueKind.Array)
+                                        using var rdoc = JsonDocument.Parse(refRaw);
+                                        var rr = rdoc.RootElement;
+                                        if (rr.TryGetProperty("access_token", out var atEl) && atEl.ValueKind == JsonValueKind.String)
                                         {
-                                            foreach (var rr in resArr.EnumerateArray())
-                                                if (GetStr(rr, "status") == "applied") pushedCount++;
+                                            var na = atEl.GetString();
+                                            var nr = rr.TryGetProperty("refresh_token", out var rtEl) && rtEl.ValueKind == JsonValueKind.String ? rtEl.GetString() : null;
+                                            if (!string.IsNullOrWhiteSpace(na))
+                                            {
+                                                lsTok = na;
+                                                SetVaultSecret("cloud", lsAccessKey, na);
+                                                if (!string.IsNullOrWhiteSpace(nr)) SetVaultSecret("cloud", lsRefreshKey, nr);
+                                                lsMe = ParseMe(NativeBridge.ConsumeString(NativeBridge.CloudGetMeJson(sOrigin, lsTok)));
+                                            }
                                         }
                                     }
                                     catch { }
                                 }
                             }
+
+                            if (!lsMe.ok)
+                            {
+                                linkedServers.Add(new LinkedServerRecord(sid, sOrigin, sLabel, incPv, true, false, lsMe.authExpired ? "Session expired" : "Auth error", lsMe.err, false, null, lsMe.authExpired));
+                                continue;
+                            }
+
+                            linkedServers.Add(new LinkedServerRecord(sid, sOrigin, sLabel, incPv, true, false, "Online", null, true, lsMe.email, false));
+                            SyncServerWorkspace(sOrigin, lsTok, sid, sLabel, incPv);
                         }
                     }
                 }
                 catch { }
             }
 
-            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
+            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, deletedGroupIds, deletedHostIds, pulledCount, pushedCount);
         });
 
         try
@@ -1325,10 +1513,14 @@ public sealed partial class MainWindow : Window
             if (result.ok)
             {
                 _cachedAccountEmail = result.email;
-                _orgs.Clear(); _orgs.AddRange(result.orgs);
-                _teams.Clear(); _teams.AddRange(result.teams);
+                var unreachableIds = result.linkedServers.Where(s => !s.Reachable).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+                var retainedOrgs = _orgs.Where(o => o.ServerId is not null && unreachableIds.Contains(o.ServerId)).ToList();
+                var retainedTeams = _teams.Where(t => t.ServerId is not null && unreachableIds.Contains(t.ServerId)).ToList();
+                _orgs.Clear(); _orgs.AddRange(result.orgs); _orgs.AddRange(retainedOrgs);
+                _teams.Clear(); _teams.AddRange(result.teams); _teams.AddRange(retainedTeams);
                 _invitations.Clear(); _invitations.AddRange(result.invites);
                 _syncScopes.Clear(); _syncScopes.AddRange(result.scopes);
+                _linkedServers.Clear(); _linkedServers.AddRange(result.linkedServers);
                 if (_selectedOrgId is null && _orgs.Count > 0) _selectedOrgId = _orgs[0].Id;
 
                 // Merge pulled Personal / Org / Team vault groups & hosts into local vault.json!
@@ -2308,38 +2500,80 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // Action row: New Org, New Team, Sync
+        // Action row: Connect Server, New Org, New Team, Sync
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 8) };
+        var connectServerBtn = new Button { Content = "+ Connect Server" };
+        connectServerBtn.Click += async (_, _) => await ShowConnectServerDialogAsync();
         var newOrgBtn = new Button { Content = "+ New Organization", Background = PureNeutralTokens.Brush(p.BrandEmerald), Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
         newOrgBtn.Click += async (_, _) => await ShowCreateOrgDialogAsync();
         var newTeamBtn = new Button { Content = "+ New Nested Team", IsEnabled = _orgs.Count > 0 };
         newTeamBtn.Click += async (_, _) => await ShowCreateTeamDialogAsync();
         var syncBtn = new Button { Content = "Sync & Refresh" };
         syncBtn.Click += async (_, _) => await TriggerManualSyncAsync();
+        actions.Children.Add(connectServerBtn);
         actions.Children.Add(newOrgBtn);
         actions.Children.Add(newTeamBtn);
         actions.Children.Add(syncBtn);
         MainContentPanel.Children.Add(actions);
 
-        // Incoming Invitations
+        // Connected Servers (Primary + Account-Synced Self-Hosted Servers)
+        MainContentPanel.Children.Add(MakeSectionLabel($"CONNECTED SERVERS ({_linkedServers.Count + 1})"));
+        MainContentPanel.Children.Add(MakeRowCard(
+            $"{PrimaryServerDisplayName} (PRIMARY · Personal Vault + AI + OTA)",
+            $"{_serverOrigin} · {_cachedAccountEmail}",
+            p));
+        foreach (var srv in _linkedServers)
+        {
+            var capturedSrv = srv;
+            var statusTag = srv.Reachable ? (srv.SignedIn ? "ONLINE" : srv.ReachabilityLabel.ToUpperInvariant()) : srv.ReachabilityLabel.ToUpperInvariant();
+            var subtitle = srv.Reachable
+                ? $"{srv.Origin}{(string.IsNullOrWhiteSpace(srv.AccountEmail) ? "" : $" · {srv.AccountEmail}")}"
+                : $"{srv.Origin} · Not publicly exposed or VPN/LAN required";
+
+            var rowActions = new List<(string label, Action action)>();
+            if (srv.Reachable && !srv.SignedIn)
+            {
+                rowActions.Add(("Sign In", async () => await SignInLinkedServerAsync(capturedSrv.Id)));
+                rowActions.Add(("Paste Token", async () => await ShowLinkedServerTokenDialogAsync(capturedSrv)));
+            }
+            else if (srv.SignedIn)
+            {
+                rowActions.Add((srv.IncludePersonalVault ? "Personal: On" : "Orgs Only", async () => await ToggleLinkedServerPersonalVaultAsync(capturedSrv)));
+                rowActions.Add(("Sign Out", () => SignOutLinkedServer(capturedSrv.Id)));
+            }
+            else
+            {
+                rowActions.Add(("Retry", async () => await RefreshCloudWorkspaceAsync(interactive: true, waitIfInFlight: true)));
+            }
+            rowActions.Add(("Remove", async () => await RemoveLinkedServerAsync(capturedSrv)));
+
+            MainContentPanel.Children.Add(MakeRowCard(
+                $"{srv.Label} ({statusTag})",
+                subtitle,
+                p,
+                rowActions.ToArray()));
+        }
+
+        // Incoming Invitations (aggregated across Primary + all authenticated Self-Hosted servers)
         if (_invitations.Count > 0)
         {
             MainContentPanel.Children.Add(MakeSectionLabel($"PENDING INVITATIONS ({_invitations.Count})"));
             foreach (var inv in _invitations)
             {
                 var captured = inv;
+                var srvBadge = string.IsNullOrWhiteSpace(inv.ServerLabel) ? "" : $" · {inv.ServerLabel}";
                 MainContentPanel.Children.Add(MakeRowCard(
-                    $"{inv.TargetName} ({inv.Kind.ToUpperInvariant()} · {inv.Role})",
+                    $"{inv.TargetName} ({inv.Kind.ToUpperInvariant()} · {inv.Role}){srvBadge}",
                     $"Invited by {inv.InviterEmail}",
                     p,
                     ("Accept", async () =>
                     {
                         var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
-                            NativeBridge.ConsumeString(NativeBridge.CloudAcceptInvitationJson(origin, tok, captured.Kind, captured.Id)));
+                            NativeBridge.ConsumeString(NativeBridge.CloudAcceptInvitationJson(origin, tok, captured.Kind, captured.Id)), captured.ServerId);
                         if (!res.ok)
                         {
                             ShowToast($"Could not accept invitation: {res.error}");
-                            if (res.authExpired) await ShowAccountModalAsync();
+                            if (res.authExpired && captured.ServerId is null) await ShowAccountModalAsync();
                             return;
                         }
                         await RefreshCloudWorkspaceAsync(interactive: false, waitIfInFlight: true);
@@ -2348,11 +2582,11 @@ public sealed partial class MainWindow : Window
                     ("Decline", async () =>
                     {
                         var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
-                            NativeBridge.ConsumeString(NativeBridge.CloudDeclineInvitationJson(origin, tok, captured.Kind, captured.Id)));
+                            NativeBridge.ConsumeString(NativeBridge.CloudDeclineInvitationJson(origin, tok, captured.Kind, captured.Id)), captured.ServerId);
                         if (!res.ok)
                         {
                             ShowToast($"Could not decline invitation: {res.error}");
-                            if (res.authExpired) await ShowAccountModalAsync();
+                            if (res.authExpired && captured.ServerId is null) await ShowAccountModalAsync();
                             return;
                         }
                         await RefreshCloudWorkspaceAsync(interactive: false, waitIfInFlight: true);
@@ -2365,12 +2599,13 @@ public sealed partial class MainWindow : Window
         foreach (var o in _orgs)
         {
             var captured = o;
-            var teamCount = _teams.Count(t => t.OrganizationId == o.Id);
+            var teamCount = _teams.Count(t => t.OrgId == o.Id && t.ServerId == o.ServerId);
+            var srvPart = string.IsNullOrWhiteSpace(o.ServerLabel) ? "" : $" · {o.ServerLabel}";
             MainContentPanel.Children.Add(MakeRowCard(
-                $"{o.Name} ({o.Role})",
+                $"{o.Name} ({o.Role}){srvPart}",
                 $"Slug: {o.Slug} · {teamCount} team{(teamCount == 1 ? "" : "s")}",
                 p,
-                ("Switch Vault", () => { _activeVaultScope = $"org:{captured.Id}"; RebuildVaultSelector(); _currentSection = "Hosts"; RenderSection(); })));
+                ("Switch Vault", () => { _activeVaultScope = captured.VaultScope; RebuildVaultSelector(); _currentSection = "Hosts"; RenderSection(); })));
         }
 
         MainContentPanel.Children.Add(MakeSectionLabel($"NESTED TEAMS ({_teams.Count})"));
@@ -2378,12 +2613,13 @@ public sealed partial class MainWindow : Window
         {
             var captured = t;
             var indent = string.IsNullOrEmpty(t.ParentTeamId) ? "" : "↳ ";
-            var orgName = _orgs.FirstOrDefault(o => o.Id == t.OrganizationId)?.Name ?? "Organization";
+            var orgName = _orgs.FirstOrDefault(o => o.Id == t.OrgId && o.ServerId == t.ServerId)?.Name ?? "Organization";
+            var srvPart = string.IsNullOrWhiteSpace(t.ServerLabel) ? "" : $" · {t.ServerLabel}";
             MainContentPanel.Children.Add(MakeRowCard(
                 $"{indent}{t.Name} ({t.Role})",
-                $"{orgName} · Team Vault",
+                $"{orgName}{srvPart} · Team Vault",
                 p,
-                ("Switch Vault", () => { _activeVaultScope = $"team:{captured.Id}"; RebuildVaultSelector(); _currentSection = "Hosts"; RenderSection(); })));
+                ("Switch Vault", () => { _activeVaultScope = captured.VaultScope; RebuildVaultSelector(); _currentSection = "Hosts"; RenderSection(); })));
         }
     }
 
@@ -2408,14 +2644,30 @@ public sealed partial class MainWindow : Window
     }
 
     private async Task<(bool ok, bool authExpired, string? rawJson, string error)> ExecuteCloudMutationWithRefreshAsync(
-        Func<string, string, string?> invoke)
+        Func<string, string, string?> invoke,
+        string? serverId = null)
     {
-        var token = _accessToken;
-        if (string.IsNullOrWhiteSpace(token))
-            return (false, true, null, "Sign in to TermBase Cloud first.");
-
-        var origin = _serverOrigin;
-        var refreshTok = _refreshToken;
+        string origin;
+        string? token;
+        string? refreshTok;
+        if (!string.IsNullOrEmpty(serverId))
+        {
+            var srv = _linkedServers.FirstOrDefault(s => s.Id == serverId);
+            if (srv is null) return (false, false, null, "Linked server not found.");
+            origin = srv.Origin;
+            token = GetVaultSecret("cloud", $"linked:{serverId}:access-token");
+            refreshTok = GetVaultSecret("cloud", $"linked:{serverId}:refresh-token");
+            if (string.IsNullOrWhiteSpace(token))
+                return (false, true, null, $"Sign in to {srv.Label} first.");
+        }
+        else
+        {
+            origin = _serverOrigin;
+            token = _accessToken;
+            refreshTok = _refreshToken;
+            if (string.IsNullOrWhiteSpace(token))
+                return (false, true, null, "Sign in to TermBase Cloud first.");
+        }
 
         static (bool ok, bool authExpired, string error) InspectCloudResponse(string? raw)
         {
@@ -2450,7 +2702,7 @@ public sealed partial class MainWindow : Window
 
         var outcome = await Task.Run(() =>
         {
-            var activeToken = token;
+            var activeToken = token!;
             string? rotatedAccess = null;
             string? rotatedRefresh = null;
 
@@ -2491,16 +2743,26 @@ public sealed partial class MainWindow : Window
 
         if (!string.IsNullOrWhiteSpace(outcome.rotatedAccess))
         {
-            _accessToken = outcome.rotatedAccess;
-            SetVaultSecret("cloud", "oauth-access-token", outcome.rotatedAccess);
+            if (!string.IsNullOrEmpty(serverId))
+                SetVaultSecret("cloud", $"linked:{serverId}:access-token", outcome.rotatedAccess);
+            else
+            {
+                _accessToken = outcome.rotatedAccess;
+                SetVaultSecret("cloud", "oauth-access-token", outcome.rotatedAccess);
+            }
         }
         if (!string.IsNullOrWhiteSpace(outcome.rotatedRefresh))
         {
-            _refreshToken = outcome.rotatedRefresh;
-            SetVaultSecret("cloud", "oauth-refresh-token", outcome.rotatedRefresh);
+            if (!string.IsNullOrEmpty(serverId))
+                SetVaultSecret("cloud", $"linked:{serverId}:refresh-token", outcome.rotatedRefresh);
+            else
+            {
+                _refreshToken = outcome.rotatedRefresh;
+                SetVaultSecret("cloud", "oauth-refresh-token", outcome.rotatedRefresh);
+            }
         }
 
-        if (!outcome.ok && outcome.authExpired)
+        if (!outcome.ok && outcome.authExpired && string.IsNullOrEmpty(serverId))
         {
             _syncState = "expired";
             _syncErrorMessage = "Your sign-in session expired. Sign in again to continue.";
@@ -2510,9 +2772,189 @@ public sealed partial class MainWindow : Window
         return (outcome.ok, outcome.authExpired, outcome.raw, outcome.error);
     }
 
+    private async Task ShowConnectServerDialogAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_accessToken))
+        {
+            ShowToast("Sign in to your primary TermBase account first.");
+            await ShowAccountModalAsync();
+            return;
+        }
+        var urlBox = new TextBox { Header = "Self-Hosted Server URL", PlaceholderText = "https://termbase.company.internal" };
+        var labelBox = new TextBox { Header = "Display Name (optional)", PlaceholderText = "Dhivehi Insurance Vault" };
+        var incPersonalBox = new CheckBox { Content = "Also sync this server's Personal Vault (off by default — Primary owns Personal Vault)", IsChecked = false };
+        var dlg = new ContentDialog
+        {
+            Title = "Connect Self-Hosted Server",
+            Content = new StackPanel
+            {
+                Spacing = 8,
+                MinWidth = 420,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "Saved to your primary account so every macOS, Windows, and Linux device checks it automatically. OAuth tokens stay strictly on each device.",
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 12,
+                        Foreground = PureNeutralTokens.Brush(CurrentPalette.Muted),
+                    },
+                    urlBox,
+                    labelBox,
+                    incPersonalBox,
+                },
+            },
+            PrimaryButtonText = "Save & Check",
+            CloseButtonText = "Cancel",
+        };
+        if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(urlBox.Text)) return;
+
+        var rawUrl = urlBox.Text.Trim();
+        var rawLabel = labelBox.Text?.Trim() ?? "";
+        var incPv = incPersonalBox.IsChecked == true;
+
+        var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
+            NativeBridge.ConsumeString(NativeBridge.CloudAddLinkedServerJson(origin, tok, rawUrl, rawLabel, incPv ? (byte)1 : (byte)0)));
+        if (!res.ok)
+        {
+            ShowToast($"Could not save server: {res.error}");
+            if (res.authExpired) await ShowAccountModalAsync();
+            return;
+        }
+
+        string? savedId = null;
+        string savedOrigin = rawUrl;
+        string savedLabel = string.IsNullOrWhiteSpace(rawLabel) ? rawUrl : rawLabel;
+        if (!string.IsNullOrWhiteSpace(res.rawJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(res.rawJson);
+                savedId = GetStr(doc.RootElement, "id");
+                savedOrigin = GetStr(doc.RootElement, "origin", rawUrl);
+                savedLabel = GetStr(doc.RootElement, "label", savedLabel);
+            }
+            catch { }
+        }
+
+        ShowToast($"Saved '{savedLabel}' to account — checking reachability…");
+        await RefreshCloudWorkspaceAsync(interactive: false, waitIfInFlight: true);
+        var added = _linkedServers.FirstOrDefault(s => s.Id == savedId || string.Equals(s.Origin, savedOrigin, StringComparison.OrdinalIgnoreCase));
+        if (added is not null && added.Reachable && !added.SignedIn)
+        {
+            await SignInLinkedServerAsync(added.Id);
+        }
+        else if (added is not null && !added.Reachable)
+        {
+            ShowToast($"'{added.Label}' saved — currently {added.ReachabilityLabel} (VPN or corporate LAN may be required).");
+        }
+    }
+
+    private async Task SignInLinkedServerAsync(string serverId)
+    {
+        var srv = _linkedServers.FirstOrDefault(s => s.Id == serverId);
+        if (srv is null) return;
+        ShowToast($"Opening browser to sign in to {srv.Label}…");
+        using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var res = await OAuthLoopbackService.SignInInteractiveAsync(srv.Origin, null, cts.Token);
+        if (res.Ok && !string.IsNullOrWhiteSpace(res.AccessToken))
+        {
+            SetVaultSecret("cloud", $"linked:{srv.Id}:access-token", res.AccessToken);
+            if (!string.IsNullOrWhiteSpace(res.RefreshToken))
+                SetVaultSecret("cloud", $"linked:{srv.Id}:refresh-token", res.RefreshToken);
+            ShowToast($"Signed in to {srv.Label} — syncing vaults…");
+            await RefreshCloudWorkspaceAsync(interactive: true, waitIfInFlight: true);
+        }
+        else
+        {
+            ShowToast($"Sign-in to {srv.Label} failed: {res.Error ?? "Cancelled"}");
+        }
+    }
+
+    private async Task ShowLinkedServerTokenDialogAsync(LinkedServerRecord srv)
+    {
+        var tokenBox = new PasswordBox { Header = $"Desktop Access Token ({srv.Label})", PlaceholderText = "Paste bearer token from self-hosted web portal…" };
+        var dlg = new ContentDialog
+        {
+            Title = $"Sign In to {srv.Label}",
+            Content = new StackPanel { Spacing = 8, MinWidth = 400, Children = { tokenBox } },
+            PrimaryButtonText = "Connect Token",
+            CloseButtonText = "Cancel",
+        };
+        if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(tokenBox.Password)) return;
+        SetVaultSecret("cloud", $"linked:{srv.Id}:access-token", tokenBox.Password.Trim());
+        DeleteVaultSecret("cloud", $"linked:{srv.Id}:refresh-token");
+        ShowToast($"Token saved for {srv.Label} — syncing…");
+        await RefreshCloudWorkspaceAsync(interactive: true, waitIfInFlight: true);
+    }
+
+    private async Task ToggleLinkedServerPersonalVaultAsync(LinkedServerRecord srv)
+    {
+        var next = !srv.IncludePersonalVault;
+        var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
+            NativeBridge.ConsumeString(NativeBridge.CloudUpdateLinkedServerJson(origin, tok, srv.Id, null, next ? (sbyte)1 : (sbyte)0)));
+        if (!res.ok)
+        {
+            ShowToast($"Could not update server: {res.error}");
+            return;
+        }
+        ShowToast(next ? $"Personal Vault enabled for {srv.Label}" : $"{srv.Label} scoped to Organizations & Teams");
+        await RefreshCloudWorkspaceAsync(interactive: false, waitIfInFlight: true);
+    }
+
+    private void SignOutLinkedServer(string serverId)
+    {
+        DeleteVaultSecret("cloud", $"linked:{serverId}:access-token");
+        DeleteVaultSecret("cloud", $"linked:{serverId}:refresh-token");
+        _orgs.RemoveAll(o => o.ServerId == serverId);
+        _teams.RemoveAll(t => t.ServerId == serverId);
+        _invitations.RemoveAll(i => i.ServerId == serverId);
+        _syncScopes.RemoveAll(s => s.ServerId == serverId);
+        var idx = _linkedServers.FindIndex(s => s.Id == serverId);
+        if (idx >= 0)
+        {
+            var cur = _linkedServers[idx];
+            _linkedServers[idx] = cur with { SignedIn = false, AccountEmail = null, AuthExpired = false, ReachabilityLabel = cur.Reachable ? "Sign in required" : cur.ReachabilityLabel };
+        }
+        if (_activeVaultScope.StartsWith($"server:{serverId}::", StringComparison.Ordinal))
+            _activeVaultScope = "personal";
+        SavePersistedCloudCache();
+        RebuildVaultSelector();
+        RebuildSidebarNavigation();
+        RenderActiveWorkspace();
+        ShowToast("Signed out of self-hosted server");
+    }
+
+    private async Task RemoveLinkedServerAsync(LinkedServerRecord srv)
+    {
+        var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
+            NativeBridge.ConsumeString(NativeBridge.CloudDeleteLinkedServerJson(origin, tok, srv.Id)));
+        if (!res.ok)
+        {
+            ShowToast($"Could not remove server: {res.error}");
+            return;
+        }
+        SignOutLinkedServer(srv.Id);
+        _linkedServers.RemoveAll(s => s.Id == srv.Id);
+        SavePersistedCloudCache();
+        RebuildVaultSelector();
+        RenderActiveWorkspace();
+        ShowToast($"Removed '{srv.Label}' from your account");
+    }
+
     private async Task ShowCreateOrgDialogAsync()
     {
         if (string.IsNullOrWhiteSpace(_accessToken)) return;
+        var signedInLinked = _linkedServers.Where(s => s.SignedIn).ToList();
+        ComboBox? serverCombo = null;
+        if (signedInLinked.Count > 0)
+        {
+            serverCombo = new ComboBox { Header = "Server", HorizontalAlignment = HorizontalAlignment.Stretch };
+            serverCombo.Items.Add(new ComboBoxItem { Content = $"{PrimaryServerDisplayName} (Primary)", Tag = "" });
+            foreach (var s in signedInLinked)
+                serverCombo.Items.Add(new ComboBoxItem { Content = $"{s.Label} ({s.Origin})", Tag = s.Id });
+            serverCombo.SelectedIndex = 0;
+        }
         var nameBox = new TextBox { Header = "Organization Name", PlaceholderText = "Acme Engineering" };
         var slugBox = new TextBox { Header = "Slug", PlaceholderText = "acme-engineering" };
         var slugEditedManually = false;
@@ -2524,8 +2966,16 @@ public sealed partial class MainWindow : Window
         {
             if (!slugEditedManually) slugBox.Text = SlugifyCloudName(nameBox.Text);
         };
-        var dlg = new ContentDialog { Title = "New Organization", Content = new StackPanel { Spacing = 8, MinWidth = 380, Children = { nameBox, slugBox } }, PrimaryButtonText = "Create", CloseButtonText = "Cancel" };
+        var bodyPanel = new StackPanel { Spacing = 8, MinWidth = 380 };
+        if (serverCombo is not null) bodyPanel.Children.Add(serverCombo);
+        bodyPanel.Children.Add(nameBox);
+        bodyPanel.Children.Add(slugBox);
+        var dlg = new ContentDialog { Title = "New Organization", Content = bodyPanel, PrimaryButtonText = "Create", CloseButtonText = "Cancel" };
         if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
+
+        var targetServerId = (serverCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (string.IsNullOrWhiteSpace(targetServerId)) targetServerId = null;
+        var targetSrv = targetServerId is not null ? _linkedServers.FirstOrDefault(s => s.Id == targetServerId) : null;
 
         var orgName = nameBox.Text.Trim();
         var orgSlug = SlugifyCloudName(string.IsNullOrWhiteSpace(slugBox.Text) ? orgName : slugBox.Text);
@@ -2536,11 +2986,11 @@ public sealed partial class MainWindow : Window
         }
 
         var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
-            NativeBridge.ConsumeString(NativeBridge.CloudCreateOrgJson(origin, tok, orgName, orgSlug)));
+            NativeBridge.ConsumeString(NativeBridge.CloudCreateOrgJson(origin, tok, orgName, orgSlug)), targetServerId);
         if (!res.ok)
         {
             ShowToast($"Could not create organization: {res.error}");
-            if (res.authExpired) await ShowAccountModalAsync();
+            if (res.authExpired && targetServerId is null) await ShowAccountModalAsync();
             return;
         }
 
@@ -2557,8 +3007,8 @@ public sealed partial class MainWindow : Window
                 var orole = GetStr(r, "caller_role", GetStr(r, "role", "owner"));
                 if (!string.IsNullOrEmpty(oid))
                 {
-                    _orgs.RemoveAll(o => o.Id == oid);
-                    _orgs.Add(new CloudOrgRecord(oid, oname, oslug, orole));
+                    _orgs.RemoveAll(o => o.Id == oid && o.ServerId == targetServerId);
+                    _orgs.Add(new CloudOrgRecord(oid, oname, oslug, orole, targetServerId, targetSrv?.Label, targetSrv?.Origin));
                     _selectedOrgId = oid;
                     SavePersistedCloudCache();
                     RebuildVaultSelector();
@@ -2577,7 +3027,11 @@ public sealed partial class MainWindow : Window
     {
         if (string.IsNullOrWhiteSpace(_accessToken) || _orgs.Count == 0) return;
         var orgCombo = new ComboBox { Header = "Organization", HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var o in _orgs) orgCombo.Items.Add(new ComboBoxItem { Content = o.Name, Tag = o.Id });
+        foreach (var o in _orgs)
+        {
+            var lbl = string.IsNullOrWhiteSpace(o.ServerLabel) ? o.Name : $"{o.Name} ({o.ServerLabel})";
+            orgCombo.Items.Add(new ComboBoxItem { Content = lbl, Tag = o });
+        }
         orgCombo.SelectedIndex = 0;
         var nameBox = new TextBox { Header = "Team Name", PlaceholderText = "Platform SRE" };
         var slugBox = new TextBox { Header = "Slug", PlaceholderText = "platform-sre" };
@@ -2593,7 +3047,7 @@ public sealed partial class MainWindow : Window
         var dlg = new ContentDialog { Title = "New Team", Content = new StackPanel { Spacing = 8, MinWidth = 380, Children = { orgCombo, nameBox, slugBox } }, PrimaryButtonText = "Create", CloseButtonText = "Cancel" };
         if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
 
-        var orgId = (orgCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? _orgs[0].Id;
+        var selectedOrg = (orgCombo.SelectedItem as ComboBoxItem)?.Tag as CloudOrgRecord ?? _orgs[0];
         var teamName = nameBox.Text.Trim();
         var teamSlug = SlugifyCloudName(string.IsNullOrWhiteSpace(slugBox.Text) ? teamName : slugBox.Text);
         if (teamSlug.Length < 2)
@@ -2603,11 +3057,11 @@ public sealed partial class MainWindow : Window
         }
 
         var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
-            NativeBridge.ConsumeString(NativeBridge.CloudCreateTeamJson(origin, tok, orgId, teamName, teamSlug, null)));
+            NativeBridge.ConsumeString(NativeBridge.CloudCreateTeamJson(origin, tok, selectedOrg.Id, teamName, teamSlug, null)), selectedOrg.ServerId);
         if (!res.ok)
         {
             ShowToast($"Could not create team: {res.error}");
-            if (res.authExpired) await ShowAccountModalAsync();
+            if (res.authExpired && selectedOrg.ServerId is null) await ShowAccountModalAsync();
             return;
         }
 
@@ -2623,8 +3077,8 @@ public sealed partial class MainWindow : Window
                 var pid = r.TryGetProperty("parent_team_id", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
                 if (!string.IsNullOrEmpty(tid))
                 {
-                    _teams.RemoveAll(t => t.Id == tid);
-                    _teams.Add(new CloudTeamRecord(tid, orgId, pid, tname, trole));
+                    _teams.RemoveAll(t => t.Id == tid && t.ServerId == selectedOrg.ServerId);
+                    _teams.Add(new CloudTeamRecord(tid, selectedOrg.Id, pid, tname, trole, selectedOrg.ServerId, selectedOrg.ServerLabel, selectedOrg.ServerOrigin));
                     SavePersistedCloudCache();
                     RebuildVaultSelector();
                     RebuildSidebarNavigation();
@@ -2678,6 +3132,24 @@ public sealed partial class MainWindow : Window
     {
         if (!_uiReady || _suppressVaultSelectorEvent) return;
         if (VaultScopeSelector.SelectedItem is not ComboBoxItem ci || ci.Tag is not string tag) return;
+        if (tag.StartsWith("hdr:", StringComparison.Ordinal))
+        {
+            RebuildVaultSelector();
+            return;
+        }
+        if (tag == "connect-server")
+        {
+            RebuildVaultSelector();
+            _ = ShowConnectServerDialogAsync();
+            return;
+        }
+        if (tag.StartsWith("signin:", StringComparison.Ordinal))
+        {
+            var sid = tag["signin:".Length..];
+            RebuildVaultSelector();
+            _ = SignInLinkedServerAsync(sid);
+            return;
+        }
         if (tag == "manage")
         {
             _currentSection = "Org & Team Vaults";

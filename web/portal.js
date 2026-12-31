@@ -43,6 +43,8 @@
     scopes: [],
     invitations: [],
     orgs: [],
+    linkedServers: [],
+    linkedServerHealth: {},
     orgDetailsById: {},
     activeWorkspace: loadSavedWorkspace(), // { kind: "personal" } | { kind: "org", id } | { kind: "team", orgId, id }
     activePane: "overview",
@@ -669,7 +671,10 @@
 
       renderCapabilities();
       updateSuperadminChrome(Boolean(state.me.is_superadmin));
-      const tasks = [loadJWKS(), loadDevices(), loadSync(), loadOrgs(), loadIncomingInvitations(), loadDiscovery(), loadBilling()];
+      if (Array.isArray(state.me.linked_servers)) {
+        state.linkedServers = state.me.linked_servers;
+      }
+      const tasks = [loadJWKS(), loadDevices(), loadSync(), loadOrgs(), loadLinkedServers(), loadIncomingInvitations(), loadDiscovery(), loadBilling()];
       if (state.isSuperadmin && state.activePane === "superadmin") tasks.push(loadSuperadminData());
       await Promise.all(tasks);
       validateWorkspaceSelection();
@@ -677,6 +682,7 @@
       renderMembersPane();
       renderTeamsPane();
       renderSyncScopes();
+      renderLinkedServers();
       if (state.activePane === "audit") await loadAudit(false);
     } finally {
       setSyncing(false);
@@ -960,6 +966,95 @@
     state.orgs = (await r.json()).organizations || [];
     // Pre-fetch org details across all organizations so the Workspace Switcher and Sync Vaults show real names!
     await Promise.all(state.orgs.map((o) => fetchOrgDetail(o.id)));
+  }
+
+  async function loadLinkedServers() {
+    const r = await apiFetch("/v2/account/linked-servers");
+    if (!r.ok) return;
+    const data = await r.json().catch(() => ({}));
+    state.linkedServers = Array.isArray(data.linked_servers) ? data.linked_servers : [];
+    renderLinkedServers();
+    probeLinkedServersInBrowser();
+  }
+
+  async function probeLinkedServersInBrowser() {
+    for (const srv of state.linkedServers) {
+      const origin = srv.origin;
+      state.linkedServerHealth[srv.id] = { status: "checking", label: "Checking…" };
+      renderLinkedServers();
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3500);
+      try {
+        const resp = await fetch(`${origin}/healthz`, { mode: "cors", signal: ctrl.signal });
+        clearTimeout(timer);
+        if (resp.ok) {
+          state.linkedServerHealth[srv.id] = { status: "online", label: "Online" };
+        } else {
+          state.linkedServerHealth[srv.id] = { status: "warn", label: `HTTP ${resp.status}` };
+        }
+      } catch {
+        clearTimeout(timer);
+        state.linkedServerHealth[srv.id] = { status: "private", label: "Private / Unreachable" };
+      }
+      renderLinkedServers();
+    }
+  }
+
+  function renderLinkedServers() {
+    const tb = el("linked-servers-tbody");
+    if (!tb) return;
+    if (!state.linkedServers.length) {
+      tb.innerHTML = '<tr><td colspan="5"><div class="empty-state"><h3>No self-hosted servers linked</h3><p>Connect a self-hosted TermBase server here or in any desktop app — it automatically syncs to all your devices.</p><button class="btn btn-primary btn-sm" type="button" id="empty-link-server-btn">+ Connect server</button></div></td></tr>';
+      el("empty-link-server-btn")?.addEventListener("click", () => openModal("modal-link-server"));
+      return;
+    }
+    tb.innerHTML = state.linkedServers.map((s) => {
+      const h = state.linkedServerHealth[s.id] || { status: "checking", label: "Checking…" };
+      const pillCls = h.status === "online" ? "pill-accent" : (h.status === "checking" ? "" : "pill-warn");
+      const titleTip = h.status === "private"
+        ? "Not publicly reachable from this browser (may require corporate VPN/LAN or CORS — desktop apps probe directly)."
+        : s.origin;
+      return `<tr>
+        <td>
+          <div class="cell-user">
+            <span class="avatar avatar-sq">${esc(computeInitials(s.label, "S"))}</span>
+            <strong>${esc(s.label)}</strong>
+          </div>
+        </td>
+        <td class="mono cell-muted">${esc(s.origin)}</td>
+        <td><span class="pill ${pillCls} mono" title="${esc(titleTip)}">${esc(h.label)}</span></td>
+        <td>
+          <button class="btn btn-sm" data-toggle-ls-pv="${esc(s.id)}" data-cur-pv="${s.include_personal_vault ? "1" : "0"}" type="button">
+            ${s.include_personal_vault ? "Included" : "Orgs & Teams only"}
+          </button>
+        </td>
+        <td class="cell-actions">
+          <button class="btn btn-sm btn-danger" data-del-ls="${esc(s.id)}" type="button">Remove</button>
+        </td>
+      </tr>`;
+    }).join("");
+    tb.querySelectorAll("[data-toggle-ls-pv]").forEach((btn) => btn.addEventListener("click", async () => {
+      const next = btn.dataset.curPv !== "1";
+      const res = await apiFetch(`/v2/account/linked-servers/${encodeURIComponent(btn.dataset.toggleLsPv)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ include_personal_vault: next }),
+      });
+      if (res.ok) {
+        banner(next ? "Personal Vault sync enabled for this self-hosted server." : "Server scoped to Organizations & Teams only.", "ok");
+        await loadLinkedServers();
+      } else {
+        banner("Could not update linked server.", "error");
+      }
+    }));
+    tb.querySelectorAll("[data-del-ls]").forEach((btn) => btn.addEventListener("click", async () => {
+      const res = await apiFetch(`/v2/account/linked-servers/${encodeURIComponent(btn.dataset.delLs)}`, { method: "DELETE" });
+      if (res.ok) {
+        banner("Self-hosted server removed from your account.", "ok");
+        await loadLinkedServers();
+      } else {
+        banner("Could not remove linked server.", "error");
+      }
+    }));
   }
 
   async function fetchOrgDetail(orgId) {
@@ -1750,6 +1845,24 @@
     el("btn-open-create-org-modal")?.addEventListener("click", () => openModal("modal-create-org"));
     el("btn-open-create-team-modal")?.addEventListener("click", () => openCreateTeamModal());
     el("btn-open-invite-modal")?.addEventListener("click", () => openInviteModal());
+    el("btn-open-link-server-modal")?.addEventListener("click", () => openModal("modal-link-server"));
+
+    el("link-server-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const origin = (el("link-server-origin")?.value || "").trim();
+      const label = (el("link-server-label")?.value || "").trim();
+      const includePersonal = Boolean(el("link-server-personal")?.checked);
+      const res = await apiFetch("/v2/account/linked-servers", {
+        method: "POST",
+        body: JSON.stringify({ origin, label, include_personal_vault: includePersonal }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { banner(data.detail || "Could not save self-hosted server.", "error"); return; }
+      e.target.reset();
+      closeModal("modal-link-server");
+      banner(`Connected server "${data.label}" saved to your account.`, "ok");
+      await loadLinkedServers();
+    });
 
     // Modal Form Submissions
     el("create-org-form")?.addEventListener("submit", async (e) => {

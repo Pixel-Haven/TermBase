@@ -1270,17 +1270,26 @@ public sealed partial class MainWindow
         var curVault = isEdit ? GetStr(existing!.Value, "vault_id", "personal") : EffectiveWriteVaultScope;
         var selVault = 0;
         var vIdx = 1;
+        foreach (var srv in _linkedServers.Where(s => s.IncludePersonalVault && s.SignedIn))
+        {
+            var tag = srv.ScopedVaultId("personal");
+            vaultCombo.Items.Add(new ComboBoxItem { Content = $"Personal Vault ({srv.Label})", Tag = tag });
+            if (tag == curVault) selVault = vIdx;
+            vIdx++;
+        }
         foreach (var o in _orgs)
         {
-            var tag = $"org:{o.Id}";
-            vaultCombo.Items.Add(new ComboBoxItem { Content = $"Org: {o.Name}", Tag = tag });
+            var tag = o.VaultScope;
+            var lbl = string.IsNullOrWhiteSpace(o.ServerLabel) ? $"Org: {o.Name}" : $"Org: {o.Name} ({o.ServerLabel})";
+            vaultCombo.Items.Add(new ComboBoxItem { Content = lbl, Tag = tag });
             if (tag == curVault) selVault = vIdx;
             vIdx++;
         }
         foreach (var t in _teams)
         {
-            var tag = $"team:{t.Id}";
-            vaultCombo.Items.Add(new ComboBoxItem { Content = $"Team: {t.Name}", Tag = tag });
+            var tag = t.VaultScope;
+            var lbl = string.IsNullOrWhiteSpace(t.ServerLabel) ? $"Team: {t.Name}" : $"Team: {t.Name} ({t.ServerLabel})";
+            vaultCombo.Items.Add(new ComboBoxItem { Content = lbl, Tag = tag });
             if (tag == curVault) selVault = vIdx;
             vIdx++;
         }

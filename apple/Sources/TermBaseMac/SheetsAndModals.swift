@@ -350,20 +350,30 @@ struct HostEditorSheet: View {
                     } label: {
                         Text(vaultScope == "personal" ? "✓ Personal Vault" : "Personal Vault")
                     }
-                    ForEach(state.orgs) { org in
-                        let sc = "org:\(org.id)"
+                    ForEach(state.linkedServers.filter { $0.includePersonalVault && $0.signedIn }) { srv in
+                        let sc = srv.scopedVaultId("personal")
                         Button {
                             vaultScope = sc
                         } label: {
-                            Text(vaultScope == sc ? "✓ Org: \(org.name)" : "Org: \(org.name)")
+                            Text(vaultScope == sc ? "✓ Personal Vault (\(srv.label))" : "Personal Vault (\(srv.label))")
+                        }
+                    }
+                    ForEach(state.orgs, id: \.uniqueKey) { org in
+                        let sc = org.vaultScope
+                        let lbl = state.displayName(forVaultScope: sc)
+                        Button {
+                            vaultScope = sc
+                        } label: {
+                            Text(vaultScope == sc ? "✓ \(lbl)" : lbl)
                         }
                     }
                     ForEach(state.allTeams.isEmpty ? state.orgTeams : state.allTeams) { team in
-                        let sc = "team:\(team.id)"
+                        let sc = team.vaultScope
+                        let lbl = state.displayName(forVaultScope: sc)
                         Button {
                             vaultScope = sc
                         } label: {
-                            Text(vaultScope == sc ? "✓ Team: \(team.name)" : "Team: \(team.name)")
+                            Text(vaultScope == sc ? "✓ \(lbl)" : lbl)
                         }
                     }
                 } label: {
@@ -976,14 +986,7 @@ struct HostEditorSheet: View {
     }
 
     private func vaultLabel(for scope: String) -> String {
-        if scope == "personal" { return "Personal Vault" }
-        if scope.hasPrefix("org:"), let org = state.orgs.first(where: { "org:\($0.id)" == scope }) {
-            return "Org: \(org.name)"
-        }
-        if scope.hasPrefix("team:"), let team = (state.allTeams.isEmpty ? state.orgTeams : state.allTeams).first(where: { "team:\($0.id)" == scope }) {
-            return "Team: \(team.name)"
-        }
-        return scope
+        state.displayName(forVaultScope: scope)
     }
 
     private func runReachabilityTest() {

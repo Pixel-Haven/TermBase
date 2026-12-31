@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use tb_account::PkceRequest;
 use tb_ai::{AiRequestConfig, ShellComposeRequest, ShellComposeResponse, compose_shell_command};
-use tb_cloud_api::{CloudApiClient, OtaUpdateCheckResponse};
+use tb_cloud_api::{CloudApiClient, OtaUpdateCheckResponse, format_scoped_vault_id};
 use tb_core::{
     CORE_VERSION, DEFAULT_CLOUD_API_ORIGIN, EnvironmentTier, Group, Host, KeyKind, KeychainItem,
     PaneNode, Protocol, SafeModeLevel, Snippet, SplitAxis, ThemeVariant, TunnelDirection,
@@ -70,6 +70,42 @@ pub enum DuplicateTargetGroup {
     Group(String),
 }
 
+/// Account-synced secondary/self-hosted TermBase server with live reachability and local auth state.
+#[allow(dead_code, clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedServerInfo {
+    pub id: String,
+    pub origin: String,
+    pub label: String,
+    pub include_personal_vault: bool,
+    pub reachable: bool,
+    pub is_private_or_unreachable: bool,
+    pub reachability_label: String,
+    pub reachability_detail: Option<String>,
+    pub signed_in: bool,
+    pub account_email: Option<String>,
+    pub auth_expired: bool,
+}
+
+#[allow(dead_code)]
+impl LinkedServerInfo {
+    /// Display title (custom label or server origin host).
+    #[must_use]
+    pub fn display_title(&self) -> &str {
+        if self.label.trim().is_empty() {
+            &self.origin
+        } else {
+            &self.label
+        }
+    }
+
+    /// Formats a collision-free local vault scope belonging to this secondary server.
+    #[must_use]
+    pub fn scoped_vault_id(&self, wire_scope: &str) -> String {
+        format_scoped_vault_id(Some(&self.id), wire_scope)
+    }
+}
+
 /// Organization summary fetched from `GET /v2/orgs`.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +114,18 @@ pub struct CloudOrgInfo {
     pub name: String,
     pub slug: String,
     pub role: String,
+    pub server_id: Option<String>,
+    pub server_label: Option<String>,
+    pub server_origin: Option<String>,
+}
+
+#[allow(dead_code)]
+impl CloudOrgInfo {
+    /// Collision-free local vault scope (`org:<id>` for Primary, `server:<sid>::org:<id>` for Linked).
+    #[must_use]
+    pub fn vault_scope(&self) -> String {
+        format_scoped_vault_id(self.server_id.as_deref(), &format!("org:{}", self.id))
+    }
 }
 
 /// Nested team summary fetched from `GET /v2/orgs/{org_id}`.
@@ -89,6 +137,18 @@ pub struct CloudTeamInfo {
     pub parent_team_id: Option<String>,
     pub name: String,
     pub role: String,
+    pub server_id: Option<String>,
+    pub server_label: Option<String>,
+    pub server_origin: Option<String>,
+}
+
+#[allow(dead_code)]
+impl CloudTeamInfo {
+    /// Collision-free local vault scope (`team:<id>` for Primary, `server:<sid>::team:<id>` for Linked).
+    #[must_use]
+    pub fn vault_scope(&self) -> String {
+        format_scoped_vault_id(self.server_id.as_deref(), &format!("team:{}", self.id))
+    }
 }
 
 /// Authorized vault sync scope returned by `GET /v2/sync/scopes`.
@@ -96,10 +156,13 @@ pub struct CloudTeamInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudScopeInfo {
     pub scope: String,
+    pub wire_scope: String,
     pub role: String,
     pub epoch: i64,
     pub horizon: i64,
     pub stopped: bool,
+    pub server_id: Option<String>,
+    pub server_label: Option<String>,
 }
 
 /// Incoming organization or team invitation fetched from `GET /v2/invitations`.
@@ -111,14 +174,18 @@ pub struct CloudInvitationInfo {
     pub target_name: String,
     pub role: String,
     pub inviter_email: String,
+    pub server_id: Option<String>,
+    pub server_label: Option<String>,
+    pub server_origin: Option<String>,
 }
 
-/// Result of a coordinated cloud workspace refresh + sync pull/push.
+/// Result of a coordinated multi-server cloud workspace refresh + sync pull/push.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct CloudWorkspaceSnapshot {
     pub email: String,
     pub display_name: String,
+    pub linked_servers: Vec<LinkedServerInfo>,
     pub orgs: Vec<CloudOrgInfo>,
     pub teams: Vec<CloudTeamInfo>,
     pub scopes: Vec<CloudScopeInfo>,
@@ -129,6 +196,8 @@ pub struct CloudWorkspaceSnapshot {
     pub pulled_count: usize,
     pub rotated_access_token: Option<String>,
     pub rotated_refresh_token: Option<String>,
+    pub rotated_linked_tokens: Vec<(String, String, Option<String>)>,
+    pub unreachable_server_ids: Vec<String>,
 }
 
 /// Persistent workbench state backed by atomic `0600` `tb-storage`.
@@ -146,6 +215,7 @@ pub struct LinuxWorkbenchState {
     pub refresh_token: Option<String>,
     pub sync_session_expired: bool,
     pub account_email: Option<String>,
+    pub linked_servers: Vec<LinkedServerInfo>,
     pub orgs: Vec<CloudOrgInfo>,
     pub teams: Vec<CloudTeamInfo>,
     pub sync_scopes: Vec<CloudScopeInfo>,
@@ -253,10 +323,10 @@ impl LinuxWorkbenchState {
         } else {
             None
         };
-        let (cached_orgs, cached_teams) = if access_token.is_some() {
-            Self::load_cached_cloud_orgs(&config_dir)
+        let (cached_linked, cached_orgs, cached_teams) = if access_token.is_some() {
+            Self::load_cached_cloud_orgs(&config_dir, &vault_path)
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new())
         };
         let auto_check_updates = std::fs::read_to_string(config_dir.join("auto_update"))
             .ok()
@@ -274,6 +344,7 @@ impl LinuxWorkbenchState {
             refresh_token,
             sync_session_expired: false,
             account_email,
+            linked_servers: cached_linked,
             orgs: cached_orgs,
             teams: cached_teams,
             sync_scopes: Vec::new(),
@@ -283,15 +354,73 @@ impl LinuxWorkbenchState {
         wb
     }
 
+    #[allow(clippy::too_many_lines)]
     fn load_cached_cloud_orgs(
         config_dir: &std::path::Path,
-    ) -> (Vec<CloudOrgInfo>, Vec<CloudTeamInfo>) {
+        vault_path: &std::path::Path,
+    ) -> (Vec<LinkedServerInfo>, Vec<CloudOrgInfo>, Vec<CloudTeamInfo>) {
         let Ok(raw) = std::fs::read_to_string(config_dir.join("cloud_cache.json")) else {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         };
         let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Vec::new());
         };
+        let linked = val
+            .get("linked_servers")
+            .and_then(serde_json::Value::as_array)
+            .map_or_default(|arr| {
+                arr.iter()
+                    .filter_map(|row| {
+                        let id = row.get("id")?.as_str()?.to_owned();
+                        let origin = row.get("origin")?.as_str()?.to_owned();
+                        let label = row
+                            .get("label")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(&origin)
+                            .to_owned();
+                        let has_tok = load_local_secret(
+                            vault_path,
+                            "cloud",
+                            &format!("linked:{id}:access-token"),
+                        )
+                        .ok()
+                        .flatten()
+                        .is_some();
+                        Some(LinkedServerInfo {
+                            id,
+                            origin,
+                            label,
+                            include_personal_vault: row
+                                .get("include_personal_vault")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false),
+                            reachable: row
+                                .get("reachable")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false),
+                            is_private_or_unreachable: row
+                                .get("is_private_or_unreachable")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false),
+                            reachability_label: row
+                                .get("reachability_label")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("Checking…")
+                                .to_owned(),
+                            reachability_detail: row
+                                .get("reachability_detail")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            signed_in: has_tok,
+                            account_email: row
+                                .get("account_email")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            auth_expired: false,
+                        })
+                    })
+                    .collect()
+            });
         let orgs = val
             .get("organizations")
             .and_then(serde_json::Value::as_array)
@@ -311,6 +440,18 @@ impl LinuxWorkbenchState {
                                 .and_then(serde_json::Value::as_str)
                                 .unwrap_or("member")
                                 .to_owned(),
+                            server_id: row
+                                .get("server_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            server_label: row
+                                .get("server_label")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            server_origin: row
+                                .get("server_origin")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
                         })
                     })
                     .collect()
@@ -338,14 +479,26 @@ impl LinuxWorkbenchState {
                                 .and_then(serde_json::Value::as_str)
                                 .unwrap_or("member")
                                 .to_owned(),
+                            server_id: row
+                                .get("server_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            server_label: row
+                                .get("server_label")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
+                            server_origin: row
+                                .get("server_origin")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned),
                         })
                     })
                     .collect()
             });
-        (orgs, teams)
+        (linked, orgs, teams)
     }
 
-    /// Persists non-secret cloud org/team metadata so restarts render immediately with zero flash.
+    /// Persists non-secret cloud server, org, and team metadata so restarts render immediately with zero flash.
     pub fn persist_cloud_cache(&self) {
         let Some(dir) = self.vault_path.parent() else {
             return;
@@ -354,6 +507,23 @@ impl LinuxWorkbenchState {
         if let Some(ref em) = self.account_email {
             let _ = std::fs::write(dir.join("account_email"), em);
         }
+        let linked_json: Vec<serde_json::Value> = self
+            .linked_servers
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "id": s.id,
+                    "origin": s.origin,
+                    "label": s.label,
+                    "include_personal_vault": s.include_personal_vault,
+                    "reachable": s.reachable,
+                    "is_private_or_unreachable": s.is_private_or_unreachable,
+                    "reachability_label": s.reachability_label,
+                    "reachability_detail": s.reachability_detail,
+                    "account_email": s.account_email,
+                })
+            })
+            .collect();
         let org_json: Vec<serde_json::Value> = self
             .orgs
             .iter()
@@ -363,6 +533,9 @@ impl LinuxWorkbenchState {
                     "name": o.name,
                     "slug": o.slug,
                     "role": o.role,
+                    "server_id": o.server_id,
+                    "server_label": o.server_label,
+                    "server_origin": o.server_origin,
                 })
             })
             .collect();
@@ -376,15 +549,65 @@ impl LinuxWorkbenchState {
                     "parent_team_id": t.parent_team_id,
                     "name": t.name,
                     "role": t.role,
+                    "server_id": t.server_id,
+                    "server_label": t.server_label,
+                    "server_origin": t.server_origin,
                 })
             })
             .collect();
         let payload = serde_json::json!({
             "origin": self.server_origin,
+            "linked_servers": linked_json,
             "organizations": org_json,
             "teams": team_json,
         });
         let _ = std::fs::write(dir.join("cloud_cache.json"), payload.to_string());
+    }
+
+    /// Friendly display label for the primary server (`TermBase Cloud` or host).
+    #[must_use]
+    pub fn primary_server_display_name(&self) -> String {
+        if self.server_origin.contains("api.termbase.app")
+            || self.server_origin.contains("termbase.app")
+        {
+            "TermBase Cloud".to_owned()
+        } else {
+            self.server_origin
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .to_owned()
+        }
+    }
+
+    /// Human-readable vault display name across Primary and Linked servers.
+    #[must_use]
+    pub fn vault_display_name(&self, scope: &str) -> String {
+        if scope.is_empty() || scope == "personal" {
+            return "Personal Vault".to_owned();
+        }
+        if scope == "all" {
+            return "All Vaults".to_owned();
+        }
+        if let Some(o) = self.orgs.iter().find(|o| o.vault_scope() == scope) {
+            return match &o.server_label {
+                Some(lbl) if o.server_id.is_some() => format!("{} ({lbl})", o.name),
+                _ => o.name.clone(),
+            };
+        }
+        if let Some(t) = self.teams.iter().find(|t| t.vault_scope() == scope) {
+            return match &t.server_label {
+                Some(lbl) if t.server_id.is_some() => format!("Team: {} ({lbl})", t.name),
+                _ => format!("Team: {}", t.name),
+            };
+        }
+        if let Some(srv) = self
+            .linked_servers
+            .iter()
+            .find(|s| s.scoped_vault_id("personal") == scope)
+        {
+            return format!("Personal Vault ({})", srv.display_title());
+        }
+        scope.to_owned()
     }
 
     /// Saves a pasted or OAuth-exchanged bearer token into TermBase's encrypted vault.
@@ -417,12 +640,127 @@ impl LinuxWorkbenchState {
         Ok(())
     }
 
-    /// Clears local cloud session and encrypted tokens.
+    /// Persists rotated primary OAuth tokens without failing.
+    pub fn set_cloud_tokens(&mut self, access: &str, refresh: Option<&str>) {
+        let _ = self.sign_in_with_tokens(access, refresh);
+    }
+
+    /// Reads encrypted local OAuth tokens for a secondary/self-hosted server.
+    #[must_use]
+    pub fn linked_server_tokens(&self, server_id: &str) -> (Option<String>, Option<String>) {
+        let access = load_local_secret(
+            &self.vault_path,
+            "cloud",
+            &format!("linked:{server_id}:access-token"),
+        )
+        .ok()
+        .flatten()
+        .map(|s| (*s).clone());
+        let refresh = load_local_secret(
+            &self.vault_path,
+            "cloud",
+            &format!("linked:{server_id}:refresh-token"),
+        )
+        .ok()
+        .flatten()
+        .map(|s| (*s).clone());
+        (access, refresh)
+    }
+
+    /// Saves OAuth2 access + optional rotating refresh token for a linked self-hosted server.
+    pub fn sign_in_linked_server_tokens(
+        &mut self,
+        server_id: &str,
+        token: &str,
+        refresh: Option<&str>,
+    ) -> tb_core::Result<()> {
+        let trimmed = token.trim().to_owned();
+        if trimmed.is_empty() {
+            return Err(tb_core::TermBaseError::invalid_input(
+                "bearer token must not be empty",
+            ));
+        }
+        save_local_secret(
+            &self.vault_path,
+            "cloud",
+            &format!("linked:{server_id}:access-token"),
+            &trimmed,
+        )?;
+        if let Some(rt) = refresh.map(str::trim).filter(|s| !s.is_empty()) {
+            save_local_secret(
+                &self.vault_path,
+                "cloud",
+                &format!("linked:{server_id}:refresh-token"),
+                rt,
+            )?;
+        } else {
+            let _ = delete_local_secret(
+                &self.vault_path,
+                "cloud",
+                &format!("linked:{server_id}:refresh-token"),
+            );
+        }
+        if let Some(srv) = self.linked_servers.iter_mut().find(|s| s.id == server_id) {
+            srv.signed_in = true;
+            srv.auth_expired = false;
+        }
+        self.persist_cloud_cache();
+        Ok(())
+    }
+
+    /// Clears local encrypted OAuth tokens for a linked self-hosted server.
+    pub fn sign_out_linked_server(&mut self, server_id: &str) {
+        let _ = delete_local_secret(
+            &self.vault_path,
+            "cloud",
+            &format!("linked:{server_id}:access-token"),
+        );
+        let _ = delete_local_secret(
+            &self.vault_path,
+            "cloud",
+            &format!("linked:{server_id}:refresh-token"),
+        );
+        if let Some(srv) = self.linked_servers.iter_mut().find(|s| s.id == server_id) {
+            srv.signed_in = false;
+            srv.auth_expired = false;
+            srv.account_email = None;
+        }
+        self.orgs
+            .retain(|o| o.server_id.as_deref() != Some(server_id));
+        self.teams
+            .retain(|t| t.server_id.as_deref() != Some(server_id));
+        self.invitations
+            .retain(|i| i.server_id.as_deref() != Some(server_id));
+        self.sync_scopes
+            .retain(|s| s.server_id.as_deref() != Some(server_id));
+        if self
+            .active_vault_scope
+            .starts_with(&format!("server:{server_id}::"))
+        {
+            "personal".clone_into(&mut self.active_vault_scope);
+        }
+        self.persist_cloud_cache();
+    }
+
+    /// Clears local cloud session and encrypted tokens across Primary and all Linked servers.
     pub fn sign_out(&mut self) {
+        for srv in &self.linked_servers {
+            let _ = delete_local_secret(
+                &self.vault_path,
+                "cloud",
+                &format!("linked:{}:access-token", srv.id),
+            );
+            let _ = delete_local_secret(
+                &self.vault_path,
+                "cloud",
+                &format!("linked:{}:refresh-token", srv.id),
+            );
+        }
         self.access_token = None;
         self.refresh_token = None;
         self.sync_session_expired = false;
         self.account_email = None;
+        self.linked_servers.clear();
         self.orgs.clear();
         self.teams.clear();
         self.sync_scopes.clear();
@@ -459,7 +797,8 @@ impl LinuxWorkbenchState {
         }
     }
 
-    /// Applies a refreshed cloud workspace snapshot and merges any pulled org/team records.
+    /// Applies a refreshed multi-server cloud workspace snapshot and merges pulled records,
+    /// retaining cached orgs/teams for unreachable private/VPN servers.
     pub fn apply_cloud_snapshot(&mut self, snap: CloudWorkspaceSnapshot) {
         if let Some(at) = snap.rotated_access_token {
             let _ = save_local_secret(&self.vault_path, "cloud", "oauth-access-token", &at);
@@ -469,12 +808,56 @@ impl LinuxWorkbenchState {
             let _ = save_local_secret(&self.vault_path, "cloud", "oauth-refresh-token", &rt);
             self.refresh_token = Some(rt);
         }
+        for (sid, at, rt) in snap.rotated_linked_tokens {
+            let _ = save_local_secret(
+                &self.vault_path,
+                "cloud",
+                &format!("linked:{sid}:access-token"),
+                &at,
+            );
+            if let Some(ref next_rt) = rt {
+                let _ = save_local_secret(
+                    &self.vault_path,
+                    "cloud",
+                    &format!("linked:{sid}:refresh-token"),
+                    next_rt,
+                );
+            }
+        }
         self.sync_session_expired = false;
         self.account_email = Some(snap.email);
-        self.orgs = snap.orgs;
-        self.teams = snap.teams;
+        self.linked_servers = snap.linked_servers;
+
+        // Preserve previously cached orgs & teams belonging to unreachable/private linked servers
+        let mut merged_orgs = snap.orgs;
+        let mut merged_teams = snap.teams;
+        if !snap.unreachable_server_ids.is_empty() {
+            for prev_org in &self.orgs {
+                if let Some(ref sid) = prev_org.server_id
+                    && snap.unreachable_server_ids.contains(sid)
+                    && !merged_orgs
+                        .iter()
+                        .any(|o| o.id == prev_org.id && o.server_id == prev_org.server_id)
+                {
+                    merged_orgs.push(prev_org.clone());
+                }
+            }
+            for prev_team in &self.teams {
+                if let Some(ref sid) = prev_team.server_id
+                    && snap.unreachable_server_ids.contains(sid)
+                    && !merged_teams
+                        .iter()
+                        .any(|t| t.id == prev_team.id && t.server_id == prev_team.server_id)
+                {
+                    merged_teams.push(prev_team.clone());
+                }
+            }
+        }
+        self.orgs = merged_orgs;
+        self.teams = merged_teams;
         self.sync_scopes = snap.scopes;
         self.invitations = snap.invitations;
+
         let mut changed = false;
         for grp in snap.pulled_groups {
             if let Some(existing) = self.doc.groups.iter_mut().find(|g| g.id == grp.id) {
@@ -1354,18 +1737,33 @@ impl LinuxWorkbenchState {
     /// Monotonic desktop build number matching release manifests.
     pub const BUILD_NUMBER: u64 = crate::updater::current_build_number();
 
-    /// Fetches `/v2/me`, `/v2/orgs`, nested teams for each org, `/v2/sync/scopes`,
-    /// registers this Linux device (`POST /v2/devices`), transparently rotates expired OAuth
-    /// access tokens via `refresh_token`, and pulls/pushes all vault scopes.
-    #[allow(clippy::too_many_lines)]
-    pub async fn fetch_cloud_workspace(
+    /// Internal helper syncing one server (`server_id == None` for Primary, `Some` for Linked).
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    async fn sync_single_server(
         origin: &str,
         token: &str,
         refresh_token: Option<&str>,
         vault_path: &std::path::Path,
-        local_groups: Vec<Group>,
-        local_hosts: Vec<Host>,
-    ) -> tb_core::Result<CloudWorkspaceSnapshot> {
+        local_groups: &[Group],
+        local_hosts: &[Host],
+        server_id: Option<&str>,
+        server_label: Option<&str>,
+        include_personal_vault: bool,
+    ) -> tb_core::Result<(
+        String,
+        String,
+        serde_json::Value,
+        Vec<CloudOrgInfo>,
+        Vec<CloudTeamInfo>,
+        Vec<CloudScopeInfo>,
+        Vec<CloudInvitationInfo>,
+        Vec<Group>,
+        Vec<Host>,
+        usize,
+        usize,
+        Option<String>,
+        Option<String>,
+    )> {
         let client = CloudApiClient::new(origin)?;
         let mut active_token = token.to_owned();
         let mut rotated_access_token: Option<String> = None;
@@ -1403,6 +1801,10 @@ impl LinuxWorkbenchState {
             .unwrap_or(&email)
             .to_owned();
 
+        let sid_owned = server_id.map(str::to_owned);
+        let slbl_owned = server_label.map(str::to_owned);
+        let sorig_owned = server_id.map(|_| origin.to_owned());
+
         let orgs_val = client.list_orgs(token).await.unwrap_or_default();
         let org_rows = orgs_val
             .get("organizations")
@@ -1432,6 +1834,9 @@ impl LinuxWorkbenchState {
                     name: name.to_owned(),
                     slug,
                     role,
+                    server_id: sid_owned.clone(),
+                    server_label: slbl_owned.clone(),
+                    server_origin: sorig_owned.clone(),
                 });
             }
         }
@@ -1460,6 +1865,9 @@ impl LinuxWorkbenchState {
                                 .and_then(serde_json::Value::as_str)
                                 .unwrap_or("member")
                                 .to_owned(),
+                            server_id: sid_owned.clone(),
+                            server_label: slbl_owned.clone(),
+                            server_origin: sorig_owned.clone(),
                         });
                     }
                 }
@@ -1510,9 +1918,14 @@ impl LinuxWorkbenchState {
             .and_then(serde_json::Value::as_array)
         {
             for row in arr {
-                if let Some(sc) = row.get("scope").and_then(serde_json::Value::as_str) {
+                if let Some(wire) = row.get("scope").and_then(serde_json::Value::as_str) {
+                    if server_id.is_some() && wire == "personal" && !include_personal_vault {
+                        continue;
+                    }
+                    let local_scope = format_scoped_vault_id(server_id, wire);
                     scopes.push(CloudScopeInfo {
-                        scope: sc.to_owned(),
+                        scope: local_scope,
+                        wire_scope: wire.to_owned(),
                         role: row
                             .get("role")
                             .and_then(serde_json::Value::as_str)
@@ -1530,6 +1943,8 @@ impl LinuxWorkbenchState {
                             .get("stopped")
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false),
+                        server_id: sid_owned.clone(),
+                        server_label: slbl_owned.clone(),
                     });
                 }
             }
@@ -1544,7 +1959,7 @@ impl LinuxWorkbenchState {
             let mut cursor: Option<String> = None;
             for _ in 0..20 {
                 let Ok(page) = client
-                    .pull_sync_changes(token, &sc.scope, cursor.as_deref())
+                    .pull_sync_changes(token, &sc.wire_scope, cursor.as_deref())
                     .await
                 else {
                     break;
@@ -1622,6 +2037,7 @@ impl LinuxWorkbenchState {
                         && let Some(map) = patch.as_object_mut()
                     {
                         map.remove("id");
+                        map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
                         let base_ver = server_versions
                             .get(&format!("group|{}", g.id))
                             .copied()
@@ -1649,6 +2065,7 @@ impl LinuxWorkbenchState {
                         map.remove("id");
                         map.remove("pre_connect_hook");
                         map.remove("post_disconnect_hook");
+                        map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
                         let base_ver = server_versions
                             .get(&format!("host|{}", h.id))
                             .copied()
@@ -1665,7 +2082,7 @@ impl LinuxWorkbenchState {
                 if !changes.is_empty() {
                     let payload = serde_json::json!({ "epoch": sc.epoch, "changes": changes });
                     if let Ok(res) = client
-                        .push_sync_changes_with_seed_b64(token, seed, &sc.scope, &payload)
+                        .push_sync_changes_with_seed_b64(token, seed, &sc.wire_scope, &payload)
                         .await
                         && let Some(results) =
                             res.get("results").and_then(serde_json::Value::as_array)
@@ -1719,13 +2136,17 @@ impl LinuxWorkbenchState {
                     target_name,
                     role,
                     inviter_email,
+                    server_id: sid_owned.clone(),
+                    server_label: slbl_owned.clone(),
+                    server_origin: sorig_owned.clone(),
                 });
             }
         }
 
-        Ok(CloudWorkspaceSnapshot {
+        Ok((
             email,
             display_name,
+            me,
             orgs,
             teams,
             scopes,
@@ -1736,17 +2157,368 @@ impl LinuxWorkbenchState {
             pulled_count,
             rotated_access_token,
             rotated_refresh_token,
+        ))
+    }
+
+    /// Fetches Primary + all account-linked self-hosted servers: probes reachability (marking
+    /// private/VPN servers `"Private / Unreachable"` without blocking Primary sync), rotates
+    /// expired per-server OAuth refresh tokens, registers devices, reconciles invitations across
+    /// all connected servers, and pulls/pushes every authorized vault scope.
+    #[allow(clippy::too_many_lines)]
+    pub async fn fetch_cloud_workspace(
+        origin: &str,
+        token: &str,
+        refresh_token: Option<&str>,
+        vault_path: &std::path::Path,
+        local_groups: Vec<Group>,
+        local_hosts: Vec<Host>,
+    ) -> tb_core::Result<CloudWorkspaceSnapshot> {
+        let (
+            email,
+            display_name,
+            me,
+            mut orgs,
+            mut teams,
+            mut scopes,
+            mut invitations,
+            mut pulled_groups,
+            mut pulled_hosts,
+            mut pushed_count,
+            mut pulled_count,
+            rotated_access_token,
+            rotated_refresh_token,
+        ) = Self::sync_single_server(
+            origin,
+            token,
+            refresh_token,
+            vault_path,
+            &local_groups,
+            &local_hosts,
+            None,
+            None,
+            true,
+        )
+        .await?;
+
+        let active_primary_tok = rotated_access_token.as_deref().unwrap_or(token);
+        let primary_client = CloudApiClient::new(origin)?;
+        let raw_linked_val = primary_client
+            .list_linked_servers(active_primary_tok)
+            .await
+            .ok();
+        let linked_rows = raw_linked_val
+            .as_ref()
+            .and_then(|v| v.get("servers").and_then(serde_json::Value::as_array))
+            .or_else(|| {
+                me.get("linked_servers")
+                    .and_then(serde_json::Value::as_array)
+            })
+            .cloned()
+            .unwrap_or_default();
+
+        let mut linked_servers = Vec::new();
+        let mut rotated_linked_tokens = Vec::new();
+        let mut unreachable_server_ids = Vec::new();
+
+        for row in &linked_rows {
+            let Some(sid) = row.get("id").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(sorigin) = row.get("origin").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let label = row
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(sorigin)
+                .to_owned();
+            let include_personal = row
+                .get("include_personal_vault")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+
+            let sec_tok =
+                load_local_secret(vault_path, "cloud", &format!("linked:{sid}:access-token"))
+                    .ok()
+                    .flatten()
+                    .map(|s| (*s).clone());
+            let sec_ref =
+                load_local_secret(vault_path, "cloud", &format!("linked:{sid}:refresh-token"))
+                    .ok()
+                    .flatten()
+                    .map(|s| (*s).clone());
+
+            let probe = match CloudApiClient::new(sorigin) {
+                Ok(c) => c.probe_reachability().await,
+                Err(e) => tb_cloud_api::ServerReachabilityReport {
+                    reachable: false,
+                    origin: sorigin.to_owned(),
+                    profile: None,
+                    version: None,
+                    latency_ms: 0,
+                    is_private_or_unreachable: true,
+                    status_label: "Invalid URL".to_owned(),
+                    detail: Some(e.to_string()),
+                },
+            };
+
+            let mut srv_info = LinkedServerInfo {
+                id: sid.to_owned(),
+                origin: sorigin.to_owned(),
+                label: label.clone(),
+                include_personal_vault: include_personal,
+                reachable: probe.reachable,
+                is_private_or_unreachable: probe.is_private_or_unreachable,
+                reachability_label: probe.status_label.clone(),
+                reachability_detail: probe.detail.clone(),
+                signed_in: sec_tok.is_some(),
+                account_email: None,
+                auth_expired: false,
+            };
+
+            if !probe.reachable {
+                unreachable_server_ids.push(sid.to_owned());
+                linked_servers.push(srv_info);
+                continue;
+            }
+
+            if let Some(ref stoken) = sec_tok {
+                match Self::sync_single_server(
+                    sorigin,
+                    stoken,
+                    sec_ref.as_deref(),
+                    vault_path,
+                    &local_groups,
+                    &local_hosts,
+                    Some(sid),
+                    Some(srv_info.display_title()),
+                    include_personal,
+                )
+                .await
+                {
+                    Ok((
+                        sec_email,
+                        _sec_dn,
+                        _sec_me,
+                        sec_orgs,
+                        sec_teams,
+                        sec_scopes,
+                        sec_invs,
+                        sec_pulled_groups,
+                        sec_pulled_hosts,
+                        sec_up,
+                        sec_down,
+                        sec_next_access,
+                        sec_next_refresh,
+                    )) => {
+                        srv_info.account_email = Some(sec_email);
+                        srv_info.signed_in = true;
+                        srv_info.auth_expired = false;
+                        if let Some(at) = sec_next_access {
+                            rotated_linked_tokens.push((sid.to_owned(), at, sec_next_refresh));
+                        }
+                        orgs.extend(sec_orgs);
+                        teams.extend(sec_teams);
+                        scopes.extend(sec_scopes);
+                        invitations.extend(sec_invs);
+                        pulled_groups.extend(sec_pulled_groups);
+                        pulled_hosts.extend(sec_pulled_hosts);
+                        pushed_count += sec_up;
+                        pulled_count += sec_down;
+                    }
+                    Err(err) if err.code == tb_core::ErrorCode::AuthFailed => {
+                        srv_info.auth_expired = true;
+                    }
+                    Err(err) => {
+                        srv_info.reachable = false;
+                        srv_info.is_private_or_unreachable = true;
+                        "Private / Unreachable".clone_into(&mut srv_info.reachability_label);
+                        srv_info.reachability_detail = Some(err.to_string());
+                        unreachable_server_ids.push(sid.to_owned());
+                    }
+                }
+            }
+
+            linked_servers.push(srv_info);
+        }
+
+        Ok(CloudWorkspaceSnapshot {
+            email,
+            display_name,
+            linked_servers,
+            orgs,
+            teams,
+            scopes,
+            invitations,
+            pulled_groups,
+            pulled_hosts,
+            pushed_count,
+            pulled_count,
+            rotated_access_token,
+            rotated_refresh_token,
+            rotated_linked_tokens,
+            unreachable_server_ids,
         })
     }
 
+    /// Saves a self-hosted TermBase server to the Primary account (`POST /v2/account/linked-servers`)
+    /// and probes its live reachability so private/VPN servers are clearly indicated immediately.
+    pub async fn add_linked_server(
+        origin: &str,
+        token: &str,
+        refresh_token: Option<&str>,
+        server_origin: &str,
+        label: &str,
+        include_personal_vault: bool,
+    ) -> tb_core::Result<(LinkedServerInfo, Option<String>, Option<String>)> {
+        let client = CloudApiClient::new(origin)?;
+        let mut rotated_access: Option<String> = None;
+        let mut rotated_refresh: Option<String> = None;
+        let val = match client
+            .add_linked_server(token, server_origin, label, include_personal_vault)
+            .await
+        {
+            Ok(v) => v,
+            Err(err)
+                if err.code == tb_core::ErrorCode::AuthFailed
+                    && refresh_token.is_some_and(|rt| !rt.trim().is_empty()) =>
+            {
+                let rt = refresh_token.unwrap_or_default().trim();
+                let refreshed = client.refresh_token("termbase-linux", rt).await?;
+                let next_tok = refreshed.access_token.clone();
+                rotated_access = Some(refreshed.access_token);
+                rotated_refresh = refreshed.refresh_token;
+                client
+                    .add_linked_server(&next_tok, server_origin, label, include_personal_vault)
+                    .await?
+            }
+            Err(err) => return Err(err),
+        };
+        let row = val.get("server").unwrap_or(&val);
+        let id = row
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let saved_origin = row
+            .get("origin")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(server_origin)
+            .to_owned();
+        let saved_label = row
+            .get("label")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(label)
+            .to_owned();
+        let inc = row
+            .get("include_personal_vault")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(include_personal_vault);
+
+        let probe = match CloudApiClient::new(&saved_origin) {
+            Ok(c) => c.probe_reachability().await,
+            Err(e) => tb_cloud_api::ServerReachabilityReport {
+                reachable: false,
+                origin: saved_origin.clone(),
+                profile: None,
+                version: None,
+                latency_ms: 0,
+                is_private_or_unreachable: true,
+                status_label: "Private / Unreachable".to_owned(),
+                detail: Some(e.to_string()),
+            },
+        };
+
+        let info = LinkedServerInfo {
+            id,
+            origin: saved_origin,
+            label: saved_label,
+            include_personal_vault: inc,
+            reachable: probe.reachable,
+            is_private_or_unreachable: probe.is_private_or_unreachable,
+            reachability_label: probe.status_label,
+            reachability_detail: probe.detail,
+            signed_in: false,
+            account_email: None,
+            auth_expired: false,
+        };
+        Ok((info, rotated_access, rotated_refresh))
+    }
+
+    /// Updates a linked self-hosted server's label or Personal Vault sync toggle on the Primary account.
+    pub async fn update_linked_server(
+        origin: &str,
+        token: &str,
+        refresh_token: Option<&str>,
+        server_id: &str,
+        label: Option<&str>,
+        include_personal_vault: Option<bool>,
+    ) -> tb_core::Result<(Option<String>, Option<String>)> {
+        let client = CloudApiClient::new(origin)?;
+        let mut rotated_access: Option<String> = None;
+        let mut rotated_refresh: Option<String> = None;
+        match client
+            .update_linked_server(token, server_id, label, include_personal_vault)
+            .await
+        {
+            Ok(_) => {}
+            Err(err)
+                if err.code == tb_core::ErrorCode::AuthFailed
+                    && refresh_token.is_some_and(|rt| !rt.trim().is_empty()) =>
+            {
+                let rt = refresh_token.unwrap_or_default().trim();
+                let refreshed = client.refresh_token("termbase-linux", rt).await?;
+                let next_tok = refreshed.access_token.clone();
+                rotated_access = Some(refreshed.access_token);
+                rotated_refresh = refreshed.refresh_token;
+                let _ = client
+                    .update_linked_server(&next_tok, server_id, label, include_personal_vault)
+                    .await?;
+            }
+            Err(err) => return Err(err),
+        }
+        Ok((rotated_access, rotated_refresh))
+    }
+
+    /// Removes a linked self-hosted server from the Primary account (`DELETE /v2/account/linked-servers/{id}`).
+    pub async fn delete_linked_server(
+        origin: &str,
+        token: &str,
+        refresh_token: Option<&str>,
+        server_id: &str,
+    ) -> tb_core::Result<(Option<String>, Option<String>)> {
+        let client = CloudApiClient::new(origin)?;
+        let mut rotated_access: Option<String> = None;
+        let mut rotated_refresh: Option<String> = None;
+        match client.delete_linked_server(token, server_id).await {
+            Ok(()) => {}
+            Err(err)
+                if err.code == tb_core::ErrorCode::AuthFailed
+                    && refresh_token.is_some_and(|rt| !rt.trim().is_empty()) =>
+            {
+                let rt = refresh_token.unwrap_or_default().trim();
+                let refreshed = client.refresh_token("termbase-linux", rt).await?;
+                let next_tok = refreshed.access_token.clone();
+                rotated_access = Some(refreshed.access_token);
+                rotated_refresh = refreshed.refresh_token;
+                client.delete_linked_server(&next_tok, server_id).await?;
+            }
+            Err(err) => return Err(err),
+        }
+        Ok((rotated_access, rotated_refresh))
+    }
+
     /// Creates a new cloud organization via `POST /v2/orgs`, transparently rotating an
-    /// expired access token when a `refresh_token` is present.
+    /// expired access token when a `refresh_token` is present (supports Primary & Linked servers).
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_cloud_org(
         origin: &str,
         token: &str,
         refresh_token: Option<&str>,
         name: &str,
         slug: &str,
+        server_id: Option<&str>,
+        server_label: Option<&str>,
     ) -> tb_core::Result<(CloudOrgInfo, Option<String>, Option<String>)> {
         let client = CloudApiClient::new(origin)?;
         let body = serde_json::json!({ "name": name, "slug": slug });
@@ -1789,12 +2561,16 @@ impl LinuxWorkbenchState {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("owner")
                 .to_owned(),
+            server_id: server_id.map(str::to_owned),
+            server_label: server_label.map(str::to_owned),
+            server_origin: server_id.map(|_| origin.to_owned()),
         };
         Ok((org, rotated_access, rotated_refresh))
     }
 
     /// Creates a new nested team via `POST /v2/orgs/{org_id}/teams`, transparently rotating an
-    /// expired access token when a `refresh_token` is present.
+    /// expired access token when a `refresh_token` is present (supports Primary & Linked servers).
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_cloud_team(
         origin: &str,
         token: &str,
@@ -1803,6 +2579,8 @@ impl LinuxWorkbenchState {
         name: &str,
         slug: &str,
         parent_team_id: Option<&str>,
+        server_id: Option<&str>,
+        server_label: Option<&str>,
     ) -> tb_core::Result<(CloudTeamInfo, Option<String>, Option<String>)> {
         let client = CloudApiClient::new(origin)?;
         let body = serde_json::json!({
@@ -1850,35 +2628,79 @@ impl LinuxWorkbenchState {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("owner")
                 .to_owned(),
+            server_id: server_id.map(str::to_owned),
+            server_label: server_label.map(str::to_owned),
+            server_origin: server_id.map(|_| origin.to_owned()),
         };
         Ok((team, rotated_access, rotated_refresh))
     }
 
-    /// Accepts an incoming org or team invitation.
+    /// Accepts an incoming org or team invitation (transparently refreshing expired tokens).
     pub async fn accept_cloud_invitation(
         origin: &str,
         token: &str,
+        refresh_token: Option<&str>,
         kind: &str,
         invitation_id: &str,
-    ) -> tb_core::Result<()> {
+    ) -> tb_core::Result<(Option<String>, Option<String>)> {
         let client = CloudApiClient::new(origin)?;
-        let _ = client
+        let mut rotated_access: Option<String> = None;
+        let mut rotated_refresh: Option<String> = None;
+        match client
             .accept_incoming_invitation(token, kind, invitation_id)
-            .await?;
-        Ok(())
+            .await
+        {
+            Ok(_) => {}
+            Err(err)
+                if err.code == tb_core::ErrorCode::AuthFailed
+                    && refresh_token.is_some_and(|rt| !rt.trim().is_empty()) =>
+            {
+                let rt = refresh_token.unwrap_or_default().trim();
+                let refreshed = client.refresh_token("termbase-linux", rt).await?;
+                let next_tok = refreshed.access_token.clone();
+                rotated_access = Some(refreshed.access_token);
+                rotated_refresh = refreshed.refresh_token;
+                let _ = client
+                    .accept_incoming_invitation(&next_tok, kind, invitation_id)
+                    .await?;
+            }
+            Err(err) => return Err(err),
+        }
+        Ok((rotated_access, rotated_refresh))
     }
 
-    /// Declines an incoming org or team invitation.
+    /// Declines an incoming org or team invitation (transparently refreshing expired tokens).
     pub async fn decline_cloud_invitation(
         origin: &str,
         token: &str,
+        refresh_token: Option<&str>,
         kind: &str,
         invitation_id: &str,
-    ) -> tb_core::Result<()> {
+    ) -> tb_core::Result<(Option<String>, Option<String>)> {
         let client = CloudApiClient::new(origin)?;
-        client
+        let mut rotated_access: Option<String> = None;
+        let mut rotated_refresh: Option<String> = None;
+        match client
             .decline_incoming_invitation(token, kind, invitation_id)
             .await
+        {
+            Ok(()) => {}
+            Err(err)
+                if err.code == tb_core::ErrorCode::AuthFailed
+                    && refresh_token.is_some_and(|rt| !rt.trim().is_empty()) =>
+            {
+                let rt = refresh_token.unwrap_or_default().trim();
+                let refreshed = client.refresh_token("termbase-linux", rt).await?;
+                let next_tok = refreshed.access_token.clone();
+                rotated_access = Some(refreshed.access_token);
+                rotated_refresh = refreshed.refresh_token;
+                client
+                    .decline_incoming_invitation(&next_tok, kind, invitation_id)
+                    .await?;
+            }
+            Err(err) => return Err(err),
+        }
+        Ok((rotated_access, rotated_refresh))
     }
 
     /// Checks and cryptographically verifies the signed Ed25519 OTA manifest from the configured server origin.

@@ -350,6 +350,10 @@ func NewServerHandler(d *Dependencies) http.Handler {
 				"epoch": sc.Epoch,
 			})
 		}
+		linkedServers, err := d.Accounts.ListLinkedServers(r.Context(), claims.Sub)
+		if err != nil {
+			linkedServers = []identity.LinkedServer{}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"account_id":     acc.ID,
 			"email":          acc.Email,
@@ -365,9 +369,100 @@ func NewServerHandler(d *Dependencies) http.Handler {
 				"oidc_sso_enabled":      cfg.OIDCSSOEnabled(),
 				"ota_updates_enabled":   cfg.OTAUpdatesEnabled(),
 			},
-			"organizations": orgList,
-			"vaults":        vaultList,
+			"organizations":  orgList,
+			"vaults":         vaultList,
+			"linked_servers": linkedServers,
 		})
+	})
+
+	// --- Account-Synced Linked Self-Hosted Servers ---
+	mux.HandleFunc("GET /v2/account/linked-servers", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		list, err := d.Accounts.ListLinkedServers(r.Context(), claims.Sub)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "internal_error", Detail: "failed to list linked servers", Instance: r.URL.Path})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"linked_servers": list})
+	})
+
+	mux.HandleFunc("POST /v2/account/linked-servers", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		var req struct {
+			Origin               string `json:"origin"`
+			Label                string `json:"label"`
+			IncludePersonalVault bool   `json:"include_personal_vault"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_json", Detail: "invalid linked server JSON", Instance: r.URL.Path})
+			return
+		}
+		// Prevent linking the same server to itself
+		normIn, _, normErr := identity.NormalizeServerOrigin(req.Origin)
+		if normErr != nil {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: normErr.Error(), Instance: r.URL.Path})
+			return
+		}
+		if selfNorm, _, selfErr := identity.NormalizeServerOrigin(cfg.PublicOrigin); selfErr == nil && strings.EqualFold(normIn, selfNorm) {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: "cannot link this server to itself as a secondary server", Instance: r.URL.Path})
+			return
+		}
+		srv, err := d.Accounts.UpsertLinkedServer(r.Context(), claims.Sub, req.Origin, req.Label, req.IncludePersonalVault)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		writeJSON(w, http.StatusCreated, srv)
+	})
+
+	mux.HandleFunc("PATCH /v2/account/linked-servers/{server_id}", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		var req struct {
+			Label                *string `json:"label"`
+			IncludePersonalVault *bool   `json:"include_personal_vault"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_json", Detail: "invalid linked server update JSON", Instance: r.URL.Path})
+			return
+		}
+		srv, err := d.Accounts.UpdateLinkedServer(r.Context(), claims.Sub, r.PathValue("server_id"), req.Label, req.IncludePersonalVault)
+		if errors.Is(err, identity.ErrNotFound) {
+			problem.NotFound(w, r, "linked server not found")
+			return
+		}
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusBadRequest, Code: "invalid_input", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		writeJSON(w, http.StatusOK, srv)
+	})
+
+	mux.HandleFunc("DELETE /v2/account/linked-servers/{server_id}", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		if err := d.Accounts.DeleteLinkedServer(r.Context(), claims.Sub, r.PathValue("server_id")); errors.Is(err, identity.ErrNotFound) {
+			problem.NotFound(w, r, "linked server not found")
+			return
+		} else if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "internal_error", Detail: "failed to remove linked server", Instance: r.URL.Path})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	// --- Devices & Ed25519 Entitlements ---

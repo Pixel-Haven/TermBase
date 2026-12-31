@@ -105,6 +105,24 @@ impl Default for SyncLimits {
 pub struct SyncScopeDescriptor {
     /// Scope wire identifier (`personal`, `org:<uuid>`, `team:<uuid>`).
     pub scope: String,
+    /// Human-readable vault name (`Personal Vault`, org name, or `Org / Team`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Owning organization UUID for org/team scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<String>,
+    /// Owning organization display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_name: Option<String>,
+    /// Team UUID for team scopes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_id: Option<String>,
+    /// Team display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_name: Option<String>,
+    /// Organization or team URL slug.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
     /// Caller's RBAC role for this scope.
     pub role: VaultRole,
     /// Current scope epoch.
@@ -117,6 +135,74 @@ pub struct SyncScopeDescriptor {
     pub stopped: bool,
     /// Whether an admin/owner action requires rotating the Vault Key (`VK`).
     pub vault_key_rotation_required: Option<bool>,
+}
+
+/// Account-synced secondary/self-hosted TermBase server bookmark (`GET /v2/account/linked-servers`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedServerRecord {
+    /// Stable UUIDv7 assigned by the primary account server.
+    pub id: String,
+    /// Canonical `https://host[:port]` (or private LAN `http://...`) origin.
+    pub origin: String,
+    /// Human-friendly display label.
+    pub label: String,
+    /// Whether this secondary server's own Personal Vault should also be synced.
+    #[serde(default)]
+    pub include_personal_vault: bool,
+    /// RFC 3339 creation timestamp.
+    #[serde(default)]
+    pub created_at: String,
+    /// RFC 3339 last-update timestamp.
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+/// Fast non-blocking reachability probe result for a primary or self-hosted TermBase server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerReachabilityReport {
+    /// Whether `/healthz` responded with HTTP 2xx.
+    pub reachable: bool,
+    /// Probed server origin.
+    pub origin: String,
+    /// Server profile (`saas` or `selfhosted`) when reachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Server version string when reachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Round-trip latency in milliseconds.
+    pub latency_ms: u64,
+    /// True when the server could not be reached over the current network (e.g. private LAN / VPN required).
+    pub is_private_or_unreachable: bool,
+    /// Short user-facing status badge label (`Online`, `Private / Unreachable`, `Timed Out`, `TLS Error`).
+    pub status_label: String,
+    /// Diagnostic detail when unreachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Formats a collision-free local vault identifier across Primary (`server_id == None`)
+/// and Secondary/Self-Hosted (`server_id == Some(id)`) servers.
+#[must_use]
+pub fn format_scoped_vault_id(server_id: Option<&str>, wire_scope: &str) -> String {
+    match server_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => format!("server:{sid}::{wire_scope}"),
+        None => wire_scope.to_owned(),
+    }
+}
+
+/// Parses a local vault identifier back into `(server_id, wire_scope)`.
+/// Primary server scopes (`personal`, `org:<id>`, `team:<id>`) return `(None, scope)`.
+#[must_use]
+pub fn parse_scoped_vault_id(local_vault_id: &str) -> (Option<&str>, &str) {
+    if let Some(rest) = local_vault_id.strip_prefix("server:")
+        && let Some((sid, wire)) = rest.split_once("::")
+        && !sid.is_empty()
+        && !wire.is_empty()
+    {
+        return (Some(sid), wire);
+    }
+    (None, local_vault_id)
 }
 
 /// Downloadable OTA artifact metadata returned by `GET /v2/updates/check`.
@@ -166,16 +252,52 @@ pub struct CloudApiClient {
     http: reqwest::Client,
 }
 
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
+fn is_private_or_local_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+        || h.ends_with(".lan")
+        || h.ends_with(".home.arpa")
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    false
+}
+
 impl CloudApiClient {
     /// Constructs a new `/v2` client targeting `origin` (no trailing slash).
+    /// Allows `https://` for any server and `http://` for loopback / RFC1918 private LAN hosts.
     pub fn new(origin: &str) -> Result<Self> {
         let trimmed = origin.trim().trim_end_matches('/');
-        if !trimmed.starts_with("https://")
-            && !trimmed.starts_with("http://127.0.0.1")
-            && !trimmed.starts_with("http://localhost")
+        let parsed = url::Url::parse(trimmed).map_err(|_| {
+            TermBaseError::invalid_input(
+                "termbase-cloud origin must be a valid https:// URL (or private LAN http://)",
+            )
+        })?;
+        let scheme = parsed.scheme();
+        let host = parsed.host_str().unwrap_or_default();
+        if host.is_empty()
+            || (scheme != "https" && !(scheme == "http" && is_private_or_local_host(host)))
         {
             return Err(TermBaseError::invalid_input(
-                "termbase-cloud origin must use https:// (or localhost for development)",
+                "termbase-cloud origin must use https:// (or http:// for private LAN/loopback)",
             ));
         }
         let http = reqwest::Client::builder()
@@ -308,6 +430,154 @@ impl CloudApiClient {
     /// Calls `GET /v2/orgs`.
     pub async fn list_orgs(&self, access_token: &str) -> Result<Value> {
         self.get_json("/v2/orgs", Some(access_token)).await
+    }
+
+    /// Probes `GET /healthz` with a fast 4-second timeout to determine whether a self-hosted
+    /// or private-network TermBase server is reachable from the current network.
+    pub async fn probe_reachability(&self) -> ServerReachabilityReport {
+        let start = std::time::Instant::now();
+        let url = format!("{}/healthz", self.origin);
+        let probe_client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(4))
+            .connect_timeout(std::time::Duration::from_secs(3))
+            .build();
+        let client = match probe_client {
+            Ok(c) => c,
+            Err(_) => self.http.clone(),
+        };
+        match client.get(&url).send().await {
+            Ok(resp) => {
+                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if status.is_success() {
+                    let parsed: Option<Value> = serde_json::from_str(&body).ok();
+                    let profile = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("profile"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let version = parsed
+                        .as_ref()
+                        .and_then(|v| v.get("version"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    ServerReachabilityReport {
+                        reachable: true,
+                        origin: self.origin.clone(),
+                        profile,
+                        version,
+                        latency_ms: elapsed,
+                        is_private_or_unreachable: false,
+                        status_label: "Online".to_owned(),
+                        detail: None,
+                    }
+                } else {
+                    ServerReachabilityReport {
+                        reachable: false,
+                        origin: self.origin.clone(),
+                        profile: None,
+                        version: None,
+                        latency_ms: elapsed,
+                        is_private_or_unreachable: true,
+                        status_label: format!("HTTP {}", status.as_u16()),
+                        detail: Some(format!(
+                            "Server returned HTTP {} at /healthz",
+                            status.as_u16()
+                        )),
+                    }
+                }
+            }
+            Err(err) => {
+                let elapsed = u64::try_from(start.elapsed().as_millis()).unwrap_or(0);
+                let msg = err.to_string();
+                let low = msg.to_ascii_lowercase();
+                let status_label = if err.is_timeout() {
+                    "Private / Timed Out"
+                } else if low.contains("certificate") || low.contains("tls") || low.contains("ssl")
+                {
+                    "TLS Error"
+                } else {
+                    "Private / Unreachable"
+                };
+                ServerReachabilityReport {
+                    reachable: false,
+                    origin: self.origin.clone(),
+                    profile: None,
+                    version: None,
+                    latency_ms: elapsed,
+                    is_private_or_unreachable: true,
+                    status_label: status_label.to_owned(),
+                    detail: Some(msg),
+                }
+            }
+        }
+    }
+
+    /// Calls `GET /v2/account/linked-servers`.
+    pub async fn list_linked_servers(&self, access_token: &str) -> Result<Value> {
+        self.get_json("/v2/account/linked-servers", Some(access_token))
+            .await
+    }
+
+    /// Calls `POST /v2/account/linked-servers` to save (or update) a self-hosted server on the user's account.
+    pub async fn add_linked_server(
+        &self,
+        access_token: &str,
+        server_origin: &str,
+        label: &str,
+        include_personal_vault: bool,
+    ) -> Result<Value> {
+        let body = serde_json::json!({
+            "origin": server_origin,
+            "label": label,
+            "include_personal_vault": include_personal_vault,
+        });
+        self.post_json("/v2/account/linked-servers", Some(access_token), &body)
+            .await
+    }
+
+    /// Calls `PATCH /v2/account/linked-servers/{server_id}`.
+    pub async fn update_linked_server(
+        &self,
+        access_token: &str,
+        server_id: &str,
+        label: Option<&str>,
+        include_personal_vault: Option<bool>,
+    ) -> Result<Value> {
+        let mut map = serde_json::Map::new();
+        if let Some(lbl) = label {
+            map.insert("label".to_owned(), Value::String(lbl.to_owned()));
+        }
+        if let Some(inc) = include_personal_vault {
+            map.insert("include_personal_vault".to_owned(), Value::Bool(inc));
+        }
+        self.patch_json(
+            &format!("/v2/account/linked-servers/{server_id}"),
+            Some(access_token),
+            &Value::Object(map),
+        )
+        .await
+    }
+
+    /// Calls `DELETE /v2/account/linked-servers/{server_id}`.
+    pub async fn delete_linked_server(&self, access_token: &str, server_id: &str) -> Result<()> {
+        let resp = self
+            .http
+            .delete(format!(
+                "{}/v2/account/linked-servers/{server_id}",
+                self.origin
+            ))
+            .bearer_auth(access_token)
+            .send()
+            .await
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+        if resp.status().is_success() {
+            Ok(())
+        } else {
+            let _: Value = parse_typed_response(resp).await?;
+            Ok(())
+        }
     }
 
     /// Calls `GET /v2/orgs/{org_id}` (returns org, members, nested teams, pending invitations).
@@ -589,6 +859,18 @@ impl CloudApiClient {
             .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
         parse_typed_response(resp).await
     }
+
+    async fn patch_json(&self, path: &str, bearer: Option<&str>, body: &Value) -> Result<Value> {
+        let mut req = self.http.patch(format!("{}{path}", self.origin)).json(body);
+        if let Some(tok) = bearer {
+            req = req.bearer_auth(tok);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| TermBaseError::new(ErrorCode::TransportError, e.to_string()))?;
+        parse_typed_response(resp).await
+    }
 }
 
 /// Validates that an OTA server or download URL uses HTTPS (or loopback HTTP for local development).
@@ -785,6 +1067,8 @@ mod tests {
             "/oauth/token",
             "/oauth/revoke",
             "/v2/me",
+            "/v2/account/linked-servers",
+            "/v2/account/linked-servers/{server_id}",
             "/v2/devices",
             "/v2/orgs",
             "/v2/orgs/{org_id}/teams",
@@ -827,5 +1111,29 @@ mod tests {
         assert!(validate_ota_url("http://localhost:8080/downloads/app.exe").is_ok());
         assert!(validate_ota_url("http://evil.example/downloads/app.exe").is_err());
         assert!(validate_ota_url("file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn scoped_vault_id_round_trips_primary_and_linked_servers() {
+        assert_eq!(format_scoped_vault_id(None, "personal"), "personal");
+        assert_eq!(format_scoped_vault_id(None, "org:123"), "org:123");
+        assert_eq!(parse_scoped_vault_id("personal"), (None, "personal"));
+        assert_eq!(parse_scoped_vault_id("org:123"), (None, "org:123"));
+
+        let linked = format_scoped_vault_id(Some("srv-abc"), "org:999");
+        assert_eq!(linked, "server:srv-abc::org:999");
+        assert_eq!(parse_scoped_vault_id(&linked), (Some("srv-abc"), "org:999"));
+    }
+
+    #[test]
+    fn cloud_api_client_accepts_https_and_private_lan_http() {
+        assert!(CloudApiClient::new("https://api.termbase.app").is_ok());
+        assert!(CloudApiClient::new("https://termbase.corp.internal:8443").is_ok());
+        assert!(CloudApiClient::new("http://127.0.0.1:8080").is_ok());
+        assert!(CloudApiClient::new("http://10.0.4.12:8080").is_ok());
+        assert!(CloudApiClient::new("http://192.168.1.50:8080").is_ok());
+        assert!(CloudApiClient::new("http://vault.corp.internal:8080").is_ok());
+        assert!(CloudApiClient::new("http://public.example.com").is_err());
+        assert!(CloudApiClient::new("ftp://10.0.4.12").is_err());
     }
 }

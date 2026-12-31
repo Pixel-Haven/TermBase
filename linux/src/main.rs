@@ -607,6 +607,8 @@ fn launch_gtk_app() -> ExitCode {
 
         // Remaining interactive sections backed by real persisted state (`vault.json` + AES-256-GCM `secrets.tbvault`)
         let orgs_dynamic_box = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        let orgs_connect_srv_btn = gtk4::Button::with_label("+ Connect Server");
+        orgs_connect_srv_btn.add_css_class("tb-btn-neutral");
         let orgs_new_btn = gtk4::Button::with_label("+ Org");
         orgs_new_btn.add_css_class("tb-btn-primary");
         let teams_new_btn = gtk4::Button::with_label("+ Team");
@@ -697,6 +699,7 @@ fn launch_gtk_app() -> ExitCode {
                 SidebarSection::Workspaces => hdr_row.append(&workspaces_add_btn),
                 SidebarSection::KnownHosts => hdr_row.append(&known_hosts_refresh_btn),
                 SidebarSection::OrgsAndTeams => {
+                    hdr_row.append(&orgs_connect_srv_btn);
                     hdr_row.append(&orgs_new_btn);
                     hdr_row.append(&teams_new_btn);
                     hdr_row.append(&orgs_refresh_btn);
@@ -712,7 +715,7 @@ fn launch_gtk_app() -> ExitCode {
                 SidebarSection::Snippets => "Reusable command templates ready to copy or broadcast across panes.",
                 SidebarSection::Workspaces => "Saved multi-pane split layouts launched on demand via their explicit Connect button.",
                 SidebarSection::KnownHosts => "Strict TOFU SHA-256 host fingerprints pinned for SSH and RDP servers.",
-                SidebarSection::OrgsAndTeams => "Manage Organizations, Nested Team Vaults, and E2EE sync scopes.",
+                SidebarSection::OrgsAndTeams => "Connect TermBase Cloud and multiple self-hosted servers, reconcile invitations, and manage Organization & Nested Team Vaults.",
                 SidebarSection::Hosts => "",
             }));
             desc.set_xalign(0.0);
@@ -1205,6 +1208,7 @@ fn launch_gtk_app() -> ExitCode {
                                 } else {
                                     "None / SSH Agent"
                                 };
+                                let vault_disp = st_det.borrow().vault_display_name(&h_det.vault_id);
                                 let body = format!(
                                     "Protocol: {:?}\nAddress: {}:{}\nUsername: {}\nEnvironment: {:?}\nVault: {}\nCredentials: {}",
                                     h_det.protocol,
@@ -1212,7 +1216,7 @@ fn launch_gtk_app() -> ExitCode {
                                     h_det.port.unwrap_or(0),
                                     h_det.username.as_deref().unwrap_or("—"),
                                     h_det.environment,
-                                    h_det.vault_id,
+                                    vault_disp,
                                     auth_str
                                 );
                                 let dlg = adw::AlertDialog::new(Some(&h_det.label), Some(&body));
@@ -1500,7 +1504,10 @@ fn launch_gtk_app() -> ExitCode {
         sb_spacer.set_vexpand(true);
         sidebar.append(&sb_spacer);
 
-        // Always-displayed bottom Team/Org Vault Switcher (dynamically populated from /v2/orgs & nested teams)
+        // Always-displayed bottom Team/Org Vault Switcher grouped by Primary + Linked Self-Hosted Servers
+        type LinkedPkceFn = Rc<dyn Fn(String, String, String)>;
+        let connect_server_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let linked_pkce_slot: Rc<RefCell<Option<LinkedPkceFn>>> = Rc::new(RefCell::new(None));
         let vault_scope_tags: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
         let suppress_vault_cb: Rc<RefCell<bool>> = Rc::new(RefCell::new(false));
         let vault_switcher =
@@ -1514,15 +1521,85 @@ fn launch_gtk_app() -> ExitCode {
             Rc::new(move || {
                 *sup_ref.borrow_mut() = true;
                 let st = st_v.borrow();
-                let mut labels: Vec<String> = vec!["All Vaults".to_owned(), "Personal Vault".to_owned()];
-                let mut scopes: Vec<String> = vec!["all".to_owned(), "personal".to_owned()];
-                for org in &st.orgs {
-                    labels.push(format!("{} ({})", org.name, org.role));
-                    scopes.push(format!("org:{}", org.id));
+                let mut labels: Vec<String> = vec!["All Vaults".to_owned()];
+                let mut scopes: Vec<String> = vec!["all".to_owned()];
+
+                if !st.linked_servers.is_empty() {
+                    labels.push(format!("── {} (Primary) ──", st.primary_server_display_name()));
+                    scopes.push("hdr:primary".to_owned());
                 }
-                for team in &st.teams {
-                    labels.push(format!("Team: {}", team.name));
-                    scopes.push(format!("team:{}", team.id));
+                labels.push(if st.linked_servers.is_empty() {
+                    "Personal Vault".to_owned()
+                } else {
+                    "  Personal Vault".to_owned()
+                });
+                scopes.push("personal".to_owned());
+
+                for org in st.orgs.iter().filter(|o| o.server_id.is_none()) {
+                    let prefix = if st.linked_servers.is_empty() { "" } else { "  " };
+                    labels.push(format!("{prefix}{} ({})", org.name, org.role));
+                    scopes.push(org.vault_scope());
+                    for team in st
+                        .teams
+                        .iter()
+                        .filter(|t| t.server_id.is_none() && t.organization_id == org.id)
+                    {
+                        labels.push(format!("{prefix}  ↳ {}", team.name));
+                        scopes.push(team.vault_scope());
+                    }
+                }
+                for team in st.teams.iter().filter(|t| {
+                    t.server_id.is_none()
+                        && !st
+                            .orgs
+                            .iter()
+                            .any(|o| o.server_id.is_none() && o.id == t.organization_id)
+                }) {
+                    labels.push(format!("  Team: {}", team.name));
+                    scopes.push(team.vault_scope());
+                }
+
+                for srv in &st.linked_servers {
+                    let badge = if srv.is_private_or_unreachable {
+                        srv.reachability_label.as_str()
+                    } else if !srv.signed_in {
+                        "Sign in"
+                    } else if srv.auth_expired {
+                        "Session expired"
+                    } else {
+                        "Online"
+                    };
+                    labels.push(format!("── {} · {badge} ──", srv.display_title()));
+                    scopes.push(format!("hdr:{}", srv.id));
+
+                    if (!srv.signed_in || srv.auth_expired) && !srv.is_private_or_unreachable {
+                        labels.push(format!("  Sign in to {}…", srv.display_title()));
+                        scopes.push(format!("signin:{}", srv.id));
+                    }
+                    if srv.include_personal_vault {
+                        labels.push(format!("  Personal Vault ({})", srv.display_title()));
+                        scopes.push(srv.scoped_vault_id("personal"));
+                    }
+                    for org in st
+                        .orgs
+                        .iter()
+                        .filter(|o| o.server_id.as_deref() == Some(srv.id.as_str()))
+                    {
+                        labels.push(format!("  {} ({})", org.name, org.role));
+                        scopes.push(org.vault_scope());
+                        for team in st.teams.iter().filter(|t| {
+                            t.server_id.as_deref() == Some(srv.id.as_str())
+                                && t.organization_id == org.id
+                        }) {
+                            labels.push(format!("    ↳ {}", team.name));
+                            scopes.push(team.vault_scope());
+                        }
+                    }
+                }
+
+                if st.access_token.is_some() {
+                    labels.push("+ Connect Self-Hosted Server…".to_owned());
+                    scopes.push("connect-server".to_owned());
                 }
                 labels.push("Manage Orgs & Teams…".to_owned());
                 scopes.push("manage".to_owned());
@@ -1533,8 +1610,9 @@ fn launch_gtk_app() -> ExitCode {
                 let sel_idx = scopes
                     .iter()
                     .position(|s| s == &st.active_vault_scope)
-                    .unwrap_or(1);
-                dd.set_selected(u32::try_from(sel_idx).unwrap_or(1));
+                    .or_else(|| scopes.iter().position(|s| s == "personal"))
+                    .unwrap_or(0);
+                dd.set_selected(u32::try_from(sel_idx).unwrap_or(0));
                 *tags_ref.borrow_mut() = scopes;
                 *sup_ref.borrow_mut() = false;
             })
@@ -1546,24 +1624,63 @@ fn launch_gtk_app() -> ExitCode {
             let render_v = Rc::clone(&render_hosts_fn);
             let tags_ref = Rc::clone(&vault_scope_tags);
             let sup_ref = Rc::clone(&suppress_vault_cb);
+            let connect_slot = Rc::clone(&connect_server_slot);
+            let pkce_slot = Rc::clone(&linked_pkce_slot);
             vault_switcher.connect_selected_notify(move |dd| {
                 if *sup_ref.borrow() {
                     return;
                 }
                 let idx = usize::try_from(dd.selected()).unwrap_or(0);
                 let chosen = tags_ref.borrow().get(idx).cloned();
-                if let Some(scope_tag) = chosen {
+                let Some(scope_tag) = chosen else {
+                    return;
+                };
+                if scope_tag.starts_with("hdr:")
+                    || scope_tag == "connect-server"
+                    || scope_tag.starts_with("signin:")
+                    || scope_tag == "manage"
+                {
+                    // Restore visual selection to the active vault scope
+                    let active_scope = st_v.borrow().active_vault_scope.clone();
+                    let restore_idx = tags_ref
+                        .borrow()
+                        .iter()
+                        .position(|s| s == &active_scope)
+                        .or_else(|| tags_ref.borrow().iter().position(|s| s == "personal"))
+                        .unwrap_or(0);
+                    *sup_ref.borrow_mut() = true;
+                    dd.set_selected(u32::try_from(restore_idx).unwrap_or(0));
+                    *sup_ref.borrow_mut() = false;
+
                     if scope_tag == "manage" {
                         st_stack.set_visible_child_name(SidebarSection::OrgsAndTeams.label());
-                    } else {
-                        {
-                            let mut st = st_v.borrow_mut();
-                            st.active_vault_scope = scope_tag;
-                            st.active_group_id = None;
+                    } else if scope_tag == "connect-server" {
+                        if let Some(cb) = connect_slot.borrow().as_ref() {
+                            cb();
                         }
-                        st_stack.set_visible_child_name("Hosts");
-                        render_v("");
+                    } else if let Some(sid) = scope_tag.strip_prefix("signin:") {
+                        let srv_opt = st_v
+                            .borrow()
+                            .linked_servers
+                            .iter()
+                            .find(|s| s.id == sid)
+                            .map(|s| (s.id.clone(), s.origin.clone(), s.display_title().to_owned()));
+                        if let Some((id, orig, lbl)) = srv_opt {
+                            if let Some(cb) = pkce_slot.borrow().as_ref() {
+                                cb(id, orig, lbl);
+                            }
+                        } else {
+                            st_stack.set_visible_child_name(SidebarSection::OrgsAndTeams.label());
+                        }
                     }
+                } else {
+                    {
+                        let mut st = st_v.borrow_mut();
+                        st.active_vault_scope = scope_tag;
+                        st.active_group_id = None;
+                    }
+                    st_stack.set_visible_child_name("Hosts");
+                    render_v("");
                 }
             });
         }
@@ -2480,6 +2597,58 @@ fn launch_gtk_app() -> ExitCode {
                 let pem_e = gtk4::Entry::new();
                 pem_e.set_placeholder_text(Some("SSH Private Key PEM or ~/.ssh/id_ed25519 path (optional)"));
 
+                // Target Vault picker across Primary + Linked Self-Hosted servers
+                let (vault_choices, init_vault_scope) = {
+                    let s = st_ed.borrow();
+                    let mut opts: Vec<(String, String)> =
+                        vec![("personal".to_owned(), "Vault: Personal Vault".to_owned())];
+                    for srv in s.linked_servers.iter().filter(|l| l.include_personal_vault) {
+                        opts.push((
+                            srv.scoped_vault_id("personal"),
+                            format!("Vault: Personal Vault ({})", srv.display_title()),
+                        ));
+                    }
+                    for o in &s.orgs {
+                        let lbl = match &o.server_label {
+                            Some(sl) if o.server_id.is_some() => {
+                                format!("Vault: {} ({sl})", o.name)
+                            }
+                            _ => format!("Vault: {}", o.name),
+                        };
+                        opts.push((o.vault_scope(), lbl));
+                    }
+                    for t in &s.teams {
+                        let lbl = match &t.server_label {
+                            Some(sl) if t.server_id.is_some() => {
+                                format!("Vault: Team {} ({sl})", t.name)
+                            }
+                            _ => format!("Vault: Team {}", t.name),
+                        };
+                        opts.push((t.vault_scope(), lbl));
+                    }
+                    let cur = existing
+                        .as_ref()
+                        .map_or_else(|| s.effective_write_vault(), |h| h.vault_id.clone());
+                    let cur_norm = if cur.trim().is_empty() {
+                        "personal".to_owned()
+                    } else {
+                        cur
+                    };
+                    if !opts.iter().any(|(sc, _)| sc == &cur_norm) {
+                        let disp = s.vault_display_name(&cur_norm);
+                        opts.push((cur_norm.clone(), format!("Vault: {disp}")));
+                    }
+                    (opts, cur_norm)
+                };
+                let vault_lbls: Vec<&str> = vault_choices.iter().map(|(_, l)| l.as_str()).collect();
+                let vault_dd = gtk4::DropDown::from_strings(&vault_lbls);
+                if let Some(vpos) = vault_choices
+                    .iter()
+                    .position(|(sc, _)| sc == &init_vault_scope)
+                {
+                    vault_dd.set_selected(u32::try_from(vpos).unwrap_or(0));
+                }
+
                 let env_dd = gtk4::DropDown::from_strings(&["Default", "Local", "Staging", "Production"]);
                 let safe_dd = gtk4::DropDown::from_strings(&["Safe Mode: Off", "Safe Mode: Alert", "Safe Mode: Guarded"]);
                 let pre_hook_e = gtk4::Entry::new();
@@ -2592,6 +2761,7 @@ fn launch_gtk_app() -> ExitCode {
                 }
 
                 form.append(&lbl_e);
+                form.append(&vault_dd);
                 form.append(&proto_dd);
                 form.append(&addr_e);
                 form.append(&port_e);
@@ -2681,9 +2851,17 @@ fn launch_gtk_app() -> ExitCode {
                     let target_group = existing
                         .as_ref()
                         .map_or_else(|| st.active_group_id.clone(), |h| h.group_id.clone());
-                    let target_vault = existing
-                        .as_ref()
-                        .map_or_else(|| st.effective_write_vault(), |h| h.vault_id.clone());
+                    let target_vault = usize::try_from(vault_dd.selected())
+                        .ok()
+                        .and_then(|i| vault_choices.get(i))
+                        .map_or_else(
+                            || {
+                                existing
+                                    .as_ref()
+                                    .map_or_else(|| st.effective_write_vault(), |h| h.vault_id.clone())
+                            },
+                            |(sc, _)| sc.clone(),
+                        );
                     let hid = existing.as_ref().map_or_else(
                         || format!("host-{}", st.doc.hosts.len() + 1),
                         |h| h.id.clone(),
@@ -4982,8 +5160,260 @@ fn launch_gtk_app() -> ExitCode {
             });
         }
 
-        // Render dynamic Orgs, Nested Teams & Pending Invitations + background cloud workspace sync
+        // Render dynamic Connected Servers, Pending Invitations, Orgs & Nested Teams + multi-server sync
         let cloud_sync_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let orgs_rerender_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+
+        let start_linked_server_pkce: LinkedPkceFn = {
+            let st_p = Rc::clone(&state);
+            let sync_p = Rc::clone(&cloud_sync_slot);
+            let toast_p = Rc::clone(&show_toast);
+            Rc::new(move |server_id: String, origin: String, label: String| {
+                toast_p(&format!(
+                    "Opening browser to sign in to {label}…"
+                ));
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let res = tokio::runtime::Runtime::new().map_or_else(
+                        |e| Err(e.to_string()),
+                        |rt| {
+                            rt.block_on(runtime::pkce_sign_in_loopback(&origin, None))
+                                .map_err(|e| e.to_string())
+                        },
+                    );
+                    let _ = tx.send(res);
+                });
+                let st2 = Rc::clone(&st_p);
+                let sync2 = Rc::clone(&sync_p);
+                let toast2 = Rc::clone(&toast_p);
+                let sid2 = server_id;
+                let lbl2 = label;
+                gtk4::glib::timeout_add_local(
+                    std::time::Duration::from_millis(100),
+                    move || match rx.try_recv() {
+                        Ok(Ok(pair)) => {
+                            if st2
+                                .borrow_mut()
+                                .sign_in_linked_server_tokens(
+                                    &sid2,
+                                    &pair.access_token,
+                                    pair.refresh_token.as_deref(),
+                                )
+                                .is_ok()
+                            {
+                                toast2(&format!("Signed in to {lbl2}"));
+                                if let Some(f) = sync2.borrow().as_ref() {
+                                    f();
+                                }
+                            }
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Ok(Err(e)) => {
+                            toast2(&format!("Sign-in to {lbl2} failed: {e}"));
+                            gtk4::glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            gtk4::glib::ControlFlow::Continue
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            gtk4::glib::ControlFlow::Break
+                        }
+                    },
+                );
+            })
+        };
+        *linked_pkce_slot.borrow_mut() = Some(Rc::clone(&start_linked_server_pkce));
+
+        let open_linked_server_token_dialog: Rc<dyn Fn(String, String)> = {
+            let st_t = Rc::clone(&state);
+            let win_t = window.clone();
+            let sync_t = Rc::clone(&cloud_sync_slot);
+            let toast_t = Rc::clone(&show_toast);
+            Rc::new(move |server_id: String, label: String| {
+                let dlg = adw::AlertDialog::new(
+                    Some(&format!("Sign in to {label} with Token")),
+                    Some("Paste a desktop access token generated from this self-hosted server's Account Portal. Tokens stay strictly local in your encrypted vault."),
+                );
+                let tok_e = gtk4::PasswordEntry::new();
+                tok_e.set_show_peek_icon(true);
+                dlg.set_extra_child(Some(&tok_e));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("save", "Connect");
+                dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+                let st2 = Rc::clone(&st_t);
+                let sync2 = Rc::clone(&sync_t);
+                let toast2 = Rc::clone(&toast_t);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "save" {
+                        return;
+                    }
+                    let tok = tok_e.text().trim().to_owned();
+                    if tok.is_empty() {
+                        return;
+                    }
+                    match st2
+                        .borrow_mut()
+                        .sign_in_linked_server_tokens(&server_id, &tok, None)
+                    {
+                        Ok(()) => {
+                            toast2(&format!("Signed in to {label}"));
+                            if let Some(f) = sync2.borrow().as_ref() {
+                                f();
+                            }
+                        }
+                        Err(e) => toast2(&format!("Token save failed: {e}")),
+                    }
+                });
+                dlg.present(Some(&win_t));
+            })
+        };
+
+        let open_connect_server_dialog: RefreshFn = {
+            let st_cs = Rc::clone(&state);
+            let win_cs = window.clone();
+            let sw_cs = Rc::clone(&rebuild_vault_switcher);
+            let org_slot = Rc::clone(&orgs_rerender_slot);
+            let pkce_cs = Rc::clone(&start_linked_server_pkce);
+            let sync_cs = Rc::clone(&cloud_sync_slot);
+            let toast_cs = Rc::clone(&show_toast);
+            Rc::new(move || {
+                let (origin, token_opt, refresh_opt) = {
+                    let s = st_cs.borrow();
+                    (
+                        s.server_origin.clone(),
+                        s.access_token.clone(),
+                        s.refresh_token.clone(),
+                    )
+                };
+                let Some(tok) = token_opt else {
+                    toast_cs("Sign in to your Primary account first to link self-hosted servers");
+                    return;
+                };
+                let dlg = adw::AlertDialog::new(
+                    Some("Connect Self-Hosted Server"),
+                    Some("Link an additional self-hosted TermBase server to your Primary account so all your devices can discover its organizations, teams, and invitations. Self-hosted servers stay air-gapped; tokens stay local on each device."),
+                );
+                let form = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                let url_e = gtk4::Entry::new();
+                url_e.set_placeholder_text(Some(
+                    "Server URL (e.g. https://termbase.corp.internal or http://10.0.1.5:8080)",
+                ));
+                let lbl_e = gtk4::Entry::new();
+                lbl_e.set_placeholder_text(Some("Display name (optional, e.g. Corp Vault)"));
+                let inc_chk =
+                    gtk4::CheckButton::with_label("Also sync this server's Personal Vault");
+                inc_chk.set_active(false);
+                form.append(&url_e);
+                form.append(&lbl_e);
+                form.append(&inc_chk);
+                dlg.set_extra_child(Some(&form));
+                dlg.add_response("cancel", "Cancel");
+                dlg.add_response("connect", "Connect Server");
+                dlg.set_response_appearance("connect", adw::ResponseAppearance::Suggested);
+
+                let st_c = Rc::clone(&st_cs);
+                let sw_c = Rc::clone(&sw_cs);
+                let org_c = Rc::clone(&org_slot);
+                let pkce_c = Rc::clone(&pkce_cs);
+                let sync_c = Rc::clone(&sync_cs);
+                let toast_c = Rc::clone(&toast_cs);
+                dlg.connect_response(None, move |_, resp| {
+                    if resp != "connect" {
+                        return;
+                    }
+                    let raw_url = url_e.text().trim().to_owned();
+                    if raw_url.is_empty() {
+                        toast_c("Enter a self-hosted server URL");
+                        return;
+                    }
+                    let raw_lbl = lbl_e.text().trim().to_owned();
+                    let inc_personal = inc_chk.is_active();
+                    let orig_c = origin.clone();
+                    let tok_c = tok.clone();
+                    let ref_c = refresh_opt.clone();
+                    toast_c("Saving server & probing reachability…");
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let res = tokio::runtime::Runtime::new().map_or_else(
+                            |e| Err(e.to_string()),
+                            |rt| {
+                                rt.block_on(LinuxWorkbenchState::add_linked_server(
+                                    &orig_c,
+                                    &tok_c,
+                                    ref_c.as_deref(),
+                                    &raw_url,
+                                    &raw_lbl,
+                                    inc_personal,
+                                ))
+                                .map_err(|e| e.to_string())
+                            },
+                        );
+                        let _ = tx.send(res);
+                    });
+
+                    let st_r = Rc::clone(&st_c);
+                    let sw_r = Rc::clone(&sw_c);
+                    let org_r = Rc::clone(&org_c);
+                    let pkce_r = Rc::clone(&pkce_c);
+                    let sync_r = Rc::clone(&sync_c);
+                    let toast_r = Rc::clone(&toast_c);
+                    gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+                        match rx.try_recv() {
+                            Ok(Ok((srv, rot_at, rot_rt))) => {
+                                let is_reachable = srv.reachable;
+                                let sid = srv.id.clone();
+                                let sorig = srv.origin.clone();
+                                let slbl = srv.display_title().to_owned();
+                                let status_lbl = srv.reachability_label.clone();
+                                {
+                                    let mut s = st_r.borrow_mut();
+                                    if let Some(next_tok) = rot_at {
+                                        let next_ref = rot_rt.or_else(|| s.refresh_token.clone());
+                                        s.set_cloud_tokens(&next_tok, next_ref.as_deref());
+                                    }
+                                    s.linked_servers.retain(|x| x.id != srv.id);
+                                    s.linked_servers.push(srv);
+                                    s.persist_cloud_cache();
+                                }
+                                sw_r();
+                                if let Some(f) = org_r.borrow().as_ref() {
+                                    f();
+                                }
+                                if is_reachable {
+                                    toast_r(&format!("Linked {slbl} (Online) — starting sign-in…"));
+                                    pkce_r(sid, sorig, slbl);
+                                } else {
+                                    toast_r(&format!(
+                                        "Saved {slbl} ({status_lbl}) — connect to its VPN/LAN and click Sign In"
+                                    ));
+                                    if let Some(f) = sync_r.borrow().as_ref() {
+                                        f();
+                                    }
+                                }
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Ok(Err(e)) => {
+                                toast_r(&format!("Connect server failed: {e}"));
+                                gtk4::glib::ControlFlow::Break
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                gtk4::glib::ControlFlow::Continue
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                gtk4::glib::ControlFlow::Break
+                            }
+                        }
+                    });
+                });
+                dlg.present(Some(&win_cs));
+            })
+        };
+        *connect_server_slot.borrow_mut() = Some(Rc::clone(&open_connect_server_dialog));
+        {
+            let open_cs = Rc::clone(&open_connect_server_dialog);
+            orgs_connect_srv_btn.connect_clicked(move |_| open_cs());
+        }
+
         let render_orgs_page: Rc<dyn Fn()> = {
             let st_o = Rc::clone(&state);
             let box_o = orgs_dynamic_box.clone();
@@ -4991,6 +5421,9 @@ fn launch_gtk_app() -> ExitCode {
             let render_h = Rc::clone(&render_hosts_fn);
             let rebuild_sw = Rc::clone(&rebuild_vault_switcher);
             let sync_o = Rc::clone(&cloud_sync_slot);
+            let pkce_o = Rc::clone(&start_linked_server_pkce);
+            let tok_o = Rc::clone(&open_linked_server_token_dialog);
+            let connect_o = Rc::clone(&open_connect_server_dialog);
             let toast_o = Rc::clone(&show_toast);
             Rc::new(move || {
                 while let Some(child) = box_o.first_child() {
@@ -4999,7 +5432,7 @@ fn launch_gtk_app() -> ExitCode {
                 let st = st_o.borrow();
                 if st.access_token.is_none() {
                     let msg = gtk4::Label::new(Some(
-                        "Sign in via Google, Email/Passkey, or Desktop Token in the sidebar to load your Organizations and Nested Team Vaults.",
+                        "Sign in via Google, Email/Passkey, or Desktop Token in the sidebar to load your Organizations, Nested Team Vaults, and linked Self-Hosted Servers.",
                     ));
                     msg.set_xalign(0.0);
                     msg.set_wrap(true);
@@ -5008,7 +5441,355 @@ fn launch_gtk_app() -> ExitCode {
                     return;
                 }
 
-                // Pending Invitations
+                // Connected Servers (Primary + Account-Synced Self-Hosted Servers)
+                let srv_hdr = gtk4::Label::new(Some(&format!(
+                    "CONNECTED SERVERS ({})",
+                    1 + st.linked_servers.len()
+                )));
+                srv_hdr.set_xalign(0.0);
+                srv_hdr.add_css_class("tb-section-hdr");
+                box_o.append(&srv_hdr);
+
+                // Primary Server card
+                {
+                    let prow = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    prow.add_css_class("tb-card");
+                    let pcol = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                    pcol.set_hexpand(true);
+                    let ptitle = gtk4::Label::new(Some(&format!(
+                        "{} · Primary",
+                        st.primary_server_display_name()
+                    )));
+                    ptitle.set_xalign(0.0);
+                    let psub = gtk4::Label::new(Some(&format!(
+                        "{} · {}",
+                        st.account_email.as_deref().unwrap_or("Signed in"),
+                        st.server_origin
+                    )));
+                    psub.set_xalign(0.0);
+                    psub.add_css_class("tb-muted");
+                    pcol.append(&ptitle);
+                    pcol.append(&psub);
+                    let pbadge = gtk4::Label::new(Some(if st.sync_session_expired {
+                        "Session Expired"
+                    } else {
+                        "Online · Personal + AI + OTA"
+                    }));
+                    pbadge.add_css_class(if st.sync_session_expired {
+                        "tb-badge-stg"
+                    } else {
+                        "tb-badge-local"
+                    });
+                    prow.append(&pcol);
+                    prow.append(&pbadge);
+                    box_o.append(&prow);
+                }
+
+                if st.linked_servers.is_empty() {
+                    let hint_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    hint_row.add_css_class("tb-card");
+                    let hint_lbl = gtk4::Label::new(Some(
+                        "Belong to an organization on a self-hosted TermBase server? Connect it once and sync it across all your devices.",
+                    ));
+                    hint_lbl.set_xalign(0.0);
+                    hint_lbl.set_hexpand(true);
+                    hint_lbl.set_wrap(true);
+                    hint_lbl.add_css_class("tb-muted");
+                    let add_b = gtk4::Button::with_label("+ Connect Server");
+                    add_b.add_css_class("tb-btn-neutral");
+                    {
+                        let cb = Rc::clone(&connect_o);
+                        add_b.connect_clicked(move |_| cb());
+                    }
+                    hint_row.append(&hint_lbl);
+                    hint_row.append(&add_b);
+                    box_o.append(&hint_row);
+                } else {
+                    for srv in &st.linked_servers {
+                        let srow = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                        srow.add_css_class("tb-card");
+                        let scol = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                        scol.set_hexpand(true);
+                        let stitle = gtk4::Label::new(Some(srv.display_title()));
+                        stitle.set_xalign(0.0);
+                        let sub_text = if srv.is_private_or_unreachable {
+                            format!(
+                                "{} · Private / VPN network required (cached vaults stay available offline)",
+                                srv.origin
+                            )
+                        } else if let Some(ref em) = srv.account_email {
+                            format!("{em} · {}", srv.origin)
+                        } else if srv.signed_in && srv.auth_expired {
+                            format!("Session expired · {}", srv.origin)
+                        } else {
+                            format!("Not signed in on this device · {}", srv.origin)
+                        };
+                        let ssub = gtk4::Label::new(Some(&sub_text));
+                        ssub.set_xalign(0.0);
+                        ssub.set_wrap(true);
+                        ssub.add_css_class("tb-muted");
+                        scol.append(&stitle);
+                        scol.append(&ssub);
+
+                        let (badge_txt, badge_cls) = if srv.is_private_or_unreachable {
+                            (srv.reachability_label.as_str(), "tb-badge-stg")
+                        } else if !srv.signed_in {
+                            ("Sign In Required", "tb-badge-stg")
+                        } else if srv.auth_expired {
+                            ("Session Expired", "tb-badge-prod")
+                        } else {
+                            ("Online", "tb-badge-local")
+                        };
+                        let badge = gtk4::Label::new(Some(badge_txt));
+                        badge.add_css_class(badge_cls);
+
+                        srow.append(&scol);
+                        srow.append(&badge);
+
+                        if !srv.signed_in || srv.auth_expired {
+                            let si_b = gtk4::Button::with_label("Sign In");
+                            si_b.add_css_class("tb-btn-primary");
+                            si_b.set_sensitive(!srv.is_private_or_unreachable);
+                            {
+                                let pk = Rc::clone(&pkce_o);
+                                let sid = srv.id.clone();
+                                let sorig = srv.origin.clone();
+                                let slbl = srv.display_title().to_owned();
+                                si_b.connect_clicked(move |_| {
+                                    pk(sid.clone(), sorig.clone(), slbl.clone());
+                                });
+                            }
+                            let tok_b = gtk4::Button::with_label("Token");
+                            tok_b.add_css_class("tb-btn-neutral");
+                            {
+                                let tk = Rc::clone(&tok_o);
+                                let sid = srv.id.clone();
+                                let slbl = srv.display_title().to_owned();
+                                tok_b.connect_clicked(move |_| tk(sid.clone(), slbl.clone()));
+                            }
+                            srow.append(&si_b);
+                            srow.append(&tok_b);
+                        }
+
+                        if srv.is_private_or_unreachable {
+                            let retry_b = gtk4::Button::with_label("Retry");
+                            retry_b.add_css_class("tb-btn-neutral");
+                            {
+                                let sc = Rc::clone(&sync_o);
+                                retry_b.connect_clicked(move |_| {
+                                    if let Some(f) = sc.borrow().as_ref() {
+                                        f();
+                                    }
+                                });
+                            }
+                            srow.append(&retry_b);
+                        }
+
+                        let pers_b = gtk4::Button::with_label(if srv.include_personal_vault {
+                            "Personal: On"
+                        } else {
+                            "Orgs Only"
+                        });
+                        pers_b.add_css_class("tb-btn-neutral");
+                        pers_b.set_tooltip_text(Some(
+                            "Toggle whether this server's Personal Vault is also synced alongside Org & Team vaults",
+                        ));
+                        {
+                            let st_c = Rc::clone(&st_o);
+                            let sync_c = Rc::clone(&sync_o);
+                            let toast_c = Rc::clone(&toast_o);
+                            let sid = srv.id.clone();
+                            let next_val = !srv.include_personal_vault;
+                            let slbl = srv.display_title().to_owned();
+                            pers_b.connect_clicked(move |btn| {
+                                btn.set_sensitive(false);
+                                let (origin, token_opt, refresh_opt) = {
+                                    let s = st_c.borrow();
+                                    (
+                                        s.server_origin.clone(),
+                                        s.access_token.clone(),
+                                        s.refresh_token.clone(),
+                                    )
+                                };
+                                let Some(tok) = token_opt else { return };
+                                let sid_c = sid.clone();
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                std::thread::spawn(move || {
+                                    let res = tokio::runtime::Runtime::new().map_or_else(
+                                        |e| Err(e.to_string()),
+                                        |rt| {
+                                            rt.block_on(LinuxWorkbenchState::update_linked_server(
+                                                &origin,
+                                                &tok,
+                                                refresh_opt.as_deref(),
+                                                &sid_c,
+                                                None,
+                                                Some(next_val),
+                                            ))
+                                            .map_err(|e| e.to_string())
+                                        },
+                                    );
+                                    let _ = tx.send(res);
+                                });
+                                let st_r = Rc::clone(&st_c);
+                                let sync_r = Rc::clone(&sync_c);
+                                let toast_r = Rc::clone(&toast_c);
+                                let btn_r = btn.clone();
+                                let sl = slbl.clone();
+                                gtk4::glib::timeout_add_local(
+                                    std::time::Duration::from_millis(80),
+                                    move || match rx.try_recv() {
+                                        Ok(Ok((rot_at, rot_rt))) => {
+                                            if let Some(next_tok) = rot_at {
+                                                let mut s = st_r.borrow_mut();
+                                                let next_ref =
+                                                    rot_rt.or_else(|| s.refresh_token.clone());
+                                                s.set_cloud_tokens(&next_tok, next_ref.as_deref());
+                                            }
+                                            toast_r(&format!(
+                                                "{}: {}",
+                                                sl,
+                                                if next_val {
+                                                    "Personal Vault sync enabled"
+                                                } else {
+                                                    "Orgs & Teams only"
+                                                }
+                                            ));
+                                            if let Some(f) = sync_r.borrow().as_ref() {
+                                                f();
+                                            }
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Ok(Err(e)) => {
+                                            btn_r.set_sensitive(true);
+                                            toast_r(&format!("Update failed: {e}"));
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                            gtk4::glib::ControlFlow::Continue
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        srow.append(&pers_b);
+
+                        if srv.signed_in {
+                            let so_b = gtk4::Button::with_label("Sign Out");
+                            so_b.add_css_class("tb-btn-neutral");
+                            {
+                                let st_c = Rc::clone(&st_o);
+                                let sw_c = Rc::clone(&rebuild_sw);
+                                let sync_c = Rc::clone(&sync_o);
+                                let toast_c = Rc::clone(&toast_o);
+                                let sid = srv.id.clone();
+                                let slbl = srv.display_title().to_owned();
+                                so_b.connect_clicked(move |_| {
+                                    st_c.borrow_mut().sign_out_linked_server(&sid);
+                                    sw_c();
+                                    toast_c(&format!("Signed out of {slbl}"));
+                                    if let Some(f) = sync_c.borrow().as_ref() {
+                                        f();
+                                    }
+                                });
+                            }
+                            srow.append(&so_b);
+                        }
+
+                        let rm_b = gtk4::Button::with_label("Remove");
+                        rm_b.add_css_class("tb-btn-neutral");
+                        rm_b.add_css_class("tb-danger-btn");
+                        {
+                            let st_c = Rc::clone(&st_o);
+                            let sw_c = Rc::clone(&rebuild_sw);
+                            let sync_c = Rc::clone(&sync_o);
+                            let toast_c = Rc::clone(&toast_o);
+                            let sid = srv.id.clone();
+                            let slbl = srv.display_title().to_owned();
+                            rm_b.connect_clicked(move |btn| {
+                                btn.set_sensitive(false);
+                                let (origin, token_opt, refresh_opt) = {
+                                    let s = st_c.borrow();
+                                    (
+                                        s.server_origin.clone(),
+                                        s.access_token.clone(),
+                                        s.refresh_token.clone(),
+                                    )
+                                };
+                                let Some(tok) = token_opt else { return };
+                                let sid_c = sid.clone();
+                                let (tx, rx) = std::sync::mpsc::channel();
+                                std::thread::spawn(move || {
+                                    let res = tokio::runtime::Runtime::new().map_or_else(
+                                        |e| Err(e.to_string()),
+                                        |rt| {
+                                            rt.block_on(LinuxWorkbenchState::delete_linked_server(
+                                                &origin,
+                                                &tok,
+                                                refresh_opt.as_deref(),
+                                                &sid_c,
+                                            ))
+                                            .map_err(|e| e.to_string())
+                                        },
+                                    );
+                                    let _ = tx.send(res);
+                                });
+                                let st_r = Rc::clone(&st_c);
+                                let sw_r = Rc::clone(&sw_c);
+                                let sync_r = Rc::clone(&sync_c);
+                                let toast_r = Rc::clone(&toast_c);
+                                let btn_r = btn.clone();
+                                let sid_r = sid.clone();
+                                let sl = slbl.clone();
+                                gtk4::glib::timeout_add_local(
+                                    std::time::Duration::from_millis(80),
+                                    move || match rx.try_recv() {
+                                        Ok(Ok((rot_at, rot_rt))) => {
+                                            {
+                                                let mut s = st_r.borrow_mut();
+                                                if let Some(next_tok) = rot_at {
+                                                    let next_ref = rot_rt
+                                                        .or_else(|| s.refresh_token.clone());
+                                                    s.set_cloud_tokens(
+                                                        &next_tok,
+                                                        next_ref.as_deref(),
+                                                    );
+                                                }
+                                                s.sign_out_linked_server(&sid_r);
+                                                s.linked_servers.retain(|x| x.id != sid_r);
+                                                s.persist_cloud_cache();
+                                            }
+                                            sw_r();
+                                            toast_r(&format!("Removed {sl}"));
+                                            if let Some(f) = sync_r.borrow().as_ref() {
+                                                f();
+                                            }
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Ok(Err(e)) => {
+                                            btn_r.set_sensitive(true);
+                                            toast_r(&format!("Remove failed: {e}"));
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                            gtk4::glib::ControlFlow::Continue
+                                        }
+                                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                            gtk4::glib::ControlFlow::Break
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                        srow.append(&rm_b);
+                        box_o.append(&srow);
+                    }
+                }
+
+                // Pending Invitations across Primary + all Linked Self-Hosted Servers
                 if !st.invitations.is_empty() {
                     let inv_hdr = gtk4::Label::new(Some(&format!(
                         "PENDING INVITATIONS ({})",
@@ -5020,8 +5801,12 @@ fn launch_gtk_app() -> ExitCode {
                     for inv in &st.invitations {
                         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                         row.add_css_class("tb-card");
+                        let srv_tag = match &inv.server_label {
+                            Some(lbl) if inv.server_id.is_some() => format!("[{lbl}] "),
+                            _ => String::new(),
+                        };
                         let inv_lbl = gtk4::Label::new(Some(&format!(
-                            "{} ({}) · {} · from {}",
+                            "{srv_tag}{} ({}) · {} · from {}",
                             inv.target_name,
                             inv.kind.to_uppercase(),
                             inv.role,
@@ -5043,13 +5828,37 @@ fn launch_gtk_app() -> ExitCode {
                             let inv_id = inv.id.clone();
                             let inv_kind = inv.kind.clone();
                             let inv_name = inv.target_name.clone();
+                            let inv_sid = inv.server_id.clone();
+                            let inv_orig = inv.server_origin.clone();
                             acc_b.connect_clicked(move |btn| {
                                 btn.set_sensitive(false);
-                                let (origin, token_opt) = {
+                                let (origin, token_opt, refresh_opt) = {
                                     let s = st_c.borrow();
-                                    (s.server_origin.clone(), s.access_token.clone())
+                                    if let Some(ref sid) = inv_sid {
+                                        let (at, rt) = s.linked_server_tokens(sid);
+                                        let orig = inv_orig
+                                            .clone()
+                                            .or_else(|| {
+                                                s.linked_servers
+                                                    .iter()
+                                                    .find(|x| &x.id == sid)
+                                                    .map(|x| x.origin.clone())
+                                            })
+                                            .unwrap_or_else(|| s.server_origin.clone());
+                                        (orig, at, rt)
+                                    } else {
+                                        (
+                                            s.server_origin.clone(),
+                                            s.access_token.clone(),
+                                            s.refresh_token.clone(),
+                                        )
+                                    }
                                 };
-                                let Some(tok) = token_opt else { return };
+                                let Some(tok) = token_opt else {
+                                    btn.set_sensitive(true);
+                                    toast_c("Sign in to this server first");
+                                    return;
+                                };
                                 let id_c = inv_id.clone();
                                 let kind_c = inv_kind.clone();
                                 let (tx, rx) = std::sync::mpsc::channel();
@@ -5059,7 +5868,11 @@ fn launch_gtk_app() -> ExitCode {
                                         |rt| {
                                             rt.block_on(
                                                 LinuxWorkbenchState::accept_cloud_invitation(
-                                                    &origin, &tok, &kind_c, &id_c,
+                                                    &origin,
+                                                    &tok,
+                                                    refresh_opt.as_deref(),
+                                                    &kind_c,
+                                                    &id_c,
                                                 ),
                                             )
                                             .map_err(|e| e.to_string())
@@ -5067,14 +5880,33 @@ fn launch_gtk_app() -> ExitCode {
                                     );
                                     let _ = tx.send(res);
                                 });
+                                let st_r = Rc::clone(&st_c);
                                 let sync_r = Rc::clone(&sync_c);
                                 let toast_r = Rc::clone(&toast_c);
                                 let nm = inv_name.clone();
+                                let sid_r = inv_sid.clone();
                                 let btn_r = btn.clone();
                                 gtk4::glib::timeout_add_local(
                                     std::time::Duration::from_millis(80),
                                     move || match rx.try_recv() {
-                                        Ok(Ok(())) => {
+                                        Ok(Ok((rot_at, rot_rt))) => {
+                                            if let Some(next_tok) = rot_at {
+                                                let mut s = st_r.borrow_mut();
+                                                if let Some(ref sid) = sid_r {
+                                                    let _ = s.sign_in_linked_server_tokens(
+                                                        sid,
+                                                        &next_tok,
+                                                        rot_rt.as_deref(),
+                                                    );
+                                                } else {
+                                                    let next_ref = rot_rt
+                                                        .or_else(|| s.refresh_token.clone());
+                                                    s.set_cloud_tokens(
+                                                        &next_tok,
+                                                        next_ref.as_deref(),
+                                                    );
+                                                }
+                                            }
                                             toast_r(&format!("Accepted invitation to {nm}"));
                                             if let Some(f) = sync_r.borrow().as_ref() {
                                                 f();
@@ -5105,13 +5937,37 @@ fn launch_gtk_app() -> ExitCode {
                             let toast_c = Rc::clone(&toast_o);
                             let inv_id = inv.id.clone();
                             let inv_kind = inv.kind.clone();
+                            let inv_sid = inv.server_id.clone();
+                            let inv_orig = inv.server_origin.clone();
                             dec_b.connect_clicked(move |btn| {
                                 btn.set_sensitive(false);
-                                let (origin, token_opt) = {
+                                let (origin, token_opt, refresh_opt) = {
                                     let s = st_c.borrow();
-                                    (s.server_origin.clone(), s.access_token.clone())
+                                    if let Some(ref sid) = inv_sid {
+                                        let (at, rt) = s.linked_server_tokens(sid);
+                                        let orig = inv_orig
+                                            .clone()
+                                            .or_else(|| {
+                                                s.linked_servers
+                                                    .iter()
+                                                    .find(|x| &x.id == sid)
+                                                    .map(|x| x.origin.clone())
+                                            })
+                                            .unwrap_or_else(|| s.server_origin.clone());
+                                        (orig, at, rt)
+                                    } else {
+                                        (
+                                            s.server_origin.clone(),
+                                            s.access_token.clone(),
+                                            s.refresh_token.clone(),
+                                        )
+                                    }
                                 };
-                                let Some(tok) = token_opt else { return };
+                                let Some(tok) = token_opt else {
+                                    btn.set_sensitive(true);
+                                    toast_c("Sign in to this server first");
+                                    return;
+                                };
                                 let id_c = inv_id.clone();
                                 let kind_c = inv_kind.clone();
                                 let (tx, rx) = std::sync::mpsc::channel();
@@ -5121,7 +5977,11 @@ fn launch_gtk_app() -> ExitCode {
                                         |rt| {
                                             rt.block_on(
                                                 LinuxWorkbenchState::decline_cloud_invitation(
-                                                    &origin, &tok, &kind_c, &id_c,
+                                                    &origin,
+                                                    &tok,
+                                                    refresh_opt.as_deref(),
+                                                    &kind_c,
+                                                    &id_c,
                                                 ),
                                             )
                                             .map_err(|e| e.to_string())
@@ -5129,13 +5989,32 @@ fn launch_gtk_app() -> ExitCode {
                                     );
                                     let _ = tx.send(res);
                                 });
+                                let st_r = Rc::clone(&st_c);
                                 let sync_r = Rc::clone(&sync_c);
                                 let toast_r = Rc::clone(&toast_c);
+                                let sid_r = inv_sid.clone();
                                 let btn_r = btn.clone();
                                 gtk4::glib::timeout_add_local(
                                     std::time::Duration::from_millis(80),
                                     move || match rx.try_recv() {
-                                        Ok(Ok(())) => {
+                                        Ok(Ok((rot_at, rot_rt))) => {
+                                            if let Some(next_tok) = rot_at {
+                                                let mut s = st_r.borrow_mut();
+                                                if let Some(ref sid) = sid_r {
+                                                    let _ = s.sign_in_linked_server_tokens(
+                                                        sid,
+                                                        &next_tok,
+                                                        rot_rt.as_deref(),
+                                                    );
+                                                } else {
+                                                    let next_ref = rot_rt
+                                                        .or_else(|| s.refresh_token.clone());
+                                                    s.set_cloud_tokens(
+                                                        &next_tok,
+                                                        next_ref.as_deref(),
+                                                    );
+                                                }
+                                            }
                                             toast_r("Declined invitation");
                                             if let Some(f) = sync_r.borrow().as_ref() {
                                                 f();
@@ -5167,7 +6046,7 @@ fn launch_gtk_app() -> ExitCode {
 
                 let orgs_hdr = gtk4::Label::new(Some(&format!("ORGANIZATIONS ({})", st.orgs.len())));
                 orgs_hdr.set_xalign(0.0);
-                orgs_hdr.add_css_class("tb-muted");
+                orgs_hdr.add_css_class("tb-section-hdr");
                 box_o.append(&orgs_hdr);
                 if st.orgs.is_empty() {
                     let none_lbl = gtk4::Label::new(Some("No organizations yet. Click + Org above to create one."));
@@ -5176,11 +6055,15 @@ fn launch_gtk_app() -> ExitCode {
                     box_o.append(&none_lbl);
                 } else {
                     for org in &st.orgs {
-                        let scope_val = format!("org:{}", org.id);
+                        let scope_val = org.vault_scope();
                         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                         row.add_css_class("tb-card");
+                        let srv_tag = match &org.server_label {
+                            Some(lbl) if org.server_id.is_some() => format!(" · [{lbl}]"),
+                            _ => String::new(),
+                        };
                         let info_lbl = gtk4::Label::new(Some(&format!(
-                            "{} ({}) · {}",
+                            "{} ({}) · {}{srv_tag}",
                             org.name,
                             org.role.to_uppercase(),
                             org.slug
@@ -5219,7 +6102,7 @@ fn launch_gtk_app() -> ExitCode {
                 }
                 let teams_hdr = gtk4::Label::new(Some(&format!("NESTED TEAMS ({})", st.teams.len())));
                 teams_hdr.set_xalign(0.0);
-                teams_hdr.add_css_class("tb-muted");
+                teams_hdr.add_css_class("tb-section-hdr");
                 box_o.append(&teams_hdr);
                 if st.teams.is_empty() {
                     let none_t = gtk4::Label::new(Some("No teams yet. Click + Team above to create one."));
@@ -5228,11 +6111,17 @@ fn launch_gtk_app() -> ExitCode {
                     box_o.append(&none_t);
                 } else {
                     for team in &st.teams {
-                        let scope_val = format!("team:{}", team.id);
+                        let scope_val = team.vault_scope();
                         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
                         row.add_css_class("tb-card");
-                        let t_lbl =
-                            gtk4::Label::new(Some(&format!("{} ({})", team.name, team.role)));
+                        let srv_tag = match &team.server_label {
+                            Some(lbl) if team.server_id.is_some() => format!(" · [{lbl}]"),
+                            _ => String::new(),
+                        };
+                        let t_lbl = gtk4::Label::new(Some(&format!(
+                            "{} ({}){srv_tag}",
+                            team.name, team.role
+                        )));
                         t_lbl.set_xalign(0.0);
                         t_lbl.set_hexpand(true);
                         let switch_btn = gtk4::Button::with_label(
@@ -5267,6 +6156,7 @@ fn launch_gtk_app() -> ExitCode {
                 }
             })
         };
+        *orgs_rerender_slot.borrow_mut() = Some(Rc::clone(&render_orgs_page));
         render_orgs_page();
 
         let trigger_cloud_sync: Rc<dyn Fn()> = {
@@ -5298,7 +6188,7 @@ fn launch_gtk_app() -> ExitCode {
                 };
                 so_btn.set_visible(true);
                 sn_btn.set_visible(true);
-                u_sub.set_text("Syncing organizations & vaults…");
+                u_sub.set_text("Syncing servers, orgs & vaults…");
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let out = tokio::runtime::Runtime::new().map_or_else(
@@ -5334,13 +6224,22 @@ fn launch_gtk_app() -> ExitCode {
                         Ok(Ok(snap)) => {
                             let org_cnt = snap.orgs.len();
                             let team_cnt = snap.teams.len();
+                            let unreach_cnt = snap.unreachable_server_ids.len();
+                            let linked_cnt = snap.linked_servers.len();
                             let email_disp = snap.email.clone();
                             let up = snap.pushed_count;
                             let down = snap.pulled_count;
                             state_apply.borrow_mut().apply_cloud_snapshot(snap);
                             email_label.set_text(&email_disp);
+                            let srv_note = if unreach_cnt > 0 {
+                                format!(" · {unreach_cnt} private/offline")
+                            } else if linked_cnt > 0 {
+                                format!(" · {} servers", 1 + linked_cnt)
+                            } else {
+                                String::new()
+                            };
                             sync_subtitle.set_text(&format!(
-                                "Synced · {org_cnt} org(s), {team_cnt} team(s) · ↑{up} ↓{down}"
+                                "Synced · {org_cnt} org(s), {team_cnt} team(s){srv_note} · ↑{up} ↓{down}"
                             ));
                             so_btn_c.set_visible(true);
                             sn_btn_c.set_visible(true);
@@ -5376,7 +6275,7 @@ fn launch_gtk_app() -> ExitCode {
                 run_sync();
             });
         }
-        // Wire + Org button
+        // Wire + Org button (supports Primary + any signed-in reachable Linked Server)
         {
             let st_o = Rc::clone(&state);
             let win_o = window.clone();
@@ -5385,23 +6284,50 @@ fn launch_gtk_app() -> ExitCode {
             let org_o = Rc::clone(&render_orgs_page);
             let toast_o = Rc::clone(&show_toast);
             orgs_new_btn.connect_clicked(move |_| {
-                let (origin, token_opt, refresh_opt) = {
+                // Collect available target servers: (Option<server_id>, display_label, origin, token, refresh)
+                let targets: Vec<(Option<String>, String, String, String, Option<String>)> = {
                     let s = st_o.borrow();
-                    (
+                    let Some(ptok) = s.access_token.clone() else {
+                        toast_o("Sign in first to create an organization");
+                        return;
+                    };
+                    let mut list = vec![(
+                        None,
+                        format!("{} (Primary)", s.primary_server_display_name()),
                         s.server_origin.clone(),
-                        s.access_token.clone(),
+                        ptok,
                         s.refresh_token.clone(),
-                    )
+                    )];
+                    for srv in &s.linked_servers {
+                        if srv.reachable && srv.signed_in && !srv.auth_expired {
+                            let (at_opt, rt_opt) = s.linked_server_tokens(&srv.id);
+                            if let Some(at) = at_opt {
+                                list.push((
+                                    Some(srv.id.clone()),
+                                    srv.display_title().to_owned(),
+                                    srv.origin.clone(),
+                                    at,
+                                    rt_opt,
+                                ));
+                            }
+                        }
+                    }
+                    list
                 };
-                let Some(tok) = token_opt else {
-                    toast_o("Sign in first to create an organization");
-                    return;
-                };
+
                 let dlg = adw::AlertDialog::new(
                     Some("Create Organization"),
                     Some("Create an E2EE organization vault with role-based access control."),
                 );
                 let f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                let srv_dd_opt = if targets.len() > 1 {
+                    let lbls: Vec<&str> = targets.iter().map(|t| t.1.as_str()).collect();
+                    let dd = gtk4::DropDown::from_strings(&lbls);
+                    f.append(&dd);
+                    Some(dd)
+                } else {
+                    None
+                };
                 let name_e = gtk4::Entry::new();
                 name_e.set_placeholder_text(Some("Organization name (e.g. Acme Ops)"));
                 let slug_e = gtk4::Entry::new();
@@ -5440,10 +6366,16 @@ fn launch_gtk_app() -> ExitCode {
                         toast_c("Organization slug must be at least 2 characters");
                         return;
                     }
-                    let orig = origin.clone();
-                    let tk = tok.clone();
-                    let rf = refresh_opt.clone();
+                    let t_idx = srv_dd_opt
+                        .as_ref()
+                        .and_then(|dd| usize::try_from(dd.selected()).ok())
+                        .unwrap_or(0);
+                    let Some((sid_opt, slbl, orig, tk, rf)) = targets.get(t_idx).cloned() else {
+                        return;
+                    };
                     let nm_c = nm.clone();
+                    let sid_thread = sid_opt.clone();
+                    let slbl_thread = sid_opt.as_ref().map(|_| slbl.clone());
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
                         let res = tokio::runtime::Runtime::new().map_or_else(
@@ -5455,6 +6387,8 @@ fn launch_gtk_app() -> ExitCode {
                                     rf.as_deref(),
                                     &nm_c,
                                     &slug,
+                                    sid_thread.as_deref(),
+                                    slbl_thread.as_deref(),
                                 ))
                                 .map_err(|e| e.to_string())
                             },
@@ -5472,11 +6406,23 @@ fn launch_gtk_app() -> ExitCode {
                                 {
                                     let mut s = st_r.borrow_mut();
                                     if let Some(next_tok) = rot_access {
-                                        let next_ref = rot_refresh.or_else(|| s.refresh_token.clone());
-                                        s.set_cloud_tokens(next_tok, next_ref);
+                                        if let Some(ref sid) = sid_opt {
+                                            let _ = s.sign_in_linked_server_tokens(
+                                                sid,
+                                                &next_tok,
+                                                rot_refresh.as_deref(),
+                                            );
+                                        } else {
+                                            let next_ref =
+                                                rot_refresh.or_else(|| s.refresh_token.clone());
+                                            s.set_cloud_tokens(&next_tok, next_ref.as_deref());
+                                        }
                                     }
                                     if !created_org.id.is_empty() {
-                                        s.orgs.retain(|o| o.id != created_org.id);
+                                        s.orgs.retain(|o| {
+                                            !(o.id == created_org.id
+                                                && o.server_id == created_org.server_id)
+                                        });
                                         s.orgs.push(created_org);
                                     }
                                 }
@@ -5502,7 +6448,7 @@ fn launch_gtk_app() -> ExitCode {
                 dlg.present(Some(&win_o));
             });
         }
-        // Wire + Team button
+        // Wire + Team button (routes automatically to the selected org's owning server)
         {
             let st_t = Rc::clone(&state);
             let win_t = window.clone();
@@ -5511,20 +6457,18 @@ fn launch_gtk_app() -> ExitCode {
             let org_t = Rc::clone(&render_orgs_page);
             let toast_t = Rc::clone(&show_toast);
             teams_new_btn.connect_clicked(move |_| {
-                let (origin, token_opt, refresh_opt, orgs_list, teams_list) = {
+                let (has_token, orgs_list, teams_list) = {
                     let s = st_t.borrow();
                     (
-                        s.server_origin.clone(),
-                        s.access_token.clone(),
-                        s.refresh_token.clone(),
+                        s.access_token.is_some(),
                         s.orgs.clone(),
                         s.teams.clone(),
                     )
                 };
-                let Some(tok) = token_opt else {
+                if !has_token {
                     toast_t("Sign in first to create a nested team");
                     return;
-                };
+                }
                 if orgs_list.is_empty() {
                     toast_t("Create or join an organization first");
                     return;
@@ -5534,8 +6478,15 @@ fn launch_gtk_app() -> ExitCode {
                     Some("Organize hosts and credentials into nested team vaults."),
                 );
                 let f = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-                let org_names: Vec<&str> = orgs_list.iter().map(|o| o.name.as_str()).collect();
-                let org_dd = gtk4::DropDown::from_strings(&org_names);
+                let org_labels: Vec<String> = orgs_list
+                    .iter()
+                    .map(|o| match &o.server_label {
+                        Some(sl) if o.server_id.is_some() => format!("{} ({sl})", o.name),
+                        _ => o.name.clone(),
+                    })
+                    .collect();
+                let org_refs: Vec<&str> = org_labels.iter().map(String::as_str).collect();
+                let org_dd = gtk4::DropDown::from_strings(&org_refs);
                 let mut parent_labels: Vec<String> = vec!["(Top-level team)".to_owned()];
                 for tm in &teams_list {
                     parent_labels.push(format!("Parent: {}", tm.name));
@@ -5572,6 +6523,9 @@ fn launch_gtk_app() -> ExitCode {
                         .ok()
                         .and_then(|i| i.checked_sub(1))
                         .and_then(|i| teams_list.get(i))
+                        .filter(|t| {
+                            t.organization_id == org.id && t.server_id == org.server_id
+                        })
                         .map(|t| t.id.clone());
                     let slug = nm
                         .to_lowercase()
@@ -5583,10 +6537,37 @@ fn launch_gtk_app() -> ExitCode {
                         toast_c("Team slug must be at least 2 characters");
                         return;
                     }
-                    let orig = origin.clone();
-                    let tk = tok.clone();
-                    let rf = refresh_opt.clone();
+                    let (orig, tk_opt, rf) = {
+                        let s = st_c.borrow();
+                        if let Some(ref sid) = org.server_id {
+                            let (at, rt) = s.linked_server_tokens(sid);
+                            let server_orig = org
+                                .server_origin
+                                .clone()
+                                .or_else(|| {
+                                    s.linked_servers
+                                        .iter()
+                                        .find(|x| &x.id == sid)
+                                        .map(|x| x.origin.clone())
+                                })
+                                .unwrap_or_else(|| s.server_origin.clone());
+                            (server_orig, at, rt)
+                        } else {
+                            (
+                                s.server_origin.clone(),
+                                s.access_token.clone(),
+                                s.refresh_token.clone(),
+                            )
+                        }
+                    };
+                    let Some(tk) = tk_opt else {
+                        toast_c("Sign in to this organization's server first");
+                        return;
+                    };
                     let oid = org.id.clone();
+                    let sid_opt = org.server_id.clone();
+                    let slbl_opt = org.server_label.clone();
+                    let sid_thread = sid_opt.clone();
                     let nm_c = nm.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
@@ -5601,6 +6582,8 @@ fn launch_gtk_app() -> ExitCode {
                                     &nm_c,
                                     &slug,
                                     parent_id.as_deref(),
+                                    sid_thread.as_deref(),
+                                    slbl_opt.as_deref(),
                                 ))
                                 .map_err(|e| e.to_string())
                             },
@@ -5618,11 +6601,23 @@ fn launch_gtk_app() -> ExitCode {
                                 {
                                     let mut s = st_r.borrow_mut();
                                     if let Some(next_tok) = rot_access {
-                                        let next_ref = rot_refresh.or_else(|| s.refresh_token.clone());
-                                        s.set_cloud_tokens(next_tok, next_ref);
+                                        if let Some(ref sid) = sid_opt {
+                                            let _ = s.sign_in_linked_server_tokens(
+                                                sid,
+                                                &next_tok,
+                                                rot_refresh.as_deref(),
+                                            );
+                                        } else {
+                                            let next_ref =
+                                                rot_refresh.or_else(|| s.refresh_token.clone());
+                                            s.set_cloud_tokens(&next_tok, next_ref.as_deref());
+                                        }
                                     }
                                     if !created_team.id.is_empty() {
-                                        s.teams.retain(|t| t.id != created_team.id);
+                                        s.teams.retain(|t| {
+                                            !(t.id == created_team.id
+                                                && t.server_id == created_team.server_id)
+                                        });
                                         s.teams.push(created_team);
                                     }
                                 }

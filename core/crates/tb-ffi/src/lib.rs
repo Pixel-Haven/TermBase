@@ -873,6 +873,157 @@ pub unsafe extern "C" fn tb_cloud_list_orgs_json(
     })
 }
 
+/// Probes `GET /healthz` on any primary or self-hosted server to classify online vs
+/// private/unreachable (e.g. corporate VPN or LAN only) without hanging the UI thread.
+///
+/// # Safety
+/// `api_origin_utf8` must be a valid NUL-terminated UTF-8 C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_probe_server_json(api_origin_utf8: *const c_char) -> *mut c_char {
+    let Some(origin) = c_str_to_rust(api_origin_utf8) else {
+        return err_json("origin is required");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let report = rt.block_on(async {
+        match CloudApiClient::new(&origin) {
+            Ok(client) => client.probe_reachability().await,
+            Err(e) => tb_cloud_api::ServerReachabilityReport {
+                reachable: false,
+                origin: origin.clone(),
+                profile: None,
+                version: None,
+                latency_ms: 0,
+                is_private_or_unreachable: true,
+                status_label: "Invalid URL".to_owned(),
+                detail: Some(e.to_string()),
+            },
+        }
+    });
+    serde_json::to_string(&report).map_or_else(err_json, rust_to_c_string)
+}
+
+/// Fetches `/v2/account/linked-servers` (self-hosted servers saved to the user's primary account).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_list_linked_servers_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+) -> *mut c_char {
+    cloud_get_helper(api_origin_utf8, bearer_utf8, |c, t| {
+        Box::pin(async move { c.list_linked_servers(&t).await })
+    })
+}
+
+/// Saves or updates a self-hosted server bookmark on the primary account via `POST /v2/account/linked-servers`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_add_linked_server_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    server_origin_utf8: *const c_char,
+    label_utf8: *const c_char,
+    include_personal_vault: u8,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(srv_origin)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(server_origin_utf8),
+    ) else {
+        return err_json("origin, bearer token, and server_origin required");
+    };
+    let label = c_str_to_rust(label_utf8).unwrap_or_default();
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client
+            .add_linked_server(&tok, &srv_origin, &label, include_personal_vault != 0)
+            .await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Updates a saved linked server via `PATCH /v2/account/linked-servers/{server_id}`.
+/// Pass `include_personal_vault = -1` to leave unchanged, `0` for false, `1` for true.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings (`label_utf8` may be null/empty).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_update_linked_server_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    server_id_utf8: *const c_char,
+    label_utf8: *const c_char,
+    include_personal_vault: i8,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(server_id)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(server_id_utf8),
+    ) else {
+        return err_json("origin, bearer token, and server_id required");
+    };
+    let label = c_str_to_rust(label_utf8).filter(|s| !s.trim().is_empty());
+    let inc = match include_personal_vault {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client
+            .update_linked_server(&tok, &server_id, label.as_deref(), inc)
+            .await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Removes a linked server bookmark via `DELETE /v2/account/linked-servers/{server_id}`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_delete_linked_server_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    server_id_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(server_id)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(server_id_utf8),
+    ) else {
+        return err_json("origin, bearer token, and server_id required");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.delete_linked_server(&tok, &server_id).await
+    });
+    match res {
+        Ok(()) => rust_to_c_string(json!({ "ok": true }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
 /// Fetches `/v2/invitations` (unified incoming org/team invitations).
 ///
 /// # Safety

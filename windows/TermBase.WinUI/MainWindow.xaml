@@ -4,7 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="TermBase">
-  <Grid x:Name="RootGrid" Background="#1E1E1E" RequestedTheme="Dark">
+  <Grid x:Name="RootGrid" Background="#1E1E1E" RequestedTheme="Dark" KeyboardAcceleratorPlacementMode="Hidden">
     <Grid.KeyboardAccelerators>
       <KeyboardAccelerator Key="B" Modifiers="Control" Invoked="OnAccelToggleSidebar" />
       <KeyboardAccelerator Key="T" Modifiers="Control" Invoked="OnAccelNewLocalShell" />
@@ -317,7 +317,7 @@
           </Border>
 
           <Grid Grid.Row="1">
-            <ScrollViewer x:Name="MainScrollViewer" Padding="14">
+            <ScrollViewer x:Name="MainScrollViewer" Padding="14" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
               <StackPanel x:Name="MainContentPanel" Spacing="8" />
             </ScrollViewer>
             <Grid x:Name="SftpDualPaneHost" Visibility="Collapsed" />

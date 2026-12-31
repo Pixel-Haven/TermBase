@@ -183,6 +183,8 @@ public sealed partial class MainWindow
         var bodyScroll = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Padding = new Thickness(18, 14, 18, 14),
             Content = content,
         };
@@ -1572,7 +1574,8 @@ public sealed partial class MainWindow
                     {
                         var klbl = GetStr(bound, "label", "Key");
                         var kkind = GetStr(bound, "kind", "password").ToUpperInvariant();
-                        kcCombo.Items.Add(new ComboBoxItem { Content = $"{klbl} ({kkind}) · {DisplayNameForVaultScope(bNorm)}", Tag = preserveKcId });
+                        var kDisp = klbl.Contains($"({kkind})", StringComparison.OrdinalIgnoreCase) ? klbl : $"{klbl} ({kkind})";
+                        kcCombo.Items.Add(new ComboBoxItem { Content = $"{kDisp} · {DisplayNameForVaultScope(bNorm)}", Tag = preserveKcId });
                         addedIds.Add(preserveKcId);
                         nextSel = 1;
                     }
@@ -1587,7 +1590,8 @@ public sealed partial class MainWindow
                 if (normTarget != "all" && kNorm != normTarget) continue;
                 var klbl = GetStr(kcItem, "label", "Key");
                 var kkind = GetStr(kcItem, "kind", "password").ToUpperInvariant();
-                kcCombo.Items.Add(new ComboBoxItem { Content = $"{klbl} ({kkind})", Tag = kid });
+                var kDisp = klbl.Contains($"({kkind})", StringComparison.OrdinalIgnoreCase) ? klbl : $"{klbl} ({kkind})";
+                kcCombo.Items.Add(new ComboBoxItem { Content = kDisp, Tag = kid });
                 if (kid == preserveKcId) nextSel = kcCombo.Items.Count - 1;
             }
             kcCombo.SelectedIndex = nextSel;
@@ -1788,6 +1792,8 @@ public sealed partial class MainWindow
         var sectionHost = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Padding = new Thickness(0, 0, 6, 4),
             Content = generalPane,
         };

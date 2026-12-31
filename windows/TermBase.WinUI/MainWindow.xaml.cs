@@ -493,7 +493,7 @@ public sealed partial class MainWindow : Window
                 Foreground = PureNeutralTokens.Brush(isSelected ? p.Text : p.Muted),
                 FontSize = 11.5,
                 FontWeight = isSelected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-                TextWrapping = TextWrapping.WrapWholeWords,
+                TextWrapping = TextWrapping.Wrap,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             Grid.SetColumn(nameTxt, 1);
@@ -2948,8 +2948,8 @@ public sealed partial class MainWindow : Window
             Background = PureNeutralTokens.Brush(envBg),
             BorderBrush = PureNeutralTokens.Brush(envAccent),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(999),
-            Padding = new Thickness(7, 2, 7, 2),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(7, 2.5, 7, 2.5),
             VerticalAlignment = VerticalAlignment.Top,
             Child = envPillInner,
         };
@@ -2963,8 +2963,8 @@ public sealed partial class MainWindow : Window
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.Children.Add(MakeProtocolBadge(proto));
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWholeWords });
-            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.WrapWholeWords });
+            info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.Wrap });
             Grid.SetColumn(info, 1);
             envPill.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(envPill, 2);
@@ -2983,8 +2983,8 @@ public sealed partial class MainWindow : Window
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.Children.Add(MakeProtocolBadge(proto));
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
-            info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWholeWords });
-            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.WrapWholeWords });
+            info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
+            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.Wrap });
             Grid.SetColumn(info, 1);
             Grid.SetColumn(envPill, 2);
             top.Children.Add(info);

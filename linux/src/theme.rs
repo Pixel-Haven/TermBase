@@ -117,7 +117,7 @@ headerbar, .tb-tab-strip {{
     background-color: alpha({prod_border}, 0.16);
     color: {prod_border};
     border: 1px solid alpha({prod_border}, 0.45);
-    border-radius: 999px;
+    border-radius: 10px;
     padding: 2px 8px;
     font-size: 9.5px;
     font-weight: 700;
@@ -126,7 +126,7 @@ headerbar, .tb-tab-strip {{
     background-color: alpha({stg_border}, 0.16);
     color: {stg_border};
     border: 1px solid alpha({stg_border}, 0.45);
-    border-radius: 999px;
+    border-radius: 10px;
     padding: 2px 8px;
     font-size: 9.5px;
     font-weight: 700;
@@ -135,7 +135,7 @@ headerbar, .tb-tab-strip {{
     background-color: alpha({brand}, 0.16);
     color: {brand};
     border: 1px solid alpha({brand}, 0.45);
-    border-radius: 999px;
+    border-radius: 10px;
     padding: 2px 8px;
     font-size: 9.5px;
     font-weight: 700;
@@ -260,7 +260,7 @@ headerbar, .tb-tab-strip {{
 .tb-ota-sig {{
     background-color: #134E2A;
     color: #4ADE80;
-    border-radius: 999px;
+    border-radius: 10px;
     padding: 2px 8px;
     font-size: 10px;
     font-weight: 700;
@@ -268,19 +268,19 @@ headerbar, .tb-tab-strip {{
 .tb-ota-pill {{
     background-color: {toolbar};
     color: {muted};
-    border-radius: 999px;
+    border-radius: 10px;
     padding: 2px 7px;
     font-size: 10px;
     font-family: monospace;
 }}
 .tb-ota-progress trough {{
     min-height: 6px;
-    border-radius: 999px;
+    border-radius: 3px;
     background-color: {border};
 }}
 .tb-ota-progress progress {{
     min-height: 6px;
-    border-radius: 999px;
+    border-radius: 3px;
     background-color: {brand};
 }}
 ",

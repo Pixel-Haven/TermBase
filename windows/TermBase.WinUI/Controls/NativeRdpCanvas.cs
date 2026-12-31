@@ -302,8 +302,8 @@ public sealed class NativeRdpCanvas : UserControl, IDisposable
             {
                 using var doc = JsonDocument.Parse(statusJson);
                 var root = doc.RootElement;
-                var conn = root.TryGetProperty("connected", out var cEl) && cEl.GetBoolean();
-                var closed = root.TryGetProperty("closed", out var clEl) && clEl.GetBoolean();
+                var conn = root.TryGetProperty("connected", out var cEl) && cEl.ValueKind == JsonValueKind.True;
+                var closed = root.TryGetProperty("closed", out var clEl) && clEl.ValueKind == JsonValueKind.True;
                 var err = root.TryGetProperty("error", out var eEl) && eEl.ValueKind == JsonValueKind.String ? eEl.GetString() : null;
                 var fp = root.TryGetProperty("cert_fingerprint", out var fEl) && fEl.ValueKind == JsonValueKind.String ? fEl.GetString() : null;
                 if (conn && !_connected)

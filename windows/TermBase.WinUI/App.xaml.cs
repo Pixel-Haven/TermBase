@@ -6,6 +6,7 @@ namespace TermBase.WinUI;
 public partial class App : Application
 {
     private Window? _window;
+    private bool _launched;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBoxW(nint hWnd, string text, string caption, uint type);
@@ -22,6 +23,10 @@ public partial class App : Application
         UnhandledException += (_, e) =>
         {
             LogCrash("Application.UnhandledException", e.Exception);
+            if (_launched)
+            {
+                e.Handled = true;
+            }
         };
 
         try
@@ -42,6 +47,7 @@ public partial class App : Application
         {
             _window = new MainWindow();
             _window.Activate();
+            _launched = true;
         }
         catch (Exception ex)
         {

@@ -178,6 +178,9 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     private readonly byte[] _readBuf = new byte[16384];
     private ThemePalette _palette;
     private WriteableBitmap? _bitmap;
+    private byte[]? _pixelStaging;
+    private nint _hFontReg;
+    private nint _hFontBold;
     private int _bmpW;
     private int _bmpH;
     private ushort _lastCols = 100;
@@ -384,7 +387,11 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     {
         if (_selStart is null || _selEnd is null || _selStart == _selEnd || _backend.TermHandle == nint.Zero) return;
         var (s, e) = NormalizeSelection(_selStart.Value, _selEnd.Value);
-        var lease = NativeBridge.TermLockFrame(_backend.TermHandle);
+        if (NativeBridge.TermLockFrameOut(_backend.TermHandle, out var lease) != 0)
+        {
+            NativeBridge.TermUnlockFramePtr(ref lease);
+            return;
+        }
         try
         {
             if (lease.Cells == nint.Zero || lease.Cols == 0 || lease.Rows == 0) return;
@@ -412,9 +419,10 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                 Clipboard.SetContent(pkg);
             }
         }
+        catch { }
         finally
         {
-            NativeBridge.TermUnlockFrame(lease);
+            NativeBridge.TermUnlockFramePtr(ref lease);
         }
     }
 
@@ -438,61 +446,71 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     private void OnPollTick(object? sender, object e)
     {
         if (_disposed) return;
-
-        var totalRead = 0;
-        for (var i = 0; i < 4; i++)
+        try
         {
-            var n = _backend.ReadIntoTerm(_readBuf);
-            if (n <= 0) break;
-            totalRead += n;
-        }
-        if (totalRead > 0) _forceRedraw = true;
-
-        if (_backend.PtyHandle != nint.Zero && _backend.IsLocalPtyClosed && !_reportedClosed)
-        {
-            _backend.ReadIntoTerm(_readBuf);
-            _reportedClosed = true;
-            _timer.Stop();
-            RenderFrame();
-            SessionClosed?.Invoke(null);
-            return;
-        }
-
-        var st = _backend.GetRemoteStatus();
-        if (st is not null)
-        {
-            if (!string.IsNullOrWhiteSpace(st.Value.fingerprint))
-                FingerprintReceived?.Invoke(st.Value.fingerprint!);
-            if (st.Value.closed && !_reportedClosed)
+            var totalRead = 0;
+            for (var i = 0; i < 4; i++)
             {
+                var n = _backend.ReadIntoTerm(_readBuf);
+                if (n <= 0) break;
+                totalRead += n;
+            }
+            if (totalRead > 0) _forceRedraw = true;
+
+            if (_backend.PtyHandle != nint.Zero && _backend.IsLocalPtyClosed && !_reportedClosed)
+            {
+                _backend.ReadIntoTerm(_readBuf);
                 _reportedClosed = true;
                 _timer.Stop();
-                if (!string.IsNullOrWhiteSpace(st.Value.error))
-                {
-                    _backend.FeedText($"\r\n\x1B[38;2;229;72;77m[SSH closed: {st.Value.error}]\x1B[0m\r\n");
-                    _forceRedraw = true;
-                    RenderFrame();
-                    SessionClosed?.Invoke(st.Value.error);
-                }
-                else
-                {
-                    RenderFrame();
-                    SessionClosed?.Invoke(null);
-                }
+                RenderFrame();
+                SessionClosed?.Invoke(null);
                 return;
             }
-        }
 
-        RenderFrame();
+            var st = _backend.GetRemoteStatus();
+            if (st is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(st.Value.fingerprint))
+                    FingerprintReceived?.Invoke(st.Value.fingerprint!);
+                if (st.Value.closed && !_reportedClosed)
+                {
+                    _reportedClosed = true;
+                    _timer.Stop();
+                    if (!string.IsNullOrWhiteSpace(st.Value.error))
+                    {
+                        _backend.FeedText($"\r\n\x1B[38;2;229;72;77m[SSH closed: {st.Value.error}]\x1B[0m\r\n");
+                        _forceRedraw = true;
+                        RenderFrame();
+                        SessionClosed?.Invoke(st.Value.error);
+                    }
+                    else
+                    {
+                        RenderFrame();
+                        SessionClosed?.Invoke(null);
+                    }
+                    return;
+                }
+            }
+
+            RenderFrame();
+        }
+        catch { }
     }
 
     private unsafe void RenderFrame()
     {
         if (_disposed || _backend.TermHandle == nint.Zero) return;
-        var w = Math.Max(64, (int)Math.Floor(_focusHost.ActualWidth));
-        var h = Math.Max(64, (int)Math.Floor(_focusHost.ActualHeight));
+        var aw = _focusHost.ActualWidth;
+        var ah = _focusHost.ActualHeight;
+        if (double.IsNaN(aw) || double.IsInfinity(aw) || double.IsNaN(ah) || double.IsInfinity(ah)) return;
+        var w = Math.Clamp((int)Math.Floor(aw), 64, 4096);
+        var h = Math.Clamp((int)Math.Floor(ah), 64, 4096);
 
-        var lease = NativeBridge.TermLockFrame(_backend.TermHandle);
+        if (NativeBridge.TermLockFrameOut(_backend.TermHandle, out var lease) != 0)
+        {
+            NativeBridge.TermUnlockFramePtr(ref lease);
+            return;
+        }
         try
         {
             if (lease.Cells == nint.Zero || lease.Cols == 0 || lease.Rows == 0) return;
@@ -534,9 +552,11 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
             }
 
             var oldBmp = Gdi32.SelectObject(hdc, hDib);
-            var hFontReg = Gdi32.CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0x31, "Cascadia Mono");
-            var hFontBold = Gdi32.CreateFontW(-15, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0x31, "Cascadia Mono");
-            var oldFont = Gdi32.SelectObject(hdc, hFontReg);
+            if (_hFontReg == nint.Zero)
+                _hFontReg = Gdi32.CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0x31, "Cascadia Mono");
+            if (_hFontBold == nint.Zero)
+                _hFontBold = Gdi32.CreateFontW(-15, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0x31, "Cascadia Mono");
+            var oldFont = Gdi32.SelectObject(hdc, _hFontReg);
             Gdi32.SetBkMode(hdc, 1); // TRANSPARENT
 
             try
@@ -546,6 +566,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                 var cells = (TbTermCell*)lease.Cells;
                 var cols = (int)lease.Cols;
                 var rows = (int)lease.Rows;
+                var totalCells = cols * rows;
                 (int row, int col)? normStart = null;
                 (int row, int col)? normEnd = null;
                 if (_selStart is not null && _selEnd is not null && _selStart != _selEnd)
@@ -560,6 +581,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                     var y = PadY + r * CellH;
                     if (y >= h) break;
                     var rowBase = r * cols;
+                    if (rowBase + cols > totalCells) break;
 
                     // Draw cell backgrounds, selection, and cursor
                     for (var c = 0; c < cols; c++)
@@ -624,13 +646,15 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                         if (runStr.Length > 0)
                         {
                             var fgColor = ResolveRgb(first.FgRgb, fgMode, fgRgb);
-                            Gdi32.SelectObject(hdc, bold ? hFontBold : hFontReg);
+                            Gdi32.SelectObject(hdc, bold ? _hFontBold : _hFontReg);
                             Gdi32.SetTextColor(hdc, RgbToColorRef(fgColor));
                             Gdi32.ExtTextOutW(hdc, PadX + cIdx * CellW, y + 1, 0, nint.Zero, runStr, (uint)runStr.Length, nint.Zero);
                         }
                         cIdx = endIdx;
                     }
                 }
+
+                Gdi32.GdiFlush();
 
                 // Set alpha byte = 0xFF across DIB so WinUI premultiplied BGRA renders crisply opaque
                 var pixelCount = w * h;
@@ -641,12 +665,13 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                 }
 
                 var byteLen = pixelCount * 4;
+                if (_pixelStaging is null || _pixelStaging.Length != byteLen)
+                    _pixelStaging = new byte[byteLen];
+                Marshal.Copy(dibBits, _pixelStaging, 0, byteLen);
                 using (var stream = _bitmap.PixelBuffer.AsStream())
                 {
                     stream.Position = 0;
-                    var managed = new byte[byteLen];
-                    Marshal.Copy(dibBits, managed, 0, byteLen);
-                    stream.Write(managed, 0, byteLen);
+                    stream.Write(_pixelStaging, 0, byteLen);
                 }
                 _bitmap.Invalidate();
             }
@@ -654,15 +679,14 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
             {
                 Gdi32.SelectObject(hdc, oldFont);
                 Gdi32.SelectObject(hdc, oldBmp);
-                Gdi32.DeleteObject(hFontReg);
-                Gdi32.DeleteObject(hFontBold);
                 Gdi32.DeleteObject(hDib);
                 Gdi32.DeleteDC(hdc);
             }
         }
+        catch { }
         finally
         {
-            NativeBridge.TermUnlockFrame(lease);
+            NativeBridge.TermUnlockFramePtr(ref lease);
         }
     }
 
@@ -714,6 +738,9 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         if (_disposed) return;
         _disposed = true;
         _timer.Stop();
+        if (_hFontReg != nint.Zero) { Gdi32.DeleteObject(_hFontReg); _hFontReg = nint.Zero; }
+        if (_hFontBold != nint.Zero) { Gdi32.DeleteObject(_hFontBold); _hFontBold = nint.Zero; }
+        _pixelStaging = null;
         _backend.Dispose();
     }
 
@@ -790,6 +817,9 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
 
         [DllImport("gdi32.dll")]
         public static extern nint CreateSolidBrush(uint color);
+
+        [DllImport("gdi32.dll")]
+        public static extern bool GdiFlush();
 
         [DllImport("user32.dll")]
         public static extern int FillRect(nint hDC, ref RECT lprc, nint hbr);

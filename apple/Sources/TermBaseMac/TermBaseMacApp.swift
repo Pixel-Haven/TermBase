@@ -603,21 +603,22 @@ private struct TBGroupCard: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
                     Text(group.name)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(palette.text.swiftUIColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let env = group.environment, env != .default {
                         Circle()
                             .fill(env.accentHex.swiftUIColor)
                             .frame(width: 6, height: 6)
+                            .padding(.top, 5)
                     }
                 }
                 Text(isDropTargeted ? (isDropCopying ? "Release to duplicate here (Ctrl)" : "Release to move here (hold Ctrl to duplicate)") : subtitleText)
                     .font(.system(size: 11.5))
                     .foregroundStyle(isDropTargeted ? palette.brandEmerald.swiftUIColor : palette.muted.swiftUIColor)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             Spacer(minLength: 4)
@@ -735,8 +736,8 @@ private struct TBHostGridCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
-            // Top Row: Protocol Badge + Name + Environment Pill
-            HStack(alignment: .center, spacing: 10) {
+            // Top Row: Protocol Badge + Full Un-truncated Name & Endpoint + Top-aligned Environment Pill
+            HStack(alignment: .top, spacing: 10) {
                 ZStack(alignment: .bottomTrailing) {
                     TBProtocolBadge(proto: host.protocolKind, size: 34)
                     if isConnected {
@@ -748,31 +749,34 @@ private struct TBHostGridCard: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(host.label)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(palette.text.swiftUIColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                     Text("\(host.username.isEmpty ? NSUserName() : host.username)@\(host.address)\(portSuffix)")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(palette.muted.swiftUIColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                 }
+                .layoutPriority(1)
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 6)
 
                 HStack(spacing: 4) {
                     Circle()
                         .fill(host.environment.accentHex.swiftUIColor)
                         .frame(width: 5.5, height: 5.5)
                     Text(host.environment.badgeTitle)
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                         .lineLimit(1)
                         .foregroundStyle(host.environment == .default ? palette.muted.swiftUIColor : host.environment.accentHex.swiftUIColor)
                 }
                 .fixedSize()
-                .padding(.horizontal, 6.5)
-                .padding(.vertical, 2.5)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
                 .background(
                     host.environment == .default
                         ? palette.toolbar.swiftUIColor
@@ -793,7 +797,7 @@ private struct TBHostGridCard: View {
 
             // Bottom Row: Protocol / Group Metadata + Explicit Connect / Details / Edit / Duplicate / Delete Actions
             HStack(spacing: 6) {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Text(host.protocolKind.rawValue)
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.subtle.swiftUIColor)
@@ -803,7 +807,7 @@ private struct TBHostGridCard: View {
                     Text(groupLabel ?? host.jumpSummary)
                         .font(.system(size: 10.5))
                         .foregroundStyle(palette.muted.swiftUIColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .layoutPriority(0)
 
@@ -964,11 +968,11 @@ private struct TBHostDirectoryCard: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
                     Text(host.label)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.text.swiftUIColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     if !groupLabel.isEmpty {
                         Text(groupLabel)
                             .font(.system(size: 10, weight: .medium))
@@ -978,13 +982,15 @@ private struct TBHostDirectoryCard: View {
                             .background(palette.toolbar.swiftUIColor)
                             .overlay(Capsule().stroke(palette.border.swiftUIColor, lineWidth: 0.75))
                             .clipShape(Capsule())
+                            .fixedSize()
                     }
                 }
                 Text("\(host.username.isEmpty ? NSUserName() : host.username)@\(host.address)\(host.port > 0 ? ":\(String(host.port))" : "") · \(host.jumpSummary)")
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(palette.muted.swiftUIColor)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .layoutPriority(1)
 
             Spacer(minLength: 10)
 
@@ -1143,22 +1149,33 @@ private struct TBSidebarHostRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(isConnected ? palette.brandEmerald.swiftUIColor : host.environment.accentHex.swiftUIColor.opacity(0.65))
-                .frame(width: 6, height: 6)
-            Text(host.label)
-                .font(.system(size: 11.5, weight: (isSelected || isConnected) ? .semibold : .regular))
-                .foregroundStyle((isSelected || isConnected) ? palette.text.swiftUIColor : palette.muted.swiftUIColor)
-                .lineLimit(1)
-            Spacer(minLength: 2)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 6) {
+                Circle()
+                    .fill(isConnected ? palette.brandEmerald.swiftUIColor : host.environment.accentHex.swiftUIColor.opacity(0.65))
+                    .frame(width: 6, height: 6)
+                    .padding(.top, 5)
+                Text(host.label)
+                    .font(.system(size: 11.5, weight: (isSelected || isConnected) ? .semibold : .regular))
+                    .foregroundStyle((isSelected || isConnected) ? palette.text.swiftUIColor : palette.muted.swiftUIColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 2)
+                if !(isHovered || isSelected) {
+                    Text(host.protocolKind.badgeCode)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(palette.subtle.swiftUIColor)
+                        .padding(.top, 2)
+                }
+            }
             if isHovered || isSelected {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
+                    Spacer(minLength: 0)
                     Button(action: onDetails) {
                         Image(systemName: "info.circle")
                             .font(.system(size: 10.5))
                             .foregroundStyle(palette.muted.swiftUIColor)
-                            .frame(width: 18, height: 18)
+                            .frame(width: 20, height: 18)
                     }
                     .buttonStyle(.plain)
                     .focusEffectDisabled()
@@ -1168,7 +1185,7 @@ private struct TBSidebarHostRow: View {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 10))
                             .foregroundStyle(palette.muted.swiftUIColor)
-                            .frame(width: 18, height: 18)
+                            .frame(width: 20, height: 18)
                     }
                     .buttonStyle(.plain)
                     .focusEffectDisabled()
@@ -1178,7 +1195,7 @@ private struct TBSidebarHostRow: View {
                         Image(systemName: "trash")
                             .font(.system(size: 10))
                             .foregroundStyle(EnvironmentTier.production.accentHex.swiftUIColor)
-                            .frame(width: 18, height: 18)
+                            .frame(width: 20, height: 18)
                     }
                     .buttonStyle(.plain)
                     .focusEffectDisabled()
@@ -1188,7 +1205,7 @@ private struct TBSidebarHostRow: View {
                         Image(systemName: isConnected ? "arrow.up.right" : "play.fill")
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(Color(red: 0x0D / 255.0, green: 0x0D / 255.0, blue: 0x0D / 255.0))
-                            .frame(width: 19, height: 18)
+                            .frame(width: 22, height: 18)
                             .background(palette.brandEmerald.swiftUIColor)
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
@@ -1196,10 +1213,6 @@ private struct TBSidebarHostRow: View {
                     .focusEffectDisabled()
                     .help(isConnected ? "Focus Active Session" : "Connect to \(host.label)")
                 }
-            } else {
-                Text(host.protocolKind.badgeCode)
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundStyle(palette.subtle.swiftUIColor)
             }
         }
         .padding(.horizontal, 8)
@@ -2049,7 +2062,7 @@ struct MacWorkspaceRootView: View {
             .padding(.top, 2)
             .background(p.rail.swiftUIColor.opacity(isDark ? 0.55 : 0.45))
         }
-        .frame(width: 228)
+        .frame(width: 248)
         .background(p.panel.swiftUIColor)
         .overlay(Rectangle().frame(width: 1).foregroundStyle(p.border.swiftUIColor), alignment: .trailing)
     }
@@ -2291,20 +2304,21 @@ struct MacWorkspaceRootView: View {
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(p.brandEmerald.swiftUIColor)
                     }
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .top, spacing: 4) {
                             Text(acct.displayName.isEmpty ? acct.email : acct.displayName)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(p.text.swiftUIColor)
-                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
                             Circle()
                                 .fill(state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.brandEmerald.swiftUIColor)
                                 .frame(width: 5, height: 5)
+                                .padding(.top, 4)
                         }
                         Text(state.syncSessionExpired ? "Session expired · Sign in" : acct.email)
                             .font(.system(size: 9.5, design: .monospaced))
                             .foregroundStyle(state.syncSessionExpired ? EnvironmentTier.staging.accentHex.swiftUIColor : p.muted.swiftUIColor)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 2)
                     Button {
@@ -2918,7 +2932,7 @@ struct MacWorkspaceRootView: View {
                                     }
 
                                     LazyVGrid(
-                                        columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)],
+                                        columns: [GridItem(.adaptive(minimum: 300, maximum: 440), spacing: 12)],
                                         spacing: 12
                                     ) {
                                         ForEach(visibleGroups) { grp in
@@ -2981,7 +2995,7 @@ struct MacWorkspaceRootView: View {
 
                                     if state.hostsViewMode == .cards {
                                         LazyVGrid(
-                                            columns: [GridItem(.adaptive(minimum: 270, maximum: 360), spacing: 12)],
+                                            columns: [GridItem(.adaptive(minimum: 330, maximum: 520), spacing: 12)],
                                             spacing: 12
                                         ) {
                                             ForEach(visibleHosts) { host in

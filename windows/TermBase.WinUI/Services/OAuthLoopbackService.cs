@@ -39,7 +39,7 @@ public static class OAuthLoopbackService
         {
             using var doc = JsonDocument.Parse(pkceRaw);
             var root = doc.RootElement;
-            if (root.TryGetProperty("ok", out var okEl) && !okEl.GetBoolean())
+            if (root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.False)
                 return new OAuthResult(false, null, null, root.TryGetProperty("error", out var eEl) ? eEl.GetString() : "PKCE generation failed.");
             authUrl = root.TryGetProperty("authorize_url", out var uEl) ? uEl.GetString() ?? "" : "";
             verifier = root.TryGetProperty("code_verifier", out var vEl) ? vEl.GetString() ?? "" : "";
@@ -99,7 +99,7 @@ public static class OAuthLoopbackService
 
             using var exDoc = JsonDocument.Parse(exchangeRaw);
             var er = exDoc.RootElement;
-            if (er.TryGetProperty("ok", out var ok2) && !ok2.GetBoolean())
+            if (er.TryGetProperty("ok", out var ok2) && ok2.ValueKind == JsonValueKind.False)
                 return new OAuthResult(false, null, null, er.TryGetProperty("error", out var err2) ? err2.GetString() : "Token exchange failed.");
             var token = er.TryGetProperty("access_token", out var tokEl) ? tokEl.GetString() : null;
             var refresh = er.TryGetProperty("refresh_token", out var refEl) && refEl.ValueKind == JsonValueKind.String ? refEl.GetString() : null;

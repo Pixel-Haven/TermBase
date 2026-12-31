@@ -1009,7 +1009,7 @@ public sealed partial class MainWindow
             {
                 using var doc = JsonDocument.Parse(raw);
                 var r = doc.RootElement;
-                if (r.TryGetProperty("ok", out var okEl) && !okEl.GetBoolean())
+                if (r.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.False)
                 {
                     statusLbl.Text = r.TryGetProperty("error", out var errEl) ? errEl.GetString() ?? "AI error" : "AI error";
                     return;
@@ -1755,7 +1755,7 @@ public sealed partial class MainWindow
                 try
                 {
                     using var doc = JsonDocument.Parse(raw);
-                    if (doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean())
+                    if (doc.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True)
                     {
                         secretBox.Text = doc.RootElement.GetProperty("private_key_pem").GetString() ?? "";
                         generatedPub = doc.RootElement.GetProperty("public_key_openssh").GetString() ?? "";

@@ -142,8 +142,18 @@ public final class TermBaseAppState {
     private var syncRecordVersions: [String: Int64] = [:]
     private var lastRegisteredAccountId: String?
     private var isApplyingCloudSync: Bool = false
+    private var syncInFlight: Bool = false
     private var pendingAutoSyncTask: Task<Void, Never>?
     private var periodicSyncTask: Task<Void, Never>?
+    private var dirtySyncKeys: [String: Int64] = [:]
+    private var pendingDeleteKeys: [String: (gen: Int64, scope: String)] = [:]
+    private var localEditGen: Int64 = 0
+    private var lastPersistedGroups: [SavedGroup] = []
+    private var lastPersistedHosts: [SavedHost] = []
+    private var lastPersistedKeychain: [KeychainEntry] = []
+    private var lastPersistedTunnels: [PortForwardRule] = []
+    private var lastPersistedSnippets: [SnippetItem] = []
+    private var lastPersistedWorkspaces: [SavedWorkspace] = []
 
     public var isSignedIn: Bool {
         if let tok = accessToken, !tok.isEmpty { return true }
@@ -169,6 +179,7 @@ public final class TermBaseAppState {
             _ = self.migrateAllLegacyAppleKeychainItems(silent: true)
         }
         loadVault()
+        loadSyncDirtyState()
         _ = promoteDirectHostSecretsIntoKeychain()
         loadKnownHosts()
         self.serialPorts = NativeSerial.listPorts()
@@ -773,9 +784,122 @@ public final class TermBaseAppState {
         keychainItems = ((doc["keychain_items"] as? [[String: Any]]) ?? []).compactMap(KeychainEntry.fromRustDict)
         snippets = ((doc["snippets"] as? [[String: Any]]) ?? []).compactMap(SnippetItem.fromRustDict)
         workspaces = ((doc["workspaces"] as? [[String: Any]]) ?? []).compactMap(SavedWorkspace.fromRustDict)
+        snapshotLastPersistedVault()
+    }
+
+    private func snapshotLastPersistedVault() {
+        lastPersistedGroups = groups
+        lastPersistedHosts = hosts
+        lastPersistedKeychain = keychainItems
+        lastPersistedTunnels = tunnels
+        lastPersistedSnippets = snippets
+        lastPersistedWorkspaces = workspaces
+    }
+
+    private var syncDirtyFileURL: URL {
+        URL(fileURLWithPath: vaultPath).deletingLastPathComponent().appendingPathComponent("sync_dirty.json")
+    }
+
+    private func loadSyncDirtyState() {
+        guard let data = try? Data(contentsOf: syncDirtyFileURL),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return }
+        if let g = (root["gen"] as? NSNumber)?.int64Value {
+            localEditGen = max(localEditGen, g)
+        }
+        if let d = root["dirty"] as? [String: NSNumber] {
+            for (k, v) in d { dirtySyncKeys[k] = v.int64Value }
+        }
+        if let del = root["deletes"] as? [String: [String: Any]] {
+            for (k, obj) in del {
+                let dg = (obj["gen"] as? NSNumber)?.int64Value ?? (localEditGen + 1)
+                let sc = (obj["scope"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "personal"
+                pendingDeleteKeys[k] = (gen: dg, scope: sc)
+            }
+        }
+    }
+
+    private func saveSyncDirtyState() {
+        var delDict: [String: [String: Any]] = [:]
+        for (k, v) in pendingDeleteKeys {
+            delDict[k] = ["gen": v.gen, "scope": v.scope]
+        }
+        let payload: [String: Any] = [
+            "gen": localEditGen,
+            "dirty": dirtySyncKeys,
+            "deletes": delDict,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        try? FileManager.default.createDirectory(at: syncDirtyFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: syncDirtyFileURL, options: .atomic)
+    }
+
+    private func recordLocalVaultDiff() {
+        var anyMarked = false
+        func diff<T: Equatable>(
+            kind: String,
+            previous: [T],
+            current: [T],
+            id: (T) -> String,
+            scope: (T) -> String,
+            skip: (T) -> Bool = { _ in false }
+        ) {
+            var prevById: [String: T] = [:]
+            for item in previous where !skip(item) { prevById[id(item)] = item }
+            var seen = Set<String>()
+            for item in current where !skip(item) {
+                let rid = id(item)
+                seen.insert(rid)
+                let key = "\(kind)|\(rid)"
+                if let prev = prevById[rid] {
+                    if prev != item {
+                        localEditGen += 1
+                        dirtySyncKeys[key] = localEditGen
+                        pendingDeleteKeys.removeValue(forKey: key)
+                        anyMarked = true
+                    }
+                } else {
+                    localEditGen += 1
+                    dirtySyncKeys[key] = localEditGen
+                    pendingDeleteKeys.removeValue(forKey: key)
+                    anyMarked = true
+                }
+            }
+            for (rid, prev) in prevById where !seen.contains(rid) {
+                let key = "\(kind)|\(rid)"
+                let sc = scope(prev).isEmpty ? "personal" : scope(prev)
+                localEditGen += 1
+                pendingDeleteKeys[key] = (gen: localEditGen, scope: sc)
+                dirtySyncKeys.removeValue(forKey: key)
+                anyMarked = true
+            }
+        }
+
+        diff(kind: "group", previous: lastPersistedGroups, current: groups, id: { $0.id }, scope: { $0.vaultId })
+        diff(kind: "host", previous: lastPersistedHosts, current: hosts, id: { $0.id }, scope: { $0.vaultId }, skip: { $0.protocolKind == .localPty })
+        diff(kind: "keychain_item", previous: lastPersistedKeychain, current: keychainItems, id: { $0.id }, scope: { $0.vaultId })
+        diff(kind: "tunnel_rule", previous: lastPersistedTunnels, current: tunnels, id: { $0.id }, scope: { $0.vaultId })
+        diff(kind: "snippet", previous: lastPersistedSnippets, current: snippets, id: { $0.id }, scope: { $0.vaultId })
+        diff(kind: "workspace", previous: lastPersistedWorkspaces, current: workspaces, id: { $0.id }, scope: { $0.vaultId })
+
+        if anyMarked {
+            saveSyncDirtyState()
+        }
+    }
+
+    public func isRecordLocallyDirty(kind: String, id: String) -> Bool {
+        dirtySyncKeys["\(kind)|\(id)"] != nil
+    }
+
+    public func isRecordPendingDelete(kind: String, id: String) -> Bool {
+        pendingDeleteKeys["\(kind)|\(id)"] != nil
     }
 
     public func saveVault() {
+        if !isApplyingCloudSync {
+            recordLocalVaultDiff()
+        }
+        snapshotLastPersistedVault()
         let doc: [String: Any] = [
             "schema_version": 1,
             "core_version": Self.appVersion,
@@ -1979,11 +2103,13 @@ public final class TermBaseAppState {
 
     public func syncAllVaults(preloadedIdentities: [String: [String: String]] = [:], interactive: Bool = false) {
         guard let primaryToken = accessToken, !primaryToken.isEmpty else { return }
+        guard !syncInFlight else { return }
         let primaryOrigin = serverOrigin
         let vPath = vaultPath
         let appVer = TermBaseUpdater.currentAppVersion
         let scopesSnapshot = syncScopes.filter { !$0.stopped }
         guard !scopesSnapshot.isEmpty else { return }
+        syncInFlight = true
         let hostsSnapshot = hosts
         let groupsSnapshot = groups
         let keychainSnapshot = keychainItems
@@ -1991,8 +2117,12 @@ public final class TermBaseAppState {
         let snippetsSnapshot = snippets
         let workspacesSnapshot = workspaces
         let versionsSnapshot = syncRecordVersions
+        let dirtySnapshot = dirtySyncKeys
+        let pendingDeletesSnapshot = pendingDeleteKeys
+        let editGenSnapshot = localEditGen
 
         Task {
+            defer { self.syncInFlight = false }
             let outcome = await Task.detached(priority: .utility) { () -> (
                 pulledGroups: [SavedGroup],
                 pulledHosts: [SavedHost],
@@ -2006,6 +2136,8 @@ public final class TermBaseAppState {
                 deletedTunnelIds: Set<String>,
                 deletedSnippetIds: Set<String>,
                 deletedWorkspaceIds: Set<String>,
+                appliedPushKeys: Set<String>,
+                appliedDeleteKeys: Set<String>,
                 versions: [String: Int64],
                 pushedCount: Int,
                 pulledCount: Int
@@ -2024,6 +2156,8 @@ public final class TermBaseAppState {
                 var deletedTunnelIds: Set<String> = []
                 var deletedSnippetIds: Set<String> = []
                 var deletedWorkspaceIds: Set<String> = []
+                var appliedPushKeys: Set<String> = []
+                var appliedDeleteKeys: Set<String> = []
                 var pulledCount = 0
                 var pushedCount = 0
 
@@ -2053,6 +2187,8 @@ public final class TermBaseAppState {
                     let myDekPub = devIdentity?["dek_public_key_b64"] ?? ""
 
                     // 1. Pull records for this scope (paginating all pages via cursor / next_cursor)
+                    var scopeServerVersions: [String: Int64] = [:]
+                    var serverKeychainHasEnvelope: Set<String> = []
                     var scopeWraps: [(recId: String, rev: Int64, ver: Int64, fields: [String: Any])] = []
                     var scopeKeychainEnvelopes: [(id: String, kind: String, envelope: [String: Any])] = []
                     var cursor: String? = nil
@@ -2066,8 +2202,12 @@ public final class TermBaseAppState {
                                 let ver = (rec["version"] as? NSNumber)?.int64Value ?? 0
                                 let rev = (rec["revision"] as? NSNumber)?.int64Value ?? 0
                                 let deleted = (rec["deleted"] as? Bool) ?? false
+                                let syncKey = "\(kind)|\(recId)"
                                 versions["\(sc.scope)|\(kind)|\(recId)"] = ver
+                                scopeServerVersions[syncKey] = ver
+                                let isLocallyPending = dirtySnapshot[syncKey] != nil || pendingDeletesSnapshot[syncKey] != nil
                                 if deleted {
+                                    if isLocallyPending { continue }
                                     if kind == "group" { deletedGroupIds.insert(recId) }
                                     else if kind == "host" { deletedHostIds.insert(recId) }
                                     else if kind == "keychain_item" { deletedKeychainIds.insert(recId) }
@@ -2081,6 +2221,14 @@ public final class TermBaseAppState {
                                     scopeWraps.append((recId: recId, rev: rev, ver: ver, fields: fields))
                                     continue
                                 }
+                                if kind == "keychain_item", let env = fields["secret_envelope"] as? [String: Any] {
+                                    serverKeychainHasEnvelope.insert(recId)
+                                    if !isLocallyPending {
+                                        let kcKind = (fields["kind"] as? String) ?? "password"
+                                        scopeKeychainEnvelopes.append((id: recId, kind: kcKind, envelope: env))
+                                    }
+                                }
+                                if isLocallyPending { continue }
                                 fields["id"] = recId
                                 fields["vault_id"] = sc.scope
                                 if kind == "group", let grp = SavedGroup.fromRustDict(fields) {
@@ -2092,9 +2240,6 @@ public final class TermBaseAppState {
                                 } else if kind == "keychain_item", let kc = KeychainEntry.fromRustDict(fields) {
                                     pulledKeychain.append(kc)
                                     pulledCount += 1
-                                    if let env = fields["secret_envelope"] as? [String: Any] {
-                                        scopeKeychainEnvelopes.append((id: recId, kind: kc.kind, envelope: env))
-                                    }
                                 } else if kind == "tunnel_rule", let tun = PortForwardRule.fromRustDict(fields, hosts: hostsSnapshot + pulledHosts) {
                                     pulledTunnels.append(tun)
                                     pulledCount += 1
@@ -2250,9 +2395,28 @@ public final class TermBaseAppState {
                         }
                     }
 
+                    // Push local deletions for this scope
+                    for (delKey, delMeta) in pendingDeletesSnapshot where delMeta.scope == sc.scope {
+                        let parts = delKey.split(separator: "|", maxSplits: 1)
+                        guard parts.count == 2 else { continue }
+                        let delKind = String(parts[0])
+                        let delRid = String(parts[1])
+                        guard let delBaseVer = scopeServerVersions[delKey], delBaseVer > 0 else {
+                            appliedDeleteKeys.insert(delKey)
+                            continue
+                        }
+                        changes.append([
+                            "kind": delKind,
+                            "record_id": delRid,
+                            "base_version": delBaseVer,
+                            "op": "delete",
+                        ])
+                    }
+
                     for grp in groupsSnapshot where (grp.vaultId.isEmpty ? "personal" : grp.vaultId) == sc.scope {
-                        let key = "\(sc.scope)|group|\(grp.id)"
-                        let baseVer = versions[key] ?? 0
+                        let syncKey = "group|\(grp.id)"
+                        if dirtySnapshot[syncKey] == nil && scopeServerVersions[syncKey] != nil { continue }
+                        let baseVer = scopeServerVersions[syncKey] ?? versions["\(sc.scope)|\(syncKey)"] ?? 0
                         var patch = grp.toRustDict()
                         patch.removeValue(forKey: "id")
                         patch["vault_id"] = wireScope
@@ -2265,8 +2429,9 @@ public final class TermBaseAppState {
                         ])
                     }
                     for host in hostsSnapshot where host.protocolKind != .localPty && (host.vaultId.isEmpty ? "personal" : host.vaultId) == sc.scope {
-                        let key = "\(sc.scope)|host|\(host.id)"
-                        let baseVer = versions[key] ?? 0
+                        let syncKey = "host|\(host.id)"
+                        if dirtySnapshot[syncKey] == nil && scopeServerVersions[syncKey] != nil { continue }
+                        let baseVer = scopeServerVersions[syncKey] ?? versions["\(sc.scope)|\(syncKey)"] ?? 0
                         var patch = host.toRustDict()
                         patch.removeValue(forKey: "id")
                         patch["vault_id"] = wireScope
@@ -2282,15 +2447,19 @@ public final class TermBaseAppState {
                         ])
                     }
                     for kc in keychainSnapshot where (kc.vaultId.isEmpty ? "personal" : kc.vaultId) == sc.scope {
-                        let key = "\(sc.scope)|keychain_item|\(kc.id)"
-                        let baseVer = versions[key] ?? 0
+                        let syncKey = "keychain_item|\(kc.id)"
+                        let localSec = activeVkB64 != nil
+                            ? NativeSecretVault.get(account: "key:\(kc.id)", namespace: "host-secrets", vaultPath: vPath)
+                            : nil
+                        let needsSecretBackfill = !serverKeychainHasEnvelope.contains(kc.id) && !(localSec ?? "").isEmpty
+                        if dirtySnapshot[syncKey] == nil && scopeServerVersions[syncKey] != nil && !needsSecretBackfill { continue }
+                        let baseVer = scopeServerVersions[syncKey] ?? versions["\(sc.scope)|\(syncKey)"] ?? 0
                         var patch = kc.toRustDict()
                         patch.removeValue(forKey: "id")
                         patch.removeValue(forKey: "local_secret_handle")
                         patch["vault_id"] = wireScope
                         if let vkB64 = activeVkB64,
-                           let localSec = NativeSecretVault.get(account: "key:\(kc.id)", namespace: "host-secrets", vaultPath: vPath),
-                           !localSec.isEmpty,
+                           let sec = localSec, !sec.isEmpty,
                            let envDict = NativeCloud.sealKeychainSecret(
                                vkB64: vkB64,
                                kv: activeKv,
@@ -2298,7 +2467,7 @@ public final class TermBaseAppState {
                                scope: wireScope,
                                recordId: kc.id,
                                kind: kc.kind,
-                               secret: localSec
+                               secret: sec
                            )
                         {
                             patch["secret_envelope"] = envDict
@@ -2312,8 +2481,9 @@ public final class TermBaseAppState {
                         ])
                     }
                     for tun in tunnelsSnapshot where (tun.vaultId.isEmpty ? "personal" : tun.vaultId) == sc.scope {
-                        let key = "\(sc.scope)|tunnel_rule|\(tun.id)"
-                        let baseVer = versions[key] ?? 0
+                        let syncKey = "tunnel_rule|\(tun.id)"
+                        if dirtySnapshot[syncKey] == nil && scopeServerVersions[syncKey] != nil { continue }
+                        let baseVer = scopeServerVersions[syncKey] ?? versions["\(sc.scope)|\(syncKey)"] ?? 0
                         var patch = tun.toRustDict()
                         patch.removeValue(forKey: "id")
                         patch["vault_id"] = wireScope
@@ -2326,8 +2496,9 @@ public final class TermBaseAppState {
                         ])
                     }
                     for snip in snippetsSnapshot where (snip.vaultId.isEmpty ? "personal" : snip.vaultId) == sc.scope {
-                        let key = "\(sc.scope)|snippet|\(snip.id)"
-                        let baseVer = versions[key] ?? 0
+                        let syncKey = "snippet|\(snip.id)"
+                        if dirtySnapshot[syncKey] == nil && scopeServerVersions[syncKey] != nil { continue }
+                        let baseVer = scopeServerVersions[syncKey] ?? versions["\(sc.scope)|\(syncKey)"] ?? 0
                         var patch = snip.toRustDict()
                         patch.removeValue(forKey: "id")
                         patch["vault_id"] = wireScope
@@ -2340,8 +2511,9 @@ public final class TermBaseAppState {
                         ])
                     }
                     for ws in workspacesSnapshot where (ws.vaultId.isEmpty ? "personal" : ws.vaultId) == sc.scope {
-                        let key = "\(sc.scope)|workspace|\(ws.id)"
-                        let baseVer = versions[key] ?? 0
+                        let syncKey = "workspace|\(ws.id)"
+                        if dirtySnapshot[syncKey] == nil && scopeServerVersions[syncKey] != nil { continue }
+                        let baseVer = scopeServerVersions[syncKey] ?? versions["\(sc.scope)|\(syncKey)"] ?? 0
                         var patch = ws.toRustDict()
                         patch.removeValue(forKey: "id")
                         patch["vault_id"] = wireScope
@@ -2354,70 +2526,119 @@ public final class TermBaseAppState {
                         ])
                     }
                     guard !changes.isEmpty else { continue }
-                    let pushPayload: [String: Any] = [
-                        "epoch": sc.epoch,
-                        "changes": changes,
-                    ]
-                    if let data = try? JSONSerialization.data(withJSONObject: pushPayload),
-                       let bodyJSON = String(data: data, encoding: .utf8),
-                       let res = NativeCloud.syncPush(origin: scOrigin, token: scToken, dskSeedB64: myDskSeed, scope: wireScope, payloadJSON: bodyJSON),
-                       let results = res["results"] as? [[String: Any]]
-                    {
-                        for r in results {
-                            let status = (r["status"] as? String) ?? ""
-                            let kind = (r["kind"] as? String) ?? ""
-                            let rid = (r["record_id"] as? String) ?? ""
-                            if status == "applied", let newVer = (r["version"] as? NSNumber)?.int64Value {
-                                versions["\(sc.scope)|\(kind)|\(rid)"] = newVer
-                                pushedCount += 1
-                            } else if status == "conflict",
-                                      let cur = r["current"] as? [String: Any],
-                                      let curVer = (cur["version"] as? NSNumber)?.int64Value
-                            {
-                                versions["\(sc.scope)|\(kind)|\(rid)"] = curVer
+                    var batchToPush = changes
+                    for attempt in 0 ..< 2 where !batchToPush.isEmpty {
+                        let pushPayload: [String: Any] = [
+                            "epoch": sc.epoch,
+                            "changes": batchToPush,
+                        ]
+                        var retryBatch: [[String: Any]] = []
+                        var byKey: [String: [String: Any]] = [:]
+                        for ch in batchToPush {
+                            if let ck = ch["kind"] as? String, let cr = ch["record_id"] as? String {
+                                byKey["\(ck)|\(cr)"] = ch
                             }
                         }
+                        if let data = try? JSONSerialization.data(withJSONObject: pushPayload),
+                           let bodyJSON = String(data: data, encoding: .utf8),
+                           let res = NativeCloud.syncPush(origin: scOrigin, token: scToken, dskSeedB64: myDskSeed, scope: wireScope, payloadJSON: bodyJSON),
+                           let results = res["results"] as? [[String: Any]]
+                        {
+                            for r in results {
+                                let status = (r["status"] as? String) ?? ""
+                                let kind = (r["kind"] as? String) ?? ""
+                                let rid = (r["record_id"] as? String) ?? ""
+                                let rKey = "\(kind)|\(rid)"
+                                if status == "applied", let newVer = (r["version"] as? NSNumber)?.int64Value {
+                                    versions["\(sc.scope)|\(kind)|\(rid)"] = newVer
+                                    pushedCount += 1
+                                    if (byKey[rKey]?["op"] as? String) == "delete" {
+                                        appliedDeleteKeys.insert(rKey)
+                                    } else {
+                                        appliedPushKeys.insert(rKey)
+                                    }
+                                } else if status == "conflict",
+                                          let cur = r["current"] as? [String: Any],
+                                          let curVer = (cur["version"] as? NSNumber)?.int64Value
+                                {
+                                    versions["\(sc.scope)|\(kind)|\(rid)"] = curVer
+                                    if attempt == 0, var retryCh = byKey[rKey] {
+                                        retryCh["base_version"] = curVer
+                                        retryBatch.append(retryCh)
+                                    }
+                                }
+                            }
+                        }
+                        batchToPush = retryBatch
                     }
                 }
                 return (
                     pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces,
                     deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds,
+                    appliedPushKeys, appliedDeleteKeys,
                     versions, pushedCount, pulledCount
                 )
             }.value
 
+            // Clear dirty/delete markers ONLY for records not edited again while sync was in flight!
+            var dirtyStateChanged = false
+            for ak in outcome.appliedPushKeys {
+                if let curG = self.dirtySyncKeys[ak], let snapG = dirtySnapshot[ak], curG == snapG {
+                    self.dirtySyncKeys.removeValue(forKey: ak)
+                    dirtyStateChanged = true
+                }
+            }
+            for dk in outcome.appliedDeleteKeys {
+                if let curD = self.pendingDeleteKeys[dk], let snapD = pendingDeletesSnapshot[dk], curD.gen == snapD.gen {
+                    self.pendingDeleteKeys.removeValue(forKey: dk)
+                    dirtyStateChanged = true
+                }
+            }
+            if dirtyStateChanged {
+                self.saveSyncDirtyState()
+            }
+
+            let dirtyAfter = self.dirtySyncKeys
+            let pendingDelAfter = self.pendingDeleteKeys
+            let isProtected: (String, String) -> Bool = { kind, id in
+                let sk = "\(kind)|\(id)"
+                return dirtyAfter[sk] != nil
+                    || pendingDelAfter[sk] != nil
+                    || outcome.appliedPushKeys.contains(sk)
+            }
+
             var changed = false
-            for gid in outcome.deletedGroupIds {
+            for gid in outcome.deletedGroupIds where !isProtected("group", gid) {
                 let before = self.groups.count
                 self.groups.removeAll { $0.id == gid }
                 if self.groups.count != before { changed = true }
             }
-            for hid in outcome.deletedHostIds {
+            for hid in outcome.deletedHostIds where !isProtected("host", hid) {
                 let before = self.hosts.count
                 self.hosts.removeAll { $0.id == hid && $0.protocolKind != .localPty }
                 if self.hosts.count != before { changed = true }
             }
-            for kid in outcome.deletedKeychainIds {
+            for kid in outcome.deletedKeychainIds where !isProtected("keychain_item", kid) {
                 let before = self.keychainItems.count
                 self.keychainItems.removeAll { $0.id == kid }
                 if self.keychainItems.count != before { changed = true }
             }
-            for tid in outcome.deletedTunnelIds {
+            for tid in outcome.deletedTunnelIds where !isProtected("tunnel_rule", tid) {
                 let before = self.tunnels.count
                 self.tunnels.removeAll { $0.id == tid }
                 if self.tunnels.count != before { changed = true }
             }
-            for sid in outcome.deletedSnippetIds {
+            for sid in outcome.deletedSnippetIds where !isProtected("snippet", sid) {
                 let before = self.snippets.count
                 self.snippets.removeAll { $0.id == sid }
                 if self.snippets.count != before { changed = true }
             }
-            for wid in outcome.deletedWorkspaceIds {
+            for wid in outcome.deletedWorkspaceIds where !isProtected("workspace", wid) {
                 let before = self.workspaces.count
                 self.workspaces.removeAll { $0.id == wid }
                 if self.workspaces.count != before { changed = true }
             }
-            for grp in outcome.pulledGroups {
+            for grp in outcome.pulledGroups where !isProtected("group", grp.id) {
                 if let idx = self.groups.firstIndex(where: { $0.id == grp.id }) {
                     if self.groups[idx] != grp {
                         self.groups[idx] = grp
@@ -2428,7 +2649,7 @@ public final class TermBaseAppState {
                     changed = true
                 }
             }
-            for host in outcome.pulledHosts {
+            for host in outcome.pulledHosts where !isProtected("host", host.id) {
                 if let idx = self.hosts.firstIndex(where: { $0.id == host.id }) {
                     if self.hosts[idx] != host {
                         self.hosts[idx] = host
@@ -2439,7 +2660,7 @@ public final class TermBaseAppState {
                     changed = true
                 }
             }
-            for kc in outcome.pulledKeychain {
+            for kc in outcome.pulledKeychain where !isProtected("keychain_item", kc.id) {
                 if let idx = self.keychainItems.firstIndex(where: { $0.id == kc.id }) {
                     if self.keychainItems[idx] != kc {
                         self.keychainItems[idx] = kc
@@ -2450,7 +2671,7 @@ public final class TermBaseAppState {
                     changed = true
                 }
             }
-            for tun in outcome.pulledTunnels {
+            for tun in outcome.pulledTunnels where !isProtected("tunnel_rule", tun.id) {
                 if let idx = self.tunnels.firstIndex(where: { $0.id == tun.id }) {
                     if self.tunnels[idx] != tun {
                         self.tunnels[idx] = tun
@@ -2461,7 +2682,7 @@ public final class TermBaseAppState {
                     changed = true
                 }
             }
-            for snip in outcome.pulledSnippets {
+            for snip in outcome.pulledSnippets where !isProtected("snippet", snip.id) {
                 if let idx = self.snippets.firstIndex(where: { $0.id == snip.id }) {
                     if self.snippets[idx] != snip {
                         self.snippets[idx] = snip
@@ -2472,7 +2693,7 @@ public final class TermBaseAppState {
                     changed = true
                 }
             }
-            for ws in outcome.pulledWorkspaces {
+            for ws in outcome.pulledWorkspaces where !isProtected("workspace", ws.id) {
                 if let idx = self.workspaces.firstIndex(where: { $0.id == ws.id }) {
                     if self.workspaces[idx] != ws {
                         self.workspaces[idx] = ws
@@ -2493,6 +2714,12 @@ public final class TermBaseAppState {
             self.syncStatusText = "Synced \(scopesSnapshot.count) vault(s) · ↑\(outcome.pushedCount) ↓\(outcome.pulledCount)"
             if interactive {
                 self.showToast(self.syncStatusText)
+            }
+            if self.localEditGen > editGenSnapshot && !self.syncSessionExpired {
+                let stateRef = self
+                Task { @MainActor in
+                    stateRef.syncAllVaults(interactive: false)
+                }
             }
         }
     }

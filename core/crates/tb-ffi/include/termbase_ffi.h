@@ -51,6 +51,8 @@ void tb_term_feed(TbTermHandle *handle, const uint8_t *data, size_t len);
 void tb_term_resize(TbTermHandle *handle, uint16_t cols, uint16_t rows);
 TbTermFrameLease tb_term_lock_frame(TbTermHandle *handle);
 void tb_term_unlock_frame(TbTermFrameLease lease);
+int32_t tb_term_lock_frame_out(TbTermHandle *handle, TbTermFrameLease *out_lease);
+void tb_term_unlock_frame_ptr(TbTermFrameLease *lease);
 
 char *tb_safemode_evaluate_json(const char *command_utf8, uint8_t env_tier, uint8_t safe_mode_level, uint8_t biometric_policy);
 char *tb_storage_default_path(void);

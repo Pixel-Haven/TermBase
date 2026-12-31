@@ -23,6 +23,7 @@ public sealed partial class MainWindow
     private readonly Dictionary<string, NativeRdpCanvas> _rdpCanvases = new();
     private readonly Dictionary<string, string> _tabErrors = new();
     private readonly Dictionary<string, (ushort cols, ushort rows)> _tabDims = new();
+    private readonly Dictionary<string, TextBlock> _tabFingerprintBlocks = new();
 
     private void RebuildTopTabStrip()
     {
@@ -163,67 +164,74 @@ public sealed partial class MainWindow
 
     private void OpenHostTab(JsonElement host)
     {
-        var hid = GetStr(host, "id");
-        var label = GetStr(host, "label", "Host");
-        var proto = GetStr(host, "protocol", "ssh").ToLowerInvariant();
-        var addr = GetStr(host, "address", "localhost");
-        var port = (ushort)GetInt(host, "port", proto == "rdp" ? 3389 : 22);
-        var user = GetStr(host, "username", Environment.UserName);
-        var env = GetStr(host, "environment", "default").ToLowerInvariant();
-        var domain = GetStr(host, "domain", "");
-        var enableTls = !host.TryGetProperty("rdp_enable_tls", out var tlsEl) || tlsEl.ValueKind != JsonValueKind.False;
-        var enableNla = !host.TryGetProperty("rdp_enable_nla", out var nlaEl) || nlaEl.ValueKind != JsonValueKind.False;
-        if (host.TryGetProperty("rdp", out var rdpObj) && rdpObj.ValueKind == JsonValueKind.Object)
+        try
         {
-            if (string.IsNullOrEmpty(domain)) domain = GetStr(rdpObj, "domain", "");
-            if (rdpObj.TryGetProperty("enable_tls", out var rtEl)) enableTls = rtEl.ValueKind != JsonValueKind.False;
-            if (rdpObj.TryGetProperty("enable_nla", out var rnEl)) enableNla = rnEl.ValueKind != JsonValueKind.False;
-        }
-        var safeLevel = GetStr(host, "safe_mode", env == "production" ? "guarded" : "alert").ToLowerInvariant();
-        var preHook = ExtractHookCommand(host, "pre_connect_hook");
-        var postHook = ExtractHookCommand(host, "post_disconnect_hook");
+            var hid = GetStr(host, "id");
+            var label = GetStr(host, "label", "Host");
+            var proto = GetStr(host, "protocol", "ssh").ToLowerInvariant();
+            var addr = GetStr(host, "address", "localhost");
+            var port = (ushort)Math.Clamp(GetInt(host, "port", proto == "rdp" ? 3389 : 22), 0, 65535);
+            var user = GetStr(host, "username", Environment.UserName);
+            var env = GetStr(host, "environment", "default").ToLowerInvariant();
+            var domain = GetStr(host, "domain", "");
+            var enableTls = !host.TryGetProperty("rdp_enable_tls", out var tlsEl) || tlsEl.ValueKind != JsonValueKind.False;
+            var enableNla = !host.TryGetProperty("rdp_enable_nla", out var nlaEl) || nlaEl.ValueKind != JsonValueKind.False;
+            if (host.TryGetProperty("rdp", out var rdpObj) && rdpObj.ValueKind == JsonValueKind.Object)
+            {
+                if (string.IsNullOrEmpty(domain)) domain = GetStr(rdpObj, "domain", "");
+                if (rdpObj.TryGetProperty("enable_tls", out var rtEl)) enableTls = rtEl.ValueKind != JsonValueKind.False;
+                if (rdpObj.TryGetProperty("enable_nla", out var rnEl)) enableNla = rnEl.ValueKind != JsonValueKind.False;
+            }
+            var safeLevel = GetStr(host, "safe_mode", env == "production" ? "guarded" : "alert").ToLowerInvariant();
+            var preHook = ExtractHookCommand(host, "pre_connect_hook");
+            var postHook = ExtractHookCommand(host, "post_disconnect_hook");
 
-        // If already open, focus existing tab
-        var existing = _openTabs.FirstOrDefault(t => string.Equals(t.HostId, hid, StringComparison.Ordinal) && (t.Kind == WorkspaceTabKind.Terminal || t.Kind == WorkspaceTabKind.Rdp));
-        if (existing is not null)
-        {
-            SelectTab(existing.Id);
-            return;
-        }
+            // If already open, focus existing tab
+            var existing = _openTabs.FirstOrDefault(t => string.Equals(t.HostId, hid, StringComparison.Ordinal) && (t.Kind == WorkspaceTabKind.Terminal || t.Kind == WorkspaceTabKind.Rdp));
+            if (existing is not null)
+            {
+                SelectTab(existing.Id);
+                return;
+            }
 
-        var tabKind = proto == "rdp" ? WorkspaceTabKind.Rdp : WorkspaceTabKind.Terminal;
-        var tab = new OpenWorkspaceTab
-        {
-            Id = $"host-{Guid.NewGuid():N}",
-            Kind = tabKind,
-            Title = label,
-            HostId = hid,
-            Protocol = proto,
-            Environment = env,
-            Address = addr,
-            Port = port,
-            Username = user,
-            Domain = domain,
-            SafeModeLevel = safeLevel,
-            RdpEnableTls = enableTls,
-            RdpEnableNla = enableNla,
-            PreConnectHook = preHook,
-            PostDisconnectHook = postHook,
-        };
-        _openTabs.Add(tab);
-        _ = _hookRunner.RunPreConnectAsync(tab.Id, preHook, postHook);
+            var tabKind = proto == "rdp" ? WorkspaceTabKind.Rdp : WorkspaceTabKind.Terminal;
+            var tab = new OpenWorkspaceTab
+            {
+                Id = $"host-{Guid.NewGuid():N}",
+                Kind = tabKind,
+                Title = label,
+                HostId = hid,
+                Protocol = proto,
+                Environment = env,
+                Address = addr,
+                Port = port,
+                Username = user,
+                Domain = domain,
+                SafeModeLevel = safeLevel,
+                RdpEnableTls = enableTls,
+                RdpEnableNla = enableNla,
+                PreConnectHook = preHook,
+                PostDisconnectHook = postHook,
+            };
+            _openTabs.Add(tab);
+            _ = _hookRunner.RunPreConnectAsync(tab.Id, preHook, postHook);
 
-        var pw = ResolveHostPassword(hid);
-        var pem = ResolveHostKeyPem(hid);
-        if (tabKind == WorkspaceTabKind.Rdp)
-        {
-            EnsureRdpCanvas(tab, pw);
+            var pw = ResolveHostPassword(hid);
+            var pem = ResolveHostKeyPem(hid);
+            if (tabKind == WorkspaceTabKind.Rdp)
+            {
+                EnsureRdpCanvas(tab, pw);
+            }
+            else
+            {
+                EnsureTerminalCanvas(tab.Id, proto, addr, port, user, pw, pem, tab.Id, isSplitPane: false);
+            }
+            SelectTab(tab.Id);
         }
-        else
+        catch (Exception ex)
         {
-            EnsureTerminalCanvas(tab.Id, proto, addr, port, user, pw, pem, tab.Id, isSplitPane: false);
+            ShowToast($"Failed to open connection: {ex.Message}");
         }
-        SelectTab(tab.Id);
     }
 
     private void OpenSftpTab(string? hostId)
@@ -410,7 +418,12 @@ public sealed partial class MainWindow
             if (t is not null && t.Fingerprint != fp)
             {
                 t.Fingerprint = fp;
-                if (_activeTabId == tabId) RenderActiveWorkspace();
+                // Update fingerprint label in-place — NEVER tear down / reparent live NativeTerminalCanvas mid-tick!
+                if (_tabFingerprintBlocks.TryGetValue(tabId, out var fpBlock))
+                {
+                    fpBlock.Text = fp[..Math.Min(22, fp.Length)];
+                    fpBlock.Visibility = Visibility.Visible;
+                }
             }
         };
         canvas.DimensionsChanged += (c, r) =>
@@ -471,6 +484,7 @@ public sealed partial class MainWindow
         if (_rdpCanvases.Remove(tabId, out var rdp)) rdp.Dispose();
         _tabErrors.Remove(tabId);
         _tabErrors.Remove(tabId + ":split");
+        _tabFingerprintBlocks.Remove(tabId);
 
         if (_activeTabId == tabId)
         {
@@ -558,10 +572,17 @@ public sealed partial class MainWindow
             ? $"LOCAL PTY · {Environment.UserName}@localhost"
             : $"{tab.Protocol.ToUpperInvariant()} · {tab.Username}@{tab.Address}:{tab.Port}";
         leftInfo.Children.Add(new TextBlock { Text = endpointText, Foreground = PureNeutralTokens.Brush(hdrFg), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
-        if (!string.IsNullOrWhiteSpace(tab.Fingerprint))
+        var fpTxt = new TextBlock
         {
-            leftInfo.Children.Add(new TextBlock { Text = tab.Fingerprint[..Math.Min(22, tab.Fingerprint.Length)], Foreground = PureNeutralTokens.Brush(isProdOrStaging ? "#DDDDDD" : p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 10, VerticalAlignment = VerticalAlignment.Center });
-        }
+            Text = string.IsNullOrWhiteSpace(tab.Fingerprint) ? "" : tab.Fingerprint[..Math.Min(22, tab.Fingerprint.Length)],
+            Foreground = PureNeutralTokens.Brush(isProdOrStaging ? "#DDDDDD" : p.Muted),
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = string.IsNullOrWhiteSpace(tab.Fingerprint) ? Visibility.Collapsed : Visibility.Visible,
+        };
+        _tabFingerprintBlocks[tab.Id] = fpTxt;
+        leftInfo.Children.Add(fpTxt);
         Grid.SetColumn(leftInfo, 0);
 
         var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
@@ -885,7 +906,7 @@ public sealed partial class MainWindow
                 if (doc.RootElement.TryGetProperty("Challenge", out var ch) && ch.ValueKind == JsonValueKind.Object)
                 {
                     var ruleName = ch.TryGetProperty("rule_name", out var rn) ? rn.GetString() ?? "Destructive Command" : "Destructive Command";
-                    var reqBio = ch.TryGetProperty("requires_biometric", out var rb) && rb.GetBoolean();
+                    var reqBio = ch.TryGetProperty("requires_biometric", out var rb) && rb.ValueKind == JsonValueKind.True;
                     var approved = await ShowSafeModeConfirmationAsync(new SafeModeChallengeInfo(ruleName, command, reqBio), tab.Environment);
                     if (!approved) return false;
                 }
@@ -932,6 +953,11 @@ public sealed partial class MainWindow
         if (element.Parent is Panel parentPanel)
         {
             parentPanel.Children.Remove(element);
+            return;
+        }
+        if (VisualTreeHelper.GetParent(element) is Panel visualParent)
+        {
+            visualParent.Children.Remove(element);
         }
     }
 

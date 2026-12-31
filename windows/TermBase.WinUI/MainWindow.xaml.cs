@@ -86,6 +86,9 @@ public sealed partial class MainWindow : Window
     private readonly List<CloudScopeRecord> _syncScopes = new();
     private readonly List<CloudInvitationRecord> _invitations = new();
     private readonly List<LinkedServerRecord> _linkedServers = new();
+    private readonly Dictionary<string, long> _dirtySyncKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (long Gen, string Scope)> _pendingDeleteKeys = new(StringComparer.Ordinal);
+    private long _localEditGen = 0;
 
     private string PrimaryServerDisplayName
     {
@@ -104,6 +107,7 @@ public sealed partial class MainWindow : Window
     {
         LoadThemePreference();
         LoadPersistedCloudSession();
+        LoadSyncDirtyState();
         InitializeComponent();
         _uiReady = true;
         try
@@ -437,7 +441,7 @@ public sealed partial class MainWindow : Window
                 Background = PureNeutralTokens.Brush(isConnected ? p.BrandEmerald : PureNeutralTokens.EnvAccentHex(env, p)),
                 VerticalAlignment = VerticalAlignment.Center,
             });
-            var nameTxt = new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+            var nameTxt = new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 11.5, TextWrapping = TextWrapping.WrapWholeWords, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(nameTxt, 1);
             row.Children.Add(nameTxt);
 
@@ -495,7 +499,7 @@ public sealed partial class MainWindow : Window
             var raw = NativeBridge.ConsumeString(NativeBridge.SecretGetJson(null, ns, account));
             if (string.IsNullOrWhiteSpace(raw)) return null;
             using var doc = JsonDocument.Parse(raw);
-            if (doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean()
+            if (doc.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
                 && doc.RootElement.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String)
                 return v.GetString();
         }
@@ -510,7 +514,7 @@ public sealed partial class MainWindow : Window
             var raw = NativeBridge.ConsumeString(NativeBridge.SecretSetJson(null, ns, account, value));
             if (string.IsNullOrWhiteSpace(raw)) return false;
             using var doc = JsonDocument.Parse(raw);
-            return doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean();
+            return doc.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True;
         }
         catch { return false; }
     }
@@ -710,9 +714,129 @@ public sealed partial class MainWindow : Window
         return obj;
     }
 
+    private void LoadSyncDirtyState()
+    {
+        try
+        {
+            var path = Path.Combine(AppDataDir(), "sync_dirty.json");
+            if (!File.Exists(path)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var root = doc.RootElement;
+            if (root.TryGetProperty("gen", out var gEl) && gEl.ValueKind == JsonValueKind.Number && gEl.TryGetInt64(out var gVal))
+                _localEditGen = Math.Max(_localEditGen, gVal);
+            if (root.TryGetProperty("dirty", out var dEl) && dEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in dEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetInt64(out var dg))
+                        _dirtySyncKeys[prop.Name] = dg;
+                }
+            }
+            if (root.TryGetProperty("deletes", out var delEl) && delEl.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in delEl.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.Object)
+                    {
+                        var dGen = prop.Value.TryGetProperty("gen", out var dgEl) && dgEl.ValueKind == JsonValueKind.Number && dgEl.TryGetInt64(out var v) ? v : ++_localEditGen;
+                        var dScope = GetStr(prop.Value, "scope", "personal");
+                        _pendingDeleteKeys[prop.Name] = (dGen, string.IsNullOrWhiteSpace(dScope) ? "personal" : dScope);
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void SaveSyncDirtyState()
+    {
+        try
+        {
+            var dirtyObj = new JsonObject();
+            foreach (var kv in _dirtySyncKeys) dirtyObj[kv.Key] = kv.Value;
+            var delObj = new JsonObject();
+            foreach (var kv in _pendingDeleteKeys)
+                delObj[kv.Key] = new JsonObject { ["gen"] = kv.Value.Gen, ["scope"] = kv.Value.Scope };
+            var payload = new JsonObject
+            {
+                ["gen"] = _localEditGen,
+                ["dirty"] = dirtyObj,
+                ["deletes"] = delObj,
+            };
+            File.WriteAllText(Path.Combine(AppDataDir(), "sync_dirty.json"), payload.ToJsonString());
+        }
+        catch { }
+    }
+
+    private void RecordVaultDiff(JsonObject nextVault)
+    {
+        var anyMarked = false;
+        void DiffKind(string syncKind, List<JsonElement> prevList, JsonArray? nextArr)
+        {
+            var prevMap = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+            foreach (var el in prevList)
+            {
+                var pid = GetStr(el, "id");
+                if (!string.IsNullOrEmpty(pid)) prevMap[pid] = el;
+            }
+            var seenNext = new HashSet<string>(StringComparer.Ordinal);
+            if (nextArr is not null)
+            {
+                foreach (var node in nextArr)
+                {
+                    if (node is not JsonObject nextObj) continue;
+                    var nid = nextObj["id"]?.GetValue<string>() ?? "";
+                    if (string.IsNullOrEmpty(nid)) continue;
+                    if (syncKind == "host" && string.Equals(nextObj["protocol"]?.GetValue<string>(), "local_pty", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    seenNext.Add(nid);
+                    var syncKey = $"{syncKind}|{nid}";
+                    if (!prevMap.TryGetValue(nid, out var prevEl))
+                    {
+                        _dirtySyncKeys[syncKey] = ++_localEditGen;
+                        _pendingDeleteKeys.Remove(syncKey);
+                        anyMarked = true;
+                    }
+                    else
+                    {
+                        var prevNode = JsonNode.Parse(prevEl.GetRawText());
+                        if (!JsonNode.DeepEquals(prevNode, nextObj))
+                        {
+                            _dirtySyncKeys[syncKey] = ++_localEditGen;
+                            _pendingDeleteKeys.Remove(syncKey);
+                            anyMarked = true;
+                        }
+                    }
+                }
+            }
+            foreach (var prevKv in prevMap)
+            {
+                if (seenNext.Contains(prevKv.Key)) continue;
+                if (syncKind == "host" && string.Equals(GetStr(prevKv.Value, "protocol"), "local_pty", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var syncKey = $"{syncKind}|{prevKv.Key}";
+                var prevScope = GetStr(prevKv.Value, "vault_id", "personal");
+                if (string.IsNullOrWhiteSpace(prevScope)) prevScope = "personal";
+                _pendingDeleteKeys[syncKey] = (++_localEditGen, prevScope);
+                _dirtySyncKeys.Remove(syncKey);
+                anyMarked = true;
+            }
+        }
+
+        DiffKind("group", _groups, nextVault["groups"] as JsonArray);
+        DiffKind("host", _hosts, nextVault["hosts"] as JsonArray);
+        DiffKind("keychain_item", _keychainItems, nextVault["keychain_items"] as JsonArray);
+        DiffKind("tunnel_rule", _tunnels, nextVault["tunnels"] as JsonArray);
+        DiffKind("snippet", _snippets, nextVault["snippets"] as JsonArray);
+        DiffKind("workspace", _workspaces, nextVault["workspaces"] as JsonArray);
+
+        if (anyMarked) SaveSyncDirtyState();
+    }
+
     private void SaveVaultAndReload(JsonObject vaultObj, bool triggerCloudSync = true)
     {
         var normalized = NormalizeVaultDocument(vaultObj);
+        if (triggerCloudSync) RecordVaultDiff(normalized);
         var saveRes = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, normalized.ToJsonString()));
         if (!string.IsNullOrWhiteSpace(saveRes) && saveRes.Contains("\"ok\":false", StringComparison.OrdinalIgnoreCase))
         {
@@ -721,7 +845,7 @@ public sealed partial class MainWindow : Window
         LoadVaultHosts();
         RebuildSidebarNavigation();
         RebuildSidebarHostList();
-        RenderActiveWorkspace();
+        if (_activeTabId is null) RenderActiveWorkspace();
         if (triggerCloudSync && !string.IsNullOrWhiteSpace(_accessToken))
         {
             _ = RefreshCloudWorkspaceAsync(waitIfInFlight: true);
@@ -1070,8 +1194,11 @@ public sealed partial class MainWindow : Window
         _syncState = "syncing";
         RefreshAccountCardChrome();
 
-        // Snapshot local vault before entering worker thread
+        // Snapshot local vault & dirty/pending-delete state before entering worker thread
         var localVaultJson = LoadOrCreateVaultObject().ToJsonString();
+        var dirtySnapshot = new Dictionary<string, long>(_dirtySyncKeys, StringComparer.Ordinal);
+        var pendingDeletesSnapshot = new Dictionary<string, (long Gen, string Scope)>(_pendingDeleteKeys, StringComparer.Ordinal);
+        var editGenSnapshot = _localEditGen;
 
         var result = await Task.Run(() =>
         {
@@ -1092,6 +1219,8 @@ public sealed partial class MainWindow : Window
             var deletedTunnelIds = new HashSet<string>(StringComparer.Ordinal);
             var deletedSnippetIds = new HashSet<string>(StringComparer.Ordinal);
             var deletedWorkspaceIds = new HashSet<string>(StringComparer.Ordinal);
+            var appliedPushKeys = new HashSet<string>(StringComparer.Ordinal);
+            var appliedDeleteKeys = new HashSet<string>(StringComparer.Ordinal);
             var pulledCount = 0;
             var pushedCount = 0;
             var email = "";
@@ -1105,7 +1234,7 @@ public sealed partial class MainWindow : Window
                 {
                     using var meDoc = JsonDocument.Parse(raw);
                     var r = meDoc.RootElement;
-                    if (r.TryGetProperty("ok", out var okProp) && !okProp.GetBoolean())
+                    if (r.TryGetProperty("ok", out var okProp) && okProp.ValueKind == JsonValueKind.False)
                     {
                         var err = r.TryGetProperty("error", out var eProp) && eProp.ValueKind == JsonValueKind.String
                             ? eProp.GetString() ?? "Request failed"
@@ -1277,13 +1406,14 @@ public sealed partial class MainWindow : Window
 
                         var localScope = string.IsNullOrEmpty(serverId) ? wireScope : $"server:{serverId}::{wireScope}";
                         var role = GetStr(sRow, "role", "member");
-                        var epoch = sRow.TryGetProperty("epoch", out var epEl) ? epEl.GetInt64() : 1;
-                        var horizon = sRow.TryGetProperty("horizon", out var hEl) ? hEl.GetInt64() : 0;
-                        var stopped = sRow.TryGetProperty("stopped", out var stEl) && stEl.GetBoolean();
+                        var epoch = sRow.TryGetProperty("epoch", out var epEl) && epEl.ValueKind == JsonValueKind.Number && epEl.TryGetInt64(out var epVal) ? epVal : 1L;
+                        var horizon = sRow.TryGetProperty("horizon", out var hEl) && hEl.ValueKind == JsonValueKind.Number && hEl.TryGetInt64(out var hVal) ? hVal : 0L;
+                        var stopped = sRow.TryGetProperty("stopped", out var stEl) && stEl.ValueKind == JsonValueKind.True;
                         scopes.Add(new CloudScopeRecord(localScope, role, epoch, horizon, stopped, wireScope, serverId, serverId is null ? null : srvOrigin));
                         if (stopped) continue;
 
                         var serverVersions = new Dictionary<string, long>(StringComparer.Ordinal);
+                        var serverKeychainHasEnvelope = new HashSet<string>(StringComparer.Ordinal);
                         var scopeWraps = new List<(string RecId, long Rev, long Ver, string FieldsRaw)>();
                         var scopeKeychainEnvelopes = new List<(string Id, string Kind, string EnvelopeRaw)>();
                         string? cursor = null;
@@ -1302,12 +1432,15 @@ public sealed partial class MainWindow : Window
                                         var kind = GetStr(rec, "kind");
                                         var rid = GetStr(rec, "record_id");
                                         if (string.IsNullOrEmpty(kind) || string.IsNullOrEmpty(rid)) continue;
-                                        var ver = rec.TryGetProperty("version", out var vEl) && vEl.TryGetInt64(out var vl) ? vl : 0;
-                                        var rev = rec.TryGetProperty("revision", out var revEl) && revEl.TryGetInt64(out var revL) ? revL : 0;
-                                        serverVersions[$"{kind}|{rid}"] = ver;
+                                        var ver = rec.TryGetProperty("version", out var vEl) && vEl.ValueKind == JsonValueKind.Number && vEl.TryGetInt64(out var vl) ? vl : 0L;
+                                        var rev = rec.TryGetProperty("revision", out var revEl) && revEl.ValueKind == JsonValueKind.Number && revEl.TryGetInt64(out var revL) ? revL : 0L;
+                                        var recSyncKey = $"{kind}|{rid}";
+                                        serverVersions[recSyncKey] = ver;
+                                        var isLocallyPending = dirtySnapshot.ContainsKey(recSyncKey) || pendingDeletesSnapshot.ContainsKey(recSyncKey);
                                         var deleted = rec.TryGetProperty("deleted", out var delEl) && delEl.ValueKind == JsonValueKind.True;
                                         if (deleted)
                                         {
+                                            if (isLocallyPending) continue;
                                             if (kind == "group") deletedGroupIds.Add(rid);
                                             else if (kind == "host") deletedHostIds.Add(rid);
                                             else if (kind == "keychain_item") deletedKeychainIds.Add(rid);
@@ -1322,6 +1455,13 @@ public sealed partial class MainWindow : Window
                                             scopeWraps.Add((rid, rev, ver, fieldsEl.GetRawText()));
                                             continue;
                                         }
+                                        if (kind == "keychain_item" && fieldsEl.TryGetProperty("secret_envelope", out var seCheck) && seCheck.ValueKind == JsonValueKind.Object)
+                                        {
+                                            serverKeychainHasEnvelope.Add(rid);
+                                            if (!isLocallyPending)
+                                                scopeKeychainEnvelopes.Add((rid, GetStr(fieldsEl, "kind", "password"), seCheck.GetRawText()));
+                                        }
+                                        if (isLocallyPending) continue;
                                         if (JsonNode.Parse(fieldsEl.GetRawText()) is not JsonObject obj) continue;
                                         obj["id"] = rid;
                                         obj["vault_id"] = localScope;
@@ -1337,10 +1477,6 @@ public sealed partial class MainWindow : Window
                                         }
                                         else if (kind == "keychain_item")
                                         {
-                                            if (fieldsEl.TryGetProperty("secret_envelope", out var seEl) && seEl.ValueKind == JsonValueKind.Object)
-                                            {
-                                                scopeKeychainEnvelopes.Add((rid, GetStr(fieldsEl, "kind", "password"), seEl.GetRawText()));
-                                            }
                                             obj.Remove("secret_envelope");
                                             pulledKeychain.Add(obj);
                                             pulledCount++;
@@ -1413,7 +1549,7 @@ public sealed partial class MainWindow : Window
                                 if (!string.IsNullOrEmpty(loadedVk))
                                 {
                                     activeVkB64 = loadedVk;
-                                    if (vkEl.TryGetProperty("kv", out var kvEl) && kvEl.TryGetUInt32(out var parsedKv) && parsedKv > 0)
+                                    if (vkEl.TryGetProperty("kv", out var kvEl) && kvEl.ValueKind == JsonValueKind.Number && kvEl.TryGetUInt32(out var parsedKv) && parsedKv > 0)
                                         activeKeyVer = parsedKv;
                                 }
                             }
@@ -1442,7 +1578,7 @@ public sealed partial class MainWindow : Window
                                     var uw = uwDoc.RootElement;
                                     if (!uw.TryGetProperty("ok", out var uwOk) || uwOk.ValueKind != JsonValueKind.True) continue;
                                     var nextVk = GetStr(uw, "vk_b64");
-                                    var nextKv = uw.TryGetProperty("kv", out var uwKv) && uwKv.TryGetUInt32(out var parsedUwKv) && parsedUwKv > 0 ? parsedUwKv : 1u;
+                                    var nextKv = uw.TryGetProperty("kv", out var uwKv) && uwKv.ValueKind == JsonValueKind.Number && uwKv.TryGetUInt32(out var parsedUwKv) && parsedUwKv > 0 ? parsedUwKv : 1u;
                                     if (!string.IsNullOrEmpty(nextVk))
                                     {
                                         if (activeVkB64 != nextVk || activeKeyVer != nextKv)
@@ -1472,7 +1608,7 @@ public sealed partial class MainWindow : Window
                                     if (gr.TryGetProperty("ok", out var gOk) && gOk.ValueKind == JsonValueKind.True)
                                     {
                                         var genVk = GetStr(gr, "vk_b64");
-                                        var genKv = gr.TryGetProperty("kv", out var gKv) && gKv.TryGetUInt32(out var parsedGenKv) && parsedGenKv > 0 ? parsedGenKv : 1u;
+                                        var genKv = gr.TryGetProperty("kv", out var gKv) && gKv.ValueKind == JsonValueKind.Number && gKv.TryGetUInt32(out var parsedGenKv) && parsedGenKv > 0 ? parsedGenKv : 1u;
                                         if (!string.IsNullOrEmpty(genVk))
                                         {
                                             activeVkB64 = genVk;
@@ -1579,6 +1715,28 @@ public sealed partial class MainWindow : Window
                                 catch { }
                             }
                         }
+                        // Push local deletions for this scope
+                        foreach (var pd in pendingDeletesSnapshot)
+                        {
+                            if (pd.Value.Scope != localScope) continue;
+                            var sepIdx = pd.Key.IndexOf('|');
+                            if (sepIdx <= 0) continue;
+                            var delKind = pd.Key[..sepIdx];
+                            var delRid = pd.Key[(sepIdx + 1)..];
+                            if (!serverVersions.TryGetValue(pd.Key, out var delBaseVer) || delBaseVer <= 0)
+                            {
+                                appliedDeleteKeys.Add(pd.Key);
+                                continue;
+                            }
+                            changes.Add(new JsonObject
+                            {
+                                ["kind"] = delKind,
+                                ["record_id"] = delRid,
+                                ["base_version"] = delBaseVer,
+                                ["op"] = "delete",
+                            });
+                        }
+
                         foreach (var gn in localGroups)
                         {
                             if (gn is not JsonObject g) continue;
@@ -1586,11 +1744,13 @@ public sealed partial class MainWindow : Window
                             if ((string.IsNullOrWhiteSpace(gv) ? "personal" : gv) != localScope) continue;
                             var gid = g["id"]?.GetValue<string>() ?? "";
                             if (string.IsNullOrEmpty(gid) || deletedGroupIds.Contains(gid)) continue;
+                            var gSyncKey = $"group|{gid}";
+                            if (!dirtySnapshot.ContainsKey(gSyncKey) && serverVersions.ContainsKey(gSyncKey)) continue;
                             var patch = g.DeepClone() as JsonObject;
                             if (patch is null) continue;
                             patch.Remove("id");
                             patch["vault_id"] = wireScope;
-                            serverVersions.TryGetValue($"group|{gid}", out var baseVer);
+                            serverVersions.TryGetValue(gSyncKey, out var baseVer);
                             changes.Add(new JsonObject
                             {
                                 ["kind"] = "group",
@@ -1608,13 +1768,15 @@ public sealed partial class MainWindow : Window
                             if ((string.IsNullOrWhiteSpace(hv) ? "personal" : hv) != localScope) continue;
                             var hid = h["id"]?.GetValue<string>() ?? "";
                             if (string.IsNullOrEmpty(hid) || deletedHostIds.Contains(hid)) continue;
+                            var hSyncKey = $"host|{hid}";
+                            if (!dirtySnapshot.ContainsKey(hSyncKey) && serverVersions.ContainsKey(hSyncKey)) continue;
                             var patch = h.DeepClone() as JsonObject;
                             if (patch is null) continue;
                             patch.Remove("id");
                             patch["vault_id"] = wireScope;
                             patch.Remove("pre_connect_hook");
                             patch.Remove("post_disconnect_hook");
-                            serverVersions.TryGetValue($"host|{hid}", out var baseVer);
+                            serverVersions.TryGetValue(hSyncKey, out var baseVer);
                             changes.Add(new JsonObject
                             {
                                 ["kind"] = "host",
@@ -1631,36 +1793,36 @@ public sealed partial class MainWindow : Window
                             if ((string.IsNullOrWhiteSpace(kv) ? "personal" : kv) != localScope) continue;
                             var kid = k["id"]?.GetValue<string>() ?? "";
                             if (string.IsNullOrEmpty(kid) || deletedKeychainIds.Contains(kid)) continue;
+                            var kSyncKey = $"keychain_item|{kid}";
+                            var localKcSec = !string.IsNullOrEmpty(activeVkB64) ? GetKeychainSecret(kid) : null;
+                            var needsSecretBackfill = !serverKeychainHasEnvelope.Contains(kid) && !string.IsNullOrEmpty(localKcSec);
+                            if (!dirtySnapshot.ContainsKey(kSyncKey) && serverVersions.ContainsKey(kSyncKey) && !needsSecretBackfill) continue;
                             var patch = k.DeepClone() as JsonObject;
                             if (patch is null) continue;
                             patch.Remove("id");
                             patch.Remove("local_secret_handle");
                             patch.Remove("secret_envelope");
                             patch["vault_id"] = wireScope;
-                            if (!string.IsNullOrEmpty(activeVkB64))
+                            if (!string.IsNullOrEmpty(activeVkB64) && !string.IsNullOrEmpty(localKcSec))
                             {
-                                var localKcSec = GetKeychainSecret(kid);
-                                if (!string.IsNullOrEmpty(localKcSec))
+                                var kcKindStr = k["kind"]?.GetValue<string>() ?? "password";
+                                var sealedRaw = NativeBridge.ConsumeString(NativeBridge.CryptoSealKeychainSecretJson(
+                                    activeVkB64, activeKeyVer, srvOrigin, wireScope, kid, kcKindStr, localKcSec));
+                                if (!string.IsNullOrWhiteSpace(sealedRaw))
                                 {
-                                    var kcKindStr = k["kind"]?.GetValue<string>() ?? "password";
-                                    var sealedRaw = NativeBridge.ConsumeString(NativeBridge.CryptoSealKeychainSecretJson(
-                                        activeVkB64, activeKeyVer, srvOrigin, wireScope, kid, kcKindStr, localKcSec));
-                                    if (!string.IsNullOrWhiteSpace(sealedRaw))
+                                    try
                                     {
-                                        try
+                                        if (JsonNode.Parse(sealedRaw) is JsonObject sealResp
+                                            && sealResp["ok"]?.GetValue<bool>() == true
+                                            && sealResp["secret_envelope"] is JsonObject envNode)
                                         {
-                                            if (JsonNode.Parse(sealedRaw) is JsonObject sealResp
-                                                && sealResp["ok"]?.GetValue<bool>() == true
-                                                && sealResp["secret_envelope"] is JsonObject envNode)
-                                            {
-                                                patch["secret_envelope"] = envNode.DeepClone();
-                                            }
+                                            patch["secret_envelope"] = envNode.DeepClone();
                                         }
-                                        catch { }
                                     }
+                                    catch { }
                                 }
                             }
-                            serverVersions.TryGetValue($"keychain_item|{kid}", out var baseVer);
+                            serverVersions.TryGetValue(kSyncKey, out var baseVer);
                             changes.Add(new JsonObject
                             {
                                 ["kind"] = "keychain_item",
@@ -1677,11 +1839,13 @@ public sealed partial class MainWindow : Window
                             if ((string.IsNullOrWhiteSpace(tv) ? "personal" : tv) != localScope) continue;
                             var tid = t["id"]?.GetValue<string>() ?? "";
                             if (string.IsNullOrEmpty(tid) || deletedTunnelIds.Contains(tid)) continue;
+                            var tSyncKey = $"tunnel_rule|{tid}";
+                            if (!dirtySnapshot.ContainsKey(tSyncKey) && serverVersions.ContainsKey(tSyncKey)) continue;
                             var patch = t.DeepClone() as JsonObject;
                             if (patch is null) continue;
                             patch.Remove("id");
                             patch["vault_id"] = wireScope;
-                            serverVersions.TryGetValue($"tunnel_rule|{tid}", out var baseVer);
+                            serverVersions.TryGetValue(tSyncKey, out var baseVer);
                             changes.Add(new JsonObject
                             {
                                 ["kind"] = "tunnel_rule",
@@ -1698,11 +1862,13 @@ public sealed partial class MainWindow : Window
                             if ((string.IsNullOrWhiteSpace(sv) ? "personal" : sv) != localScope) continue;
                             var sidRec = s["id"]?.GetValue<string>() ?? "";
                             if (string.IsNullOrEmpty(sidRec) || deletedSnippetIds.Contains(sidRec)) continue;
+                            var sSyncKey = $"snippet|{sidRec}";
+                            if (!dirtySnapshot.ContainsKey(sSyncKey) && serverVersions.ContainsKey(sSyncKey)) continue;
                             var patch = s.DeepClone() as JsonObject;
                             if (patch is null) continue;
                             patch.Remove("id");
                             patch["vault_id"] = wireScope;
-                            serverVersions.TryGetValue($"snippet|{sidRec}", out var baseVer);
+                            serverVersions.TryGetValue(sSyncKey, out var baseVer);
                             changes.Add(new JsonObject
                             {
                                 ["kind"] = "snippet",
@@ -1719,11 +1885,13 @@ public sealed partial class MainWindow : Window
                             if ((string.IsNullOrWhiteSpace(wv) ? "personal" : wv) != localScope) continue;
                             var wid = w["id"]?.GetValue<string>() ?? "";
                             if (string.IsNullOrEmpty(wid) || deletedWorkspaceIds.Contains(wid)) continue;
+                            var wSyncKey = $"workspace|{wid}";
+                            if (!dirtySnapshot.ContainsKey(wSyncKey) && serverVersions.ContainsKey(wSyncKey)) continue;
                             var patch = w.DeepClone() as JsonObject;
                             if (patch is null) continue;
                             patch.Remove("id");
                             patch["vault_id"] = wireScope;
-                            serverVersions.TryGetValue($"workspace|{wid}", out var baseVer);
+                            serverVersions.TryGetValue(wSyncKey, out var baseVer);
                             changes.Add(new JsonObject
                             {
                                 ["kind"] = "workspace",
@@ -1736,20 +1904,60 @@ public sealed partial class MainWindow : Window
 
                         if (changes.Count > 0)
                         {
-                            var pushBody = new JsonObject { ["epoch"] = epoch, ["changes"] = changes };
-                            var pushRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPushJson(srvOrigin, srvToken, dskSeedB64, wireScope, pushBody.ToJsonString()));
-                            if (!string.IsNullOrWhiteSpace(pushRaw))
+                            var batchToPush = changes;
+                            for (var attempt = 0; attempt < 2 && batchToPush.Count > 0; attempt++)
                             {
-                                try
+                                var pushBody = new JsonObject { ["epoch"] = epoch, ["changes"] = batchToPush };
+                                var pushRaw = NativeBridge.ConsumeString(NativeBridge.CloudSyncPushJson(srvOrigin, srvToken, dskSeedB64, wireScope, pushBody.ToJsonString()));
+                                var retryBatch = new JsonArray();
+                                if (!string.IsNullOrWhiteSpace(pushRaw))
                                 {
-                                    using var pushDoc = JsonDocument.Parse(pushRaw);
-                                    if (pushDoc.RootElement.TryGetProperty("results", out var resArr) && resArr.ValueKind == JsonValueKind.Array)
+                                    try
                                     {
-                                        foreach (var rr in resArr.EnumerateArray())
-                                            if (GetStr(rr, "status") == "applied") pushedCount++;
+                                        var byKey = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+                                        foreach (var chNode in batchToPush)
+                                        {
+                                            if (chNode is JsonObject co)
+                                                byKey[$"{co["kind"]?.GetValue<string>()}|{co["record_id"]?.GetValue<string>()}"] = co;
+                                        }
+                                        using var pushDoc = JsonDocument.Parse(pushRaw);
+                                        if (pushDoc.RootElement.TryGetProperty("results", out var resArr) && resArr.ValueKind == JsonValueKind.Array)
+                                        {
+                                            foreach (var rr in resArr.EnumerateArray())
+                                            {
+                                                var rStatus = GetStr(rr, "status");
+                                                var rKind = GetStr(rr, "kind");
+                                                var rRid = GetStr(rr, "record_id");
+                                                var rKey = $"{rKind}|{rRid}";
+                                                if (rStatus == "applied")
+                                                {
+                                                    pushedCount++;
+                                                    if (byKey.TryGetValue(rKey, out var appliedCh) && appliedCh["op"]?.GetValue<string>() == "delete")
+                                                        appliedDeleteKeys.Add(rKey);
+                                                    else
+                                                        appliedPushKeys.Add(rKey);
+                                                }
+                                                else if (rStatus == "conflict"
+                                                    && attempt == 0
+                                                    && byKey.TryGetValue(rKey, out var confCh)
+                                                    && rr.TryGetProperty("current", out var curObj)
+                                                    && curObj.ValueKind == JsonValueKind.Object
+                                                    && curObj.TryGetProperty("version", out var cvEl)
+                                                    && cvEl.ValueKind == JsonValueKind.Number
+                                                    && cvEl.TryGetInt64(out var curVer))
+                                                {
+                                                    if (confCh.DeepClone() is JsonObject retryCh)
+                                                    {
+                                                        retryCh["base_version"] = curVer;
+                                                        retryBatch.Add(retryCh);
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
+                                    catch { }
                                 }
-                                catch { }
+                                batchToPush = retryBatch;
                             }
                         }
                     }
@@ -1790,7 +1998,7 @@ public sealed partial class MainWindow : Window
 
             if (!meCheck.ok)
             {
-                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, pulledCount, pushedCount);
+                return (ok: false, authExpired: meCheck.authExpired, error: meCheck.err, rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, appliedPushKeys, appliedDeleteKeys, pulledCount, pushedCount);
             }
             email = meCheck.email;
 
@@ -1891,7 +2099,7 @@ public sealed partial class MainWindow : Window
                 catch { }
             }
 
-            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, pulledCount, pushedCount);
+            return (ok: true, authExpired: false, error: "", rotatedAccess, rotatedRefresh, email, orgs, teams, invites, scopes, linkedServers, pulledGroups, pulledHosts, pulledKeychain, pulledTunnels, pulledSnippets, pulledWorkspaces, deletedGroupIds, deletedHostIds, deletedKeychainIds, deletedTunnelIds, deletedSnippetIds, deletedWorkspaceIds, appliedPushKeys, appliedDeleteKeys, pulledCount, pushedCount);
         });
 
         try
@@ -1909,6 +2117,26 @@ public sealed partial class MainWindow : Window
 
             if (result.ok)
             {
+                // Clear dirty/delete markers ONLY for records not edited again while sync was in flight!
+                var dirtyStateChanged = false;
+                foreach (var ak in result.appliedPushKeys)
+                {
+                    if (_dirtySyncKeys.TryGetValue(ak, out var curG) && dirtySnapshot.TryGetValue(ak, out var snapG) && curG == snapG)
+                    {
+                        _dirtySyncKeys.Remove(ak);
+                        dirtyStateChanged = true;
+                    }
+                }
+                foreach (var dk in result.appliedDeleteKeys)
+                {
+                    if (_pendingDeleteKeys.TryGetValue(dk, out var curD) && pendingDeletesSnapshot.TryGetValue(dk, out var snapD) && curD.Gen == snapD.Gen)
+                    {
+                        _pendingDeleteKeys.Remove(dk);
+                        dirtyStateChanged = true;
+                    }
+                }
+                if (dirtyStateChanged) SaveSyncDirtyState();
+
                 _cachedAccountEmail = result.email;
                 var unreachableIds = result.linkedServers.Where(s => !s.Reachable).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
                 var retainedOrgs = _orgs.Where(o => o.ServerId is not null && unreachableIds.Contains(o.ServerId)).ToList();
@@ -1920,7 +2148,8 @@ public sealed partial class MainWindow : Window
                 _linkedServers.Clear(); _linkedServers.AddRange(result.linkedServers);
                 if (_selectedOrgId is null && _orgs.Count > 0) _selectedOrgId = _orgs[0].Id;
 
-                // Merge pulled Personal / Org / Team vault records into local vault.json!
+                // Merge pulled Personal / Org / Team vault records into local vault.json
+                // NEVER overwrite any record that is locally dirty, pending delete, or just pushed!
                 if (result.pulledGroups.Count > 0 || result.pulledHosts.Count > 0 || result.pulledKeychain.Count > 0
                     || result.pulledTunnels.Count > 0 || result.pulledSnippets.Count > 0 || result.pulledWorkspaces.Count > 0
                     || result.deletedGroupIds.Count > 0 || result.deletedHostIds.Count > 0 || result.deletedKeychainIds.Count > 0
@@ -1940,16 +2169,27 @@ public sealed partial class MainWindow : Window
                     vaultObj["snippets"] = sArr;
                     vaultObj["workspaces"] = wArr;
 
-                    static void ApplyDeletions(JsonArray arr, HashSet<string> ids)
+                    bool IsLocallyProtected(string syncKind, string id)
+                    {
+                        var sk = $"{syncKind}|{id}";
+                        return _dirtySyncKeys.ContainsKey(sk)
+                            || _pendingDeleteKeys.ContainsKey(sk)
+                            || result.appliedPushKeys.Contains(sk);
+                    }
+                    void ApplyDeletions(string syncKind, JsonArray arr, HashSet<string> ids)
                     {
                         for (var i = arr.Count - 1; i >= 0; i--)
-                            if (ids.Contains(arr[i]?["id"]?.GetValue<string>() ?? "")) arr.RemoveAt(i);
+                        {
+                            var rid = arr[i]?["id"]?.GetValue<string>() ?? "";
+                            if (ids.Contains(rid) && !IsLocallyProtected(syncKind, rid)) arr.RemoveAt(i);
+                        }
                     }
-                    static void ApplyUpserts(JsonArray arr, List<JsonObject> pulled)
+                    void ApplyUpserts(string syncKind, JsonArray arr, List<JsonObject> pulled)
                     {
                         foreach (var rec in pulled)
                         {
                             var rid = rec["id"]?.GetValue<string>() ?? "";
+                            if (string.IsNullOrEmpty(rid) || IsLocallyProtected(syncKind, rid)) continue;
                             var replaced = false;
                             for (var i = 0; i < arr.Count; i++)
                             {
@@ -1959,25 +2199,27 @@ public sealed partial class MainWindow : Window
                         }
                     }
 
-                    ApplyDeletions(gArr, result.deletedGroupIds);
+                    ApplyDeletions("group", gArr, result.deletedGroupIds);
                     for (var i = hArr.Count - 1; i >= 0; i--)
                     {
                         var hid = hArr[i]?["id"]?.GetValue<string>() ?? "";
                         var proto = hArr[i]?["protocol"]?.GetValue<string>() ?? "";
-                        if (!string.Equals(proto, "local_pty", StringComparison.OrdinalIgnoreCase) && result.deletedHostIds.Contains(hid))
+                        if (!string.Equals(proto, "local_pty", StringComparison.OrdinalIgnoreCase)
+                            && result.deletedHostIds.Contains(hid)
+                            && !IsLocallyProtected("host", hid))
                             hArr.RemoveAt(i);
                     }
-                    ApplyDeletions(kArr, result.deletedKeychainIds);
-                    ApplyDeletions(tArr, result.deletedTunnelIds);
-                    ApplyDeletions(sArr, result.deletedSnippetIds);
-                    ApplyDeletions(wArr, result.deletedWorkspaceIds);
+                    ApplyDeletions("keychain_item", kArr, result.deletedKeychainIds);
+                    ApplyDeletions("tunnel_rule", tArr, result.deletedTunnelIds);
+                    ApplyDeletions("snippet", sArr, result.deletedSnippetIds);
+                    ApplyDeletions("workspace", wArr, result.deletedWorkspaceIds);
 
-                    ApplyUpserts(gArr, result.pulledGroups);
-                    ApplyUpserts(hArr, result.pulledHosts);
-                    ApplyUpserts(kArr, result.pulledKeychain);
-                    ApplyUpserts(tArr, result.pulledTunnels);
-                    ApplyUpserts(sArr, result.pulledSnippets);
-                    ApplyUpserts(wArr, result.pulledWorkspaces);
+                    ApplyUpserts("group", gArr, result.pulledGroups);
+                    ApplyUpserts("host", hArr, result.pulledHosts);
+                    ApplyUpserts("keychain_item", kArr, result.pulledKeychain);
+                    ApplyUpserts("tunnel_rule", tArr, result.pulledTunnels);
+                    ApplyUpserts("snippet", sArr, result.pulledSnippets);
+                    ApplyUpserts("workspace", wArr, result.pulledWorkspaces);
 
                     var normalized = NormalizeVaultDocument(vaultObj);
                     _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, normalized.ToJsonString()));
@@ -1992,7 +2234,8 @@ public sealed partial class MainWindow : Window
                 RebuildVaultSelector();
                 RebuildSidebarNavigation();
                 RebuildSidebarHostList();
-                RenderActiveWorkspace();
+                // NEVER tear down an open live SSH / RDP terminal tab on background sync!
+                if (_activeTabId is null) RenderActiveWorkspace();
                 if (interactive) ShowToast(_lastSyncSummary);
             }
             else
@@ -2018,6 +2261,10 @@ public sealed partial class MainWindow : Window
         finally
         {
             _syncInFlight = false;
+            if (result.ok && _localEditGen > editGenSnapshot && !string.IsNullOrWhiteSpace(_accessToken))
+            {
+                _ = RefreshCloudWorkspaceAsync(interactive: false);
+            }
         }
     }
 
@@ -2034,9 +2281,9 @@ public sealed partial class MainWindow : Window
             {
                 using var doc = JsonDocument.Parse(raw);
                 var r = doc.RootElement;
-                if (r.TryGetProperty("bytes_rx", out var rx) || r.TryGetProperty("rx_bytes", out rx)) rt.RxBytes = rx.GetUInt64();
-                if (r.TryGetProperty("bytes_tx", out var tx) || r.TryGetProperty("tx_bytes", out tx)) rt.TxBytes = tx.GetUInt64();
-                if (r.TryGetProperty("active_connections", out var ac)) rt.ActiveConnections = ac.GetUInt64();
+                if ((r.TryGetProperty("bytes_rx", out var rx) || r.TryGetProperty("rx_bytes", out rx)) && rx.ValueKind == JsonValueKind.Number && rx.TryGetUInt64(out var rxVal)) rt.RxBytes = rxVal;
+                if ((r.TryGetProperty("bytes_tx", out var tx) || r.TryGetProperty("tx_bytes", out tx)) && tx.ValueKind == JsonValueKind.Number && tx.TryGetUInt64(out var txVal)) rt.TxBytes = txVal;
+                if (r.TryGetProperty("active_connections", out var ac) && ac.ValueKind == JsonValueKind.Number && ac.TryGetUInt64(out var acVal)) rt.ActiveConnections = acVal;
                 if ((r.TryGetProperty("error", out var le) || r.TryGetProperty("last_error", out le)) && le.ValueKind == JsonValueKind.String) rt.LastError = le.GetString();
             }
             catch { }
@@ -2155,9 +2402,15 @@ public sealed partial class MainWindow : Window
         if (visibleGroups.Count > 0)
         {
             MainContentPanel.Children.Add(MakeSectionLabel($"GROUPS ({visibleGroups.Count})"));
-            var grpWrap = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 280, ItemHeight = 70 };
-            foreach (var g in visibleGroups)
+            var availGrpW = MainWorkspaceGrid.ActualWidth > 0 ? MainWorkspaceGrid.ActualWidth : 1000;
+            var grpCols = availGrpW >= 1060 ? 3 : 2;
+            var grpGrid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+            for (var c = 0; c < grpCols; c++) grpGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var grpRows = (visibleGroups.Count + grpCols - 1) / grpCols;
+            for (var r = 0; r < grpRows; r++) grpGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (var idx = 0; idx < visibleGroups.Count; idx++)
             {
+                var g = visibleGroups[idx];
                 var captured = g;
                 var gid = GetStr(g, "id");
                 var gname = GetStr(g, "name", "Folder");
@@ -2171,7 +2424,6 @@ public sealed partial class MainWindow : Window
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(10),
                     Padding = new Thickness(12, 8, 10, 8),
-                    Margin = new Thickness(0, 0, 8, 8),
                     AllowDrop = true,
                 };
                 WireDropTarget(card, gid);
@@ -2183,7 +2435,7 @@ public sealed partial class MainWindow : Window
 
                 cg.Children.Add(new FontIcon { Glyph = "\uE8B7", FontSize = 18, Foreground = PureNeutralTokens.Brush(PureNeutralTokens.EnvAccentHex(genv, p)), VerticalAlignment = VerticalAlignment.Center });
                 var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                info.Children.Add(new TextBlock { Text = gname, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+                info.Children.Add(new TextBlock { Text = gname, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWholeWords });
                 info.Children.Add(new TextBlock { Text = $"{count} host(s)", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11 });
                 Grid.SetColumn(info, 1);
                 cg.Children.Add(info);
@@ -2202,9 +2454,11 @@ public sealed partial class MainWindow : Window
 
                 card.Child = cg;
                 card.Tapped += (_, _) => { _activeGroupId = gid; RenderSection(); };
-                grpWrap.Children.Add(card);
+                Grid.SetRow(card, idx / grpCols);
+                Grid.SetColumn(card, idx % grpCols);
+                grpGrid.Children.Add(card);
             }
-            MainContentPanel.Children.Add(grpWrap);
+            MainContentPanel.Children.Add(grpGrid);
         }
 
         // Hosts (matches macOS/Linux: ungrouped or orphaned hosts show at top level; group view matches ID or name)
@@ -2240,8 +2494,19 @@ public sealed partial class MainWindow : Window
 
         if (_cardGridMode)
         {
-            var grid = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 310, ItemHeight = 112 };
-            foreach (var h in visibleHosts) grid.Children.Add(BuildHostCard(h, compact: false));
+            var availHostW = MainWorkspaceGrid.ActualWidth > 0 ? MainWorkspaceGrid.ActualWidth : 1000;
+            var hostCols = availHostW >= 1120 ? 3 : (availHostW >= 660 ? 2 : 1);
+            var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
+            for (var c = 0; c < hostCols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var hostRows = (visibleHosts.Count + hostCols - 1) / hostCols;
+            for (var r = 0; r < hostRows; r++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (var idx = 0; idx < visibleHosts.Count; idx++)
+            {
+                var cardEl = BuildHostCard(visibleHosts[idx], compact: false);
+                Grid.SetRow(cardEl, idx / hostCols);
+                Grid.SetColumn(cardEl, idx % hostCols);
+                grid.Children.Add(cardEl);
+            }
             MainContentPanel.Children.Add(grid);
         }
         else
@@ -2250,7 +2515,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private UIElement BuildHostCard(JsonElement h, bool compact)
+    private FrameworkElement BuildHostCard(JsonElement h, bool compact)
     {
         var p = CurrentPalette;
         var captured = h;
@@ -2270,8 +2535,8 @@ public sealed partial class MainWindow : Window
             BorderBrush = PureNeutralTokens.Brush(isConnected ? p.BrandEmerald : p.Border),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, compact ? 7 : 10, 10, compact ? 7 : 10),
-            Margin = compact ? new Thickness(0, 0, 0, 5) : new Thickness(0, 0, 8, 8),
+            Padding = new Thickness(12, compact ? 7 : 11, 10, compact ? 7 : 11),
+            Margin = compact ? new Thickness(0, 0, 0, 5) : new Thickness(0),
             CanDrag = true,
         };
         card.DragStarting += (_, args) => { args.Data.SetText($"termbase-host:{hid}"); args.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Copy; };
@@ -2321,8 +2586,8 @@ public sealed partial class MainWindow : Window
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.Children.Add(MakeProtocolBadge(proto));
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port} · {PureNeutralTokens.EnvBadgeLabel(env)}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11 });
+            info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWholeWords });
+            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port} · {PureNeutralTokens.EnvBadgeLabel(env)}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.WrapWholeWords });
             Grid.SetColumn(info, 1);
             Grid.SetColumn(actions, 2);
             g.Children.Add(info);
@@ -2337,9 +2602,9 @@ public sealed partial class MainWindow : Window
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.Children.Add(MakeProtocolBadge(proto));
-            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis });
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+            info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWholeWords });
+            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.WrapWholeWords });
             Grid.SetColumn(info, 1);
             var envPill = new Border { Background = PureNeutralTokens.Brush(p.Zebra), BorderBrush = PureNeutralTokens.Brush(envAccent), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 1, 5, 1), VerticalAlignment = VerticalAlignment.Top, Child = new TextBlock { Text = PureNeutralTokens.EnvBadgeLabel(env), Foreground = PureNeutralTokens.Brush(envAccent), FontSize = 9.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold } };
             Grid.SetColumn(envPill, 2);
@@ -2525,7 +2790,7 @@ public sealed partial class MainWindow : Window
             try
             {
                 using var doc = JsonDocument.Parse(raw);
-                if (!doc.RootElement.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
+                if (!doc.RootElement.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True)
                 {
                     statusTxt.Text = GetStr(doc.RootElement, "error", "SFTP error");
                     return;
@@ -2536,8 +2801,8 @@ public sealed partial class MainWindow : Window
                 {
                     var name = GetStr(entry, "name");
                     var fullPath = GetStr(entry, "path", remotePath);
-                    var isDir = entry.TryGetProperty("is_dir", out var dEl) && dEl.GetBoolean();
-                    var size = entry.TryGetProperty("size_bytes", out var sEl) ? sEl.GetUInt64() : 0;
+                    var isDir = entry.TryGetProperty("is_dir", out var dEl) && dEl.ValueKind == JsonValueKind.True;
+                    var size = entry.TryGetProperty("size_bytes", out var sEl) && sEl.ValueKind == JsonValueKind.Number && sEl.TryGetUInt64(out var sVal) ? sVal : 0UL;
                     var mode = GetStr(entry, "mode_symbolic");
 
                     var rGrid = new Grid { ColumnSpacing = 8, Padding = new Thickness(10, 5, 10, 5), Background = PureNeutralTokens.Brush(count % 2 == 0 ? p.Canvas : p.Zebra) };
@@ -3893,7 +4158,7 @@ public sealed partial class MainWindow : Window
             : fallback;
 
     private static int GetInt(JsonElement el, string prop, int fallback = 0)
-        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var n)
+        => el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n)
             ? n
             : fallback;
 }

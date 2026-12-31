@@ -105,7 +105,7 @@ public static class TermBaseUpdaterService
         var updatesDisabled = resp.TryGetProperty("updates_disabled", out var ud) && ud.ValueKind == JsonValueKind.True;
         var message = resp.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String ? msg.GetString() ?? "" : "";
         var latestVersion = resp.TryGetProperty("latest_version", out var lv) && lv.ValueKind == JsonValueKind.String ? lv.GetString() ?? currentVersion : currentVersion;
-        var buildNumber = resp.TryGetProperty("build_number", out var bn) && bn.TryGetInt32(out var bnVal) ? bnVal : currentBuild;
+        var buildNumber = resp.TryGetProperty("build_number", out var bn) && bn.ValueKind == JsonValueKind.Number && bn.TryGetInt32(out var bnVal) ? bnVal : currentBuild;
         var releaseNotes = resp.TryGetProperty("release_notes", out var rn) && rn.ValueKind == JsonValueKind.String ? rn.GetString() ?? "" : "";
         var signingKid = resp.TryGetProperty("signing_kid", out var kid) && kid.ValueKind == JsonValueKind.String ? kid.GetString() ?? "" : "";
 
@@ -115,7 +115,7 @@ public static class TermBaseUpdaterService
             var filename = artEl.TryGetProperty("filename", out var fn) && fn.ValueKind == JsonValueKind.String ? fn.GetString() ?? "" : "";
             var dlUrl = artEl.TryGetProperty("download_url", out var du) && du.ValueKind == JsonValueKind.String ? du.GetString() ?? "" : "";
             var sha = artEl.TryGetProperty("sha256", out var sh) && sh.ValueKind == JsonValueKind.String ? sh.GetString() ?? "" : "";
-            var sizeBytes = artEl.TryGetProperty("size_bytes", out var sb) && sb.TryGetInt64(out var sbVal) ? sbVal : 0L;
+            var sizeBytes = artEl.TryGetProperty("size_bytes", out var sb) && sb.ValueKind == JsonValueKind.Number && sb.TryGetInt64(out var sbVal) ? sbVal : 0L;
             var sizeHuman = artEl.TryGetProperty("size_human", out var shh) && shh.ValueKind == JsonValueKind.String ? shh.GetString() : null;
             var plat = artEl.TryGetProperty("platform", out var pl) && pl.ValueKind == JsonValueKind.String ? pl.GetString() : null;
             var arch = artEl.TryGetProperty("arch", out var ar) && ar.ValueKind == JsonValueKind.String ? ar.GetString() : null;

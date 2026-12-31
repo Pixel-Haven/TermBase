@@ -179,6 +179,92 @@ pub struct CloudInvitationInfo {
     pub server_origin: Option<String>,
 }
 
+/// Pending local deletion waiting to be pushed to a cloud scope.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSyncDelete {
+    pub edit_gen: u64,
+    pub scope: String,
+}
+
+/// Persisted dirty-edit and pending-delete ledger so cloud pulls never overwrite
+/// unpushed local edits and local deletions propagate cleanly across devices.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncDirtySnapshot {
+    pub edit_gen: u64,
+    pub dirty_keys: std::collections::HashMap<String, u64>,
+    pub pending_deletes: std::collections::HashMap<String, PendingSyncDelete>,
+}
+
+impl SyncDirtySnapshot {
+    fn from_json_str(raw: &str) -> Self {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+            return Self::default();
+        };
+        let edit_gen = val
+            .get("edit_gen")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let mut dirty_keys = std::collections::HashMap::new();
+        if let Some(obj) = val.get("dirty_keys").and_then(serde_json::Value::as_object) {
+            for (k, v) in obj {
+                if let Some(g) = v.as_u64() {
+                    dirty_keys.insert(k.clone(), g);
+                }
+            }
+        }
+        let mut pending_deletes = std::collections::HashMap::new();
+        if let Some(obj) = val
+            .get("pending_deletes")
+            .and_then(serde_json::Value::as_object)
+        {
+            for (k, v) in obj {
+                if let (Some(g), Some(sc)) = (
+                    v.get("edit_gen").and_then(serde_json::Value::as_u64),
+                    v.get("scope").and_then(serde_json::Value::as_str),
+                ) {
+                    pending_deletes.insert(
+                        k.clone(),
+                        PendingSyncDelete {
+                            edit_gen: g,
+                            scope: sc.to_owned(),
+                        },
+                    );
+                }
+            }
+        }
+        Self {
+            edit_gen,
+            dirty_keys,
+            pending_deletes,
+        }
+    }
+
+    fn to_json_string(&self) -> String {
+        let mut dirty_map = serde_json::Map::new();
+        for (k, g) in &self.dirty_keys {
+            dirty_map.insert(k.clone(), serde_json::json!(g));
+        }
+        let mut del_map = serde_json::Map::new();
+        for (k, d) in &self.pending_deletes {
+            del_map.insert(
+                k.clone(),
+                serde_json::json!({
+                    "edit_gen": d.edit_gen,
+                    "scope": d.scope,
+                }),
+            );
+        }
+        serde_json::json!({
+            "edit_gen": self.edit_gen,
+            "dirty_keys": dirty_map,
+            "pending_deletes": del_map,
+        })
+        .to_string()
+    }
+}
+
 struct SingleServerSyncResult {
     email: String,
     display_name: String,
@@ -193,6 +279,9 @@ struct SingleServerSyncResult {
     pulled_tunnels: Vec<TunnelRule>,
     pulled_snippets: Vec<Snippet>,
     pulled_workspaces: Vec<WorkspaceLayout>,
+    deleted_remote_keys: Vec<String>,
+    pushed_dirty_keys: Vec<String>,
+    pushed_delete_keys: Vec<String>,
     pushed_count: usize,
     pulled_count: usize,
     rotated_access_token: Option<String>,
@@ -216,6 +305,10 @@ pub struct CloudWorkspaceSnapshot {
     pub pulled_tunnels: Vec<TunnelRule>,
     pub pulled_snippets: Vec<Snippet>,
     pub pulled_workspaces: Vec<WorkspaceLayout>,
+    pub deleted_remote_keys: Vec<String>,
+    pub pushed_dirty_keys: Vec<String>,
+    pub pushed_delete_keys: Vec<String>,
+    pub dirty_snapshot: SyncDirtySnapshot,
     pub pushed_count: usize,
     pub pulled_count: usize,
     pub rotated_access_token: Option<String>,
@@ -244,6 +337,9 @@ pub struct LinuxWorkbenchState {
     pub teams: Vec<CloudTeamInfo>,
     pub sync_scopes: Vec<CloudScopeInfo>,
     pub invitations: Vec<CloudInvitationInfo>,
+    pub dirty_sync: SyncDirtySnapshot,
+    pub sync_in_flight: bool,
+    last_persisted_doc: LocalVaultDocument,
 }
 
 #[allow(dead_code)]
@@ -355,6 +451,13 @@ impl LinuxWorkbenchState {
         let auto_check_updates = std::fs::read_to_string(config_dir.join("auto_update"))
             .ok()
             .is_none_or(|s| !s.trim().eq_ignore_ascii_case("false"));
+        let dirty_sync: SyncDirtySnapshot =
+            std::fs::read_to_string(config_dir.join("sync_dirty.json"))
+                .ok()
+                .map_or_else(SyncDirtySnapshot::default, |raw| {
+                    SyncDirtySnapshot::from_json_str(&raw)
+                });
+        let last_persisted_doc = doc.clone();
         let mut wb = Self {
             vault_path,
             doc,
@@ -373,6 +476,9 @@ impl LinuxWorkbenchState {
             teams: cached_teams,
             sync_scopes: Vec::new(),
             invitations: Vec::new(),
+            dirty_sync,
+            sync_in_flight: false,
+            last_persisted_doc,
         };
         let _ = wb.promote_direct_host_secrets_into_keychain();
         wb
@@ -883,10 +989,88 @@ impl LinuxWorkbenchState {
         self.sync_scopes = snap.scopes;
         self.invitations = snap.invitations;
 
+        // Clear dirty / pending-delete markers ONLY if no newer local edit occurred while sync was in flight
+        let mut dirty_ledger_changed = false;
+        for key in &snap.pushed_dirty_keys {
+            if let Some(snap_gen) = snap.dirty_snapshot.dirty_keys.get(key)
+                && self.dirty_sync.dirty_keys.get(key) == Some(snap_gen)
+            {
+                self.dirty_sync.dirty_keys.remove(key);
+                dirty_ledger_changed = true;
+            }
+        }
+        for key in &snap.pushed_delete_keys {
+            if let Some(snap_del) = snap.dirty_snapshot.pending_deletes.get(key)
+                && self
+                    .dirty_sync
+                    .pending_deletes
+                    .get(key)
+                    .is_some_and(|cur| cur.edit_gen == snap_del.edit_gen)
+            {
+                self.dirty_sync.pending_deletes.remove(key);
+                dirty_ledger_changed = true;
+            }
+        }
+        if dirty_ledger_changed {
+            self.persist_sync_dirty();
+        }
+
+        let is_protected = |dirty: &SyncDirtySnapshot, kind: &str, id: &str| -> bool {
+            let k = format!("{kind}|{id}");
+            dirty.dirty_keys.contains_key(&k) || dirty.pending_deletes.contains_key(&k)
+        };
+
         let mut changed = false;
+
+        // Apply remote tombstones unless the record has a newer local edit
+        for del_key in &snap.deleted_remote_keys {
+            let Some((kind, rid)) = del_key.split_once('|') else {
+                continue;
+            };
+            if is_protected(&self.dirty_sync, kind, rid) {
+                continue;
+            }
+            match kind {
+                "group" => {
+                    let before = self.doc.groups.len();
+                    self.doc.groups.retain(|g| g.id != rid);
+                    changed |= self.doc.groups.len() != before;
+                }
+                "host" => {
+                    let before = self.doc.hosts.len();
+                    self.doc.hosts.retain(|h| h.id != rid);
+                    changed |= self.doc.hosts.len() != before;
+                }
+                "keychain_item" => {
+                    let before = self.doc.keychain_items.len();
+                    self.doc.keychain_items.retain(|k| k.id != rid);
+                    changed |= self.doc.keychain_items.len() != before;
+                }
+                "tunnel_rule" => {
+                    let before = self.doc.tunnels.len();
+                    self.doc.tunnels.retain(|t| t.id != rid);
+                    changed |= self.doc.tunnels.len() != before;
+                }
+                "snippet" => {
+                    let before = self.doc.snippets.len();
+                    self.doc.snippets.retain(|s| s.id != rid);
+                    changed |= self.doc.snippets.len() != before;
+                }
+                "workspace" => {
+                    let before = self.doc.workspaces.len();
+                    self.doc.workspaces.retain(|w| w.id != rid);
+                    changed |= self.doc.workspaces.len() != before;
+                }
+                _ => {}
+            }
+        }
+
         for grp in snap.pulled_groups {
+            if is_protected(&self.dirty_sync, "group", &grp.id) {
+                continue;
+            }
             if let Some(existing) = self.doc.groups.iter_mut().find(|g| g.id == grp.id) {
-                if existing.name != grp.name || existing.vault_id != grp.vault_id {
+                if serde_json::to_value(&*existing).ok() != serde_json::to_value(&grp).ok() {
                     *existing = grp;
                     changed = true;
                 }
@@ -896,11 +1080,11 @@ impl LinuxWorkbenchState {
             }
         }
         for host in snap.pulled_hosts {
+            if is_protected(&self.dirty_sync, "host", &host.id) {
+                continue;
+            }
             if let Some(existing) = self.doc.hosts.iter_mut().find(|h| h.id == host.id) {
-                if existing.label != host.label
-                    || existing.address != host.address
-                    || existing.vault_id != host.vault_id
-                {
+                if serde_json::to_value(&*existing).ok() != serde_json::to_value(&host).ok() {
                     *existing = host;
                     changed = true;
                 }
@@ -910,11 +1094,11 @@ impl LinuxWorkbenchState {
             }
         }
         for kc in snap.pulled_keychain {
+            if is_protected(&self.dirty_sync, "keychain_item", &kc.id) {
+                continue;
+            }
             if let Some(existing) = self.doc.keychain_items.iter_mut().find(|k| k.id == kc.id) {
-                if existing.label != kc.label
-                    || existing.vault_id != kc.vault_id
-                    || existing.kind != kc.kind
-                {
+                if serde_json::to_value(&*existing).ok() != serde_json::to_value(&kc).ok() {
                     *existing = kc;
                     changed = true;
                 }
@@ -924,8 +1108,11 @@ impl LinuxWorkbenchState {
             }
         }
         for tun in snap.pulled_tunnels {
+            if is_protected(&self.dirty_sync, "tunnel_rule", &tun.id) {
+                continue;
+            }
             if let Some(existing) = self.doc.tunnels.iter_mut().find(|t| t.id == tun.id) {
-                if existing.label != tun.label || existing.vault_id != tun.vault_id {
+                if serde_json::to_value(&*existing).ok() != serde_json::to_value(&tun).ok() {
                     *existing = tun;
                     changed = true;
                 }
@@ -935,11 +1122,11 @@ impl LinuxWorkbenchState {
             }
         }
         for snip in snap.pulled_snippets {
+            if is_protected(&self.dirty_sync, "snippet", &snip.id) {
+                continue;
+            }
             if let Some(existing) = self.doc.snippets.iter_mut().find(|s| s.id == snip.id) {
-                if existing.name != snip.name
-                    || existing.body != snip.body
-                    || existing.vault_id != snip.vault_id
-                {
+                if serde_json::to_value(&*existing).ok() != serde_json::to_value(&snip).ok() {
                     *existing = snip;
                     changed = true;
                 }
@@ -949,8 +1136,11 @@ impl LinuxWorkbenchState {
             }
         }
         for ws in snap.pulled_workspaces {
+            if is_protected(&self.dirty_sync, "workspace", &ws.id) {
+                continue;
+            }
             if let Some(existing) = self.doc.workspaces.iter_mut().find(|w| w.id == ws.id) {
-                if existing.name != ws.name || existing.vault_id != ws.vault_id {
+                if serde_json::to_value(&*existing).ok() != serde_json::to_value(&ws).ok() {
                     *existing = ws;
                     changed = true;
                 }
@@ -960,9 +1150,175 @@ impl LinuxWorkbenchState {
             }
         }
         if changed {
-            let _ = self.save();
+            let _ = self.save_without_diff();
         }
         self.persist_cloud_cache();
+    }
+
+    /// Snapshot of current dirty/pending-delete ledger to pass into background cloud sync.
+    pub fn snapshot_sync_dirty(&self) -> SyncDirtySnapshot {
+        self.dirty_sync.clone()
+    }
+
+    fn persist_sync_dirty(&self) {
+        let Some(dir) = self.vault_path.parent() else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(
+            dir.join("sync_dirty.json"),
+            self.dirty_sync.to_json_string(),
+        );
+    }
+
+    fn mark_dirty_on(dirty: &mut SyncDirtySnapshot, kind: &str, id: &str) {
+        dirty.edit_gen = dirty.edit_gen.saturating_add(1);
+        let key = format!("{kind}|{id}");
+        dirty.pending_deletes.remove(&key);
+        dirty.dirty_keys.insert(key, dirty.edit_gen);
+    }
+
+    fn mark_deleted_on(dirty: &mut SyncDirtySnapshot, kind: &str, id: &str, vault_id: &str) {
+        dirty.edit_gen = dirty.edit_gen.saturating_add(1);
+        let key = format!("{kind}|{id}");
+        let scope = if vault_id.trim().is_empty() {
+            "personal".to_owned()
+        } else {
+            vault_id.trim().to_owned()
+        };
+        dirty.dirty_keys.remove(&key);
+        dirty.pending_deletes.insert(
+            key,
+            PendingSyncDelete {
+                edit_gen: dirty.edit_gen,
+                scope,
+            },
+        );
+    }
+
+    fn mark_dirty_key(&mut self, kind: &str, id: &str) {
+        Self::mark_dirty_on(&mut self.dirty_sync, kind, id);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn record_vault_diff(&mut self) {
+        let prev = &self.last_persisted_doc;
+        let doc = &self.doc;
+        let dirty = &mut self.dirty_sync;
+        let mut touched = false;
+
+        // Groups
+        for g in &doc.groups {
+            let prev_opt = prev.groups.iter().find(|p| p.id == g.id);
+            if prev_opt.is_none_or(|p| serde_json::to_value(p).ok() != serde_json::to_value(g).ok())
+            {
+                Self::mark_dirty_on(dirty, "group", &g.id);
+                touched = true;
+            }
+        }
+        for p in &prev.groups {
+            if !doc.groups.iter().any(|g| g.id == p.id) {
+                Self::mark_deleted_on(dirty, "group", &p.id, &p.vault_id);
+                touched = true;
+            }
+        }
+
+        // Hosts (excluding LocalPty)
+        for h in doc
+            .hosts
+            .iter()
+            .filter(|h| h.protocol != Protocol::LocalPty)
+        {
+            let prev_opt = prev.hosts.iter().find(|p| p.id == h.id);
+            if prev_opt.is_none_or(|p| serde_json::to_value(p).ok() != serde_json::to_value(h).ok())
+            {
+                Self::mark_dirty_on(dirty, "host", &h.id);
+                touched = true;
+            }
+        }
+        for p in prev
+            .hosts
+            .iter()
+            .filter(|h| h.protocol != Protocol::LocalPty)
+        {
+            if !doc.hosts.iter().any(|h| h.id == p.id) {
+                Self::mark_deleted_on(dirty, "host", &p.id, &p.vault_id);
+                touched = true;
+            }
+        }
+
+        // Keychain items
+        for k in &doc.keychain_items {
+            let prev_opt = prev.keychain_items.iter().find(|p| p.id == k.id);
+            if prev_opt.is_none_or(|p| serde_json::to_value(p).ok() != serde_json::to_value(k).ok())
+            {
+                Self::mark_dirty_on(dirty, "keychain_item", &k.id);
+                touched = true;
+            }
+        }
+        for p in &prev.keychain_items {
+            if !doc.keychain_items.iter().any(|k| k.id == p.id) {
+                Self::mark_deleted_on(dirty, "keychain_item", &p.id, &p.vault_id);
+                touched = true;
+            }
+        }
+
+        // Tunnels
+        for t in &doc.tunnels {
+            let prev_opt = prev.tunnels.iter().find(|p| p.id == t.id);
+            if prev_opt.is_none_or(|p| serde_json::to_value(p).ok() != serde_json::to_value(t).ok())
+            {
+                Self::mark_dirty_on(dirty, "tunnel_rule", &t.id);
+                touched = true;
+            }
+        }
+        for p in &prev.tunnels {
+            if !doc.tunnels.iter().any(|t| t.id == p.id) {
+                Self::mark_deleted_on(dirty, "tunnel_rule", &p.id, &p.vault_id);
+                touched = true;
+            }
+        }
+
+        // Snippets
+        for s in &doc.snippets {
+            let prev_opt = prev.snippets.iter().find(|p| p.id == s.id);
+            if prev_opt.is_none_or(|p| serde_json::to_value(p).ok() != serde_json::to_value(s).ok())
+            {
+                Self::mark_dirty_on(dirty, "snippet", &s.id);
+                touched = true;
+            }
+        }
+        for p in &prev.snippets {
+            if !doc.snippets.iter().any(|s| s.id == p.id) {
+                Self::mark_deleted_on(dirty, "snippet", &p.id, &p.vault_id);
+                touched = true;
+            }
+        }
+
+        // Workspaces
+        for w in &doc.workspaces {
+            let prev_opt = prev.workspaces.iter().find(|p| p.id == w.id);
+            if prev_opt.is_none_or(|p| serde_json::to_value(p).ok() != serde_json::to_value(w).ok())
+            {
+                Self::mark_dirty_on(dirty, "workspace", &w.id);
+                touched = true;
+            }
+        }
+        for p in &prev.workspaces {
+            if !doc.workspaces.iter().any(|w| w.id == p.id) {
+                Self::mark_deleted_on(dirty, "workspace", &p.id, &p.vault_id);
+                touched = true;
+            }
+        }
+
+        if touched {
+            self.persist_sync_dirty();
+        }
+    }
+
+    fn save_without_diff(&mut self) -> tb_core::Result<()> {
+        self.last_persisted_doc = self.doc.clone();
+        save_vault_atomic(&self.vault_path, &self.doc)
     }
 
     /// Persists non-secret theme preference (`0600`) so launch never flashes wrong theme.
@@ -978,9 +1334,10 @@ impl LinuxWorkbenchState {
         let _ = std::fs::write(dir.join("theme"), label);
     }
 
-    /// Saves the vault document atomically (`0600`).
-    pub fn save(&self) -> tb_core::Result<()> {
-        save_vault_atomic(&self.vault_path, &self.doc)
+    /// Records any local vault diffs into the sync ledger and saves the vault atomically (`0600`).
+    pub fn save(&mut self) -> tb_core::Result<()> {
+        self.record_vault_diff();
+        self.save_without_diff()
     }
 
     /// Adds or updates a host connection (and optional password/PEM inside TermBase's Keychain) and persists atomically.
@@ -1267,6 +1624,7 @@ impl LinuxWorkbenchState {
         item: KeychainItem,
         secret: Option<&str>,
     ) -> tb_core::Result<()> {
+        let mut secret_updated = false;
         if let Some(sec) = secret.filter(|s| !s.is_empty()) {
             save_local_secret(
                 &self.vault_path,
@@ -1274,11 +1632,17 @@ impl LinuxWorkbenchState {
                 &format!("key:{}", item.id),
                 sec,
             )?;
+            secret_updated = true;
         }
+        let item_id = item.id.clone();
         if let Some(existing) = self.doc.keychain_items.iter_mut().find(|k| k.id == item.id) {
             *existing = item;
         } else {
             self.doc.keychain_items.push(item);
+        }
+        if secret_updated {
+            self.mark_dirty_key("keychain_item", &item_id);
+            self.persist_sync_dirty();
         }
         self.save()
     }
@@ -1513,11 +1877,11 @@ impl LinuxWorkbenchState {
             label = format!("{prefix} Copy {n}");
             n += 1;
         }
-        let mut next_num = self.doc.hosts.len() + 1;
-        let mut new_id = format!("host-dup-{next_num}");
+        let mut new_id = Self::next_unique_id("host", self.doc.hosts.len());
+        let mut collision = 1usize;
         while self.doc.hosts.iter().any(|h| h.id == new_id) {
-            next_num += 1;
-            new_id = format!("host-dup-{next_num}");
+            new_id = Self::next_unique_id("host", self.doc.hosts.len() + collision);
+            collision += 1;
         }
         let mut copy = source.clone();
         copy.id.clone_from(&new_id);
@@ -1831,6 +2195,7 @@ impl LinuxWorkbenchState {
         refresh_token: Option<&str>,
         vault_path: &std::path::Path,
         local_doc: &LocalVaultDocument,
+        dirty_snap: &SyncDirtySnapshot,
         server_id: Option<&str>,
         server_label: Option<&str>,
         include_personal_vault: bool,
@@ -2056,10 +2421,15 @@ impl LinuxWorkbenchState {
         let mut pulled_tunnels = Vec::new();
         let mut pulled_snippets = Vec::new();
         let mut pulled_workspaces = Vec::new();
+        let mut deleted_remote_keys = Vec::new();
+        let mut pushed_dirty_keys = Vec::new();
+        let mut pushed_delete_keys = Vec::new();
         let mut pulled_count = 0usize;
         let mut pushed_count = 0usize;
         for sc in scopes.iter().filter(|s| !s.stopped) {
             let mut server_versions = std::collections::HashMap::<String, i64>::new();
+            let mut server_live_keys = std::collections::HashSet::<String>::new();
+            let mut server_has_secret_env = std::collections::HashSet::<String>::new();
             let mut scope_wraps: Vec<(String, i64, i64, serde_json::Value)> = Vec::new();
             let mut scope_kc_envelopes: Vec<(String, String, serde_json::Value)> = Vec::new();
             let mut cursor: Option<String> = None;
@@ -2088,14 +2458,20 @@ impl LinuxWorkbenchState {
                             .get("revision")
                             .and_then(serde_json::Value::as_i64)
                             .unwrap_or(0);
-                        server_versions.insert(format!("{kind}|{rid}"), ver);
+                        let rec_key = format!("{kind}|{rid}");
+                        server_versions.insert(rec_key.clone(), ver);
                         if rec
                             .get("deleted")
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false)
                         {
+                            server_live_keys.remove(&rec_key);
+                            if kind != "vault_key_wrap" {
+                                deleted_remote_keys.push(rec_key);
+                            }
                             continue;
                         }
+                        server_live_keys.insert(rec_key.clone());
                         if let Some(fields) =
                             rec.get("fields").and_then(serde_json::Value::as_object)
                         {
@@ -2106,6 +2482,31 @@ impl LinuxWorkbenchState {
                                     ver,
                                     serde_json::Value::Object(fields.clone()),
                                 ));
+                                continue;
+                            }
+                            if kind == "keychain_item"
+                                && let Some(env_val) = fields.get("secret_envelope")
+                                && env_val.is_object()
+                            {
+                                server_has_secret_env.insert(rec_key.clone());
+                                if !dirty_snap.dirty_keys.contains_key(&rec_key)
+                                    && !dirty_snap.pending_deletes.contains_key(&rec_key)
+                                {
+                                    let kind_str = fields
+                                        .get("kind")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("password")
+                                        .to_owned();
+                                    scope_kc_envelopes.push((
+                                        rid.to_owned(),
+                                        kind_str,
+                                        env_val.clone(),
+                                    ));
+                                }
+                            }
+                            if dirty_snap.dirty_keys.contains_key(&rec_key)
+                                || dirty_snap.pending_deletes.contains_key(&rec_key)
+                            {
                                 continue;
                             }
                             let mut full = fields.clone();
@@ -2126,20 +2527,6 @@ impl LinuxWorkbenchState {
                                     }
                                 }
                                 "keychain_item" => {
-                                    if let Some(env_val) = fields.get("secret_envelope")
-                                        && env_val.is_object()
-                                    {
-                                        let kind_str = fields
-                                            .get("kind")
-                                            .and_then(serde_json::Value::as_str)
-                                            .unwrap_or("password")
-                                            .to_owned();
-                                        scope_kc_envelopes.push((
-                                            rid.to_owned(),
-                                            kind_str,
-                                            env_val.clone(),
-                                        ));
-                                    }
                                     if let Ok(k) = serde_json::from_value::<KeychainItem>(obj) {
                                         pulled_keychain.push(k);
                                         pulled_count += 1;
@@ -2414,6 +2801,27 @@ impl LinuxWorkbenchState {
                         }
                     }
                 }
+                // Push pending deletions for this scope
+                for (del_key, del_meta) in &dirty_snap.pending_deletes {
+                    if del_meta.scope != sc.scope {
+                        continue;
+                    }
+                    let Some((kind, rid)) = del_key.split_once('|') else {
+                        continue;
+                    };
+                    if !server_live_keys.contains(del_key) {
+                        pushed_delete_keys.push(del_key.clone());
+                        continue;
+                    }
+                    let base_ver = server_versions.get(del_key).copied().unwrap_or(0);
+                    changes.push(serde_json::json!({
+                        "kind": kind,
+                        "record_id": rid,
+                        "base_version": base_ver,
+                        "op": "delete",
+                    }));
+                }
+
                 for g in local_doc.groups.iter().filter(|g| {
                     (if g.vault_id.is_empty() {
                         "personal"
@@ -2421,15 +2829,18 @@ impl LinuxWorkbenchState {
                         g.vault_id.as_str()
                     }) == sc.scope
                 }) {
+                    let rec_key = format!("group|{}", g.id);
+                    if !dirty_snap.dirty_keys.contains_key(&rec_key)
+                        && server_live_keys.contains(&rec_key)
+                    {
+                        continue;
+                    }
                     if let Ok(mut patch) = serde_json::to_value(g)
                         && let Some(map) = patch.as_object_mut()
                     {
                         map.remove("id");
                         map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
-                        let base_ver = server_versions
-                            .get(&format!("group|{}", g.id))
-                            .copied()
-                            .unwrap_or(0);
+                        let base_ver = server_versions.get(&rec_key).copied().unwrap_or(0);
                         changes.push(serde_json::json!({
                             "kind": "group",
                             "record_id": g.id,
@@ -2447,6 +2858,12 @@ impl LinuxWorkbenchState {
                             h.vault_id.as_str()
                         }) == sc.scope
                 }) {
+                    let rec_key = format!("host|{}", h.id);
+                    if !dirty_snap.dirty_keys.contains_key(&rec_key)
+                        && server_live_keys.contains(&rec_key)
+                    {
+                        continue;
+                    }
                     if let Ok(mut patch) = serde_json::to_value(h)
                         && let Some(map) = patch.as_object_mut()
                     {
@@ -2454,10 +2871,7 @@ impl LinuxWorkbenchState {
                         map.remove("pre_connect_hook");
                         map.remove("post_disconnect_hook");
                         map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
-                        let base_ver = server_versions
-                            .get(&format!("host|{}", h.id))
-                            .copied()
-                            .unwrap_or(0);
+                        let base_ver = server_versions.get(&rec_key).copied().unwrap_or(0);
                         changes.push(serde_json::json!({
                             "kind": "host",
                             "record_id": h.id,
@@ -2474,6 +2888,21 @@ impl LinuxWorkbenchState {
                         k.vault_id.as_str()
                     }) == sc.scope
                 }) {
+                    let rec_key = format!("keychain_item|{}", k.id);
+                    let local_sec_opt =
+                        load_local_secret(vault_path, "host-secrets", &format!("key:{}", k.id))
+                            .ok()
+                            .flatten()
+                            .filter(|s| !s.is_empty());
+                    let needs_secret_backfill = active_vk.is_some()
+                        && local_sec_opt.is_some()
+                        && !server_has_secret_env.contains(&rec_key);
+                    if !dirty_snap.dirty_keys.contains_key(&rec_key)
+                        && server_live_keys.contains(&rec_key)
+                        && !needs_secret_backfill
+                    {
+                        continue;
+                    }
                     if let Ok(mut patch) = serde_json::to_value(k)
                         && let Some(map) = patch.as_object_mut()
                     {
@@ -2481,12 +2910,7 @@ impl LinuxWorkbenchState {
                         map.remove("local_secret_handle");
                         map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
                         if let Some(ref vk) = active_vk
-                            && let Ok(Some(local_sec)) = load_local_secret(
-                                vault_path,
-                                "host-secrets",
-                                &format!("key:{}", k.id),
-                            )
-                            && !local_sec.is_empty()
+                            && let Some(ref local_sec) = local_sec_opt
                         {
                             let kind_str = if k.kind == KeyKind::Password {
                                 "password"
@@ -2500,16 +2924,13 @@ impl LinuxWorkbenchState {
                                 &sc.wire_scope,
                                 &k.id,
                                 kind_str,
-                                &local_sec,
+                                local_sec,
                             ) && let Ok(env_val) = serde_json::to_value(&env)
                             {
                                 map.insert("secret_envelope".to_owned(), env_val);
                             }
                         }
-                        let base_ver = server_versions
-                            .get(&format!("keychain_item|{}", k.id))
-                            .copied()
-                            .unwrap_or(0);
+                        let base_ver = server_versions.get(&rec_key).copied().unwrap_or(0);
                         changes.push(serde_json::json!({
                             "kind": "keychain_item",
                             "record_id": k.id,
@@ -2526,15 +2947,18 @@ impl LinuxWorkbenchState {
                         t.vault_id.as_str()
                     }) == sc.scope
                 }) {
+                    let rec_key = format!("tunnel_rule|{}", t.id);
+                    if !dirty_snap.dirty_keys.contains_key(&rec_key)
+                        && server_live_keys.contains(&rec_key)
+                    {
+                        continue;
+                    }
                     if let Ok(mut patch) = serde_json::to_value(t)
                         && let Some(map) = patch.as_object_mut()
                     {
                         map.remove("id");
                         map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
-                        let base_ver = server_versions
-                            .get(&format!("tunnel_rule|{}", t.id))
-                            .copied()
-                            .unwrap_or(0);
+                        let base_ver = server_versions.get(&rec_key).copied().unwrap_or(0);
                         changes.push(serde_json::json!({
                             "kind": "tunnel_rule",
                             "record_id": t.id,
@@ -2551,15 +2975,18 @@ impl LinuxWorkbenchState {
                         s.vault_id.as_str()
                     }) == sc.scope
                 }) {
+                    let rec_key = format!("snippet|{}", s.id);
+                    if !dirty_snap.dirty_keys.contains_key(&rec_key)
+                        && server_live_keys.contains(&rec_key)
+                    {
+                        continue;
+                    }
                     if let Ok(mut patch) = serde_json::to_value(s)
                         && let Some(map) = patch.as_object_mut()
                     {
                         map.remove("id");
                         map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
-                        let base_ver = server_versions
-                            .get(&format!("snippet|{}", s.id))
-                            .copied()
-                            .unwrap_or(0);
+                        let base_ver = server_versions.get(&rec_key).copied().unwrap_or(0);
                         changes.push(serde_json::json!({
                             "kind": "snippet",
                             "record_id": s.id,
@@ -2576,15 +3003,18 @@ impl LinuxWorkbenchState {
                         w.vault_id.as_str()
                     }) == sc.scope
                 }) {
+                    let rec_key = format!("workspace|{}", w.id);
+                    if !dirty_snap.dirty_keys.contains_key(&rec_key)
+                        && server_live_keys.contains(&rec_key)
+                    {
+                        continue;
+                    }
                     if let Ok(mut patch) = serde_json::to_value(w)
                         && let Some(map) = patch.as_object_mut()
                     {
                         map.remove("id");
                         map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
-                        let base_ver = server_versions
-                            .get(&format!("workspace|{}", w.id))
-                            .copied()
-                            .unwrap_or(0);
+                        let base_ver = server_versions.get(&rec_key).copied().unwrap_or(0);
                         changes.push(serde_json::json!({
                             "kind": "workspace",
                             "record_id": w.id,
@@ -2595,6 +3025,15 @@ impl LinuxWorkbenchState {
                     }
                 }
                 if !changes.is_empty() {
+                    let mut by_key = std::collections::HashMap::<String, serde_json::Value>::new();
+                    for ch in &changes {
+                        if let (Some(k), Some(rid)) = (
+                            ch.get("kind").and_then(serde_json::Value::as_str),
+                            ch.get("record_id").and_then(serde_json::Value::as_str),
+                        ) {
+                            by_key.insert(format!("{k}|{rid}"), ch.clone());
+                        }
+                    }
                     let payload = serde_json::json!({ "epoch": sc.epoch, "changes": changes });
                     if let Ok(res) = client
                         .push_sync_changes_with_seed_b64(token, seed, &sc.wire_scope, &payload)
@@ -2602,13 +3041,85 @@ impl LinuxWorkbenchState {
                         && let Some(results) =
                             res.get("results").and_then(serde_json::Value::as_array)
                     {
-                        pushed_count += results
-                            .iter()
-                            .filter(|r| {
-                                r.get("status").and_then(serde_json::Value::as_str)
-                                    == Some("applied")
-                            })
-                            .count();
+                        let mut retry_changes = Vec::new();
+                        for r in results {
+                            let status = r
+                                .get("status")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let rk = r
+                                .get("kind")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let rid = r
+                                .get("record_id")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let rec_key = format!("{rk}|{rid}");
+                            if status == "applied" || status == "noop" {
+                                if status == "applied" {
+                                    pushed_count += 1;
+                                }
+                                if dirty_snap.pending_deletes.contains_key(&rec_key) {
+                                    pushed_delete_keys.push(rec_key);
+                                } else if dirty_snap.dirty_keys.contains_key(&rec_key) {
+                                    pushed_dirty_keys.push(rec_key);
+                                }
+                            } else if status == "conflict"
+                                && let Some(cur_ver) = r
+                                    .get("current")
+                                    .and_then(|c| c.get("version"))
+                                    .and_then(serde_json::Value::as_i64)
+                                && let Some(mut retry_ch) = by_key.get(&rec_key).cloned()
+                                && let Some(obj) = retry_ch.as_object_mut()
+                            {
+                                obj.insert("base_version".to_owned(), serde_json::json!(cur_ver));
+                                retry_changes.push(retry_ch);
+                            }
+                        }
+                        if !retry_changes.is_empty() {
+                            let retry_payload = serde_json::json!({
+                                "epoch": sc.epoch,
+                                "changes": retry_changes,
+                            });
+                            if let Ok(r_res) = client
+                                .push_sync_changes_with_seed_b64(
+                                    token,
+                                    seed,
+                                    &sc.wire_scope,
+                                    &retry_payload,
+                                )
+                                .await
+                                && let Some(r_results) =
+                                    r_res.get("results").and_then(serde_json::Value::as_array)
+                            {
+                                for rr in r_results {
+                                    let st_str = rr
+                                        .get("status")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("");
+                                    let rk = rr
+                                        .get("kind")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("");
+                                    let rid = rr
+                                        .get("record_id")
+                                        .and_then(serde_json::Value::as_str)
+                                        .unwrap_or("");
+                                    let rec_key = format!("{rk}|{rid}");
+                                    if st_str == "applied" || st_str == "noop" {
+                                        if st_str == "applied" {
+                                            pushed_count += 1;
+                                        }
+                                        if dirty_snap.pending_deletes.contains_key(&rec_key) {
+                                            pushed_delete_keys.push(rec_key);
+                                        } else if dirty_snap.dirty_keys.contains_key(&rec_key) {
+                                            pushed_dirty_keys.push(rec_key);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2672,6 +3183,9 @@ impl LinuxWorkbenchState {
             pulled_tunnels,
             pulled_snippets,
             pulled_workspaces,
+            deleted_remote_keys,
+            pushed_dirty_keys,
+            pushed_delete_keys,
             pushed_count,
             pulled_count,
             rotated_access_token,
@@ -2690,6 +3204,7 @@ impl LinuxWorkbenchState {
         refresh_token: Option<&str>,
         vault_path: &std::path::Path,
         local_doc: LocalVaultDocument,
+        dirty_snap: SyncDirtySnapshot,
     ) -> tb_core::Result<CloudWorkspaceSnapshot> {
         let primary = Self::sync_single_server(
             origin,
@@ -2697,6 +3212,7 @@ impl LinuxWorkbenchState {
             refresh_token,
             vault_path,
             &local_doc,
+            &dirty_snap,
             None,
             None,
             true,
@@ -2715,6 +3231,9 @@ impl LinuxWorkbenchState {
         let mut pulled_tunnels = primary.pulled_tunnels;
         let mut pulled_snippets = primary.pulled_snippets;
         let mut pulled_workspaces = primary.pulled_workspaces;
+        let mut deleted_remote_keys = primary.deleted_remote_keys;
+        let mut pushed_dirty_keys = primary.pushed_dirty_keys;
+        let mut pushed_delete_keys = primary.pushed_delete_keys;
         let mut pushed_count = primary.pushed_count;
         let mut pulled_count = primary.pulled_count;
         let rotated_access_token = primary.rotated_access_token;
@@ -2813,6 +3332,7 @@ impl LinuxWorkbenchState {
                     sec_ref.as_deref(),
                     vault_path,
                     &local_doc,
+                    &dirty_snap,
                     Some(sid),
                     Some(srv_info.display_title()),
                     include_personal,
@@ -2840,6 +3360,9 @@ impl LinuxWorkbenchState {
                         pulled_tunnels.extend(sec.pulled_tunnels);
                         pulled_snippets.extend(sec.pulled_snippets);
                         pulled_workspaces.extend(sec.pulled_workspaces);
+                        deleted_remote_keys.extend(sec.deleted_remote_keys);
+                        pushed_dirty_keys.extend(sec.pushed_dirty_keys);
+                        pushed_delete_keys.extend(sec.pushed_delete_keys);
                         pushed_count += sec.pushed_count;
                         pulled_count += sec.pulled_count;
                     }
@@ -2873,6 +3396,10 @@ impl LinuxWorkbenchState {
             pulled_tunnels,
             pulled_snippets,
             pulled_workspaces,
+            deleted_remote_keys,
+            pushed_dirty_keys,
+            pushed_delete_keys,
+            dirty_snapshot: dirty_snap,
             pushed_count,
             pulled_count,
             rotated_access_token,

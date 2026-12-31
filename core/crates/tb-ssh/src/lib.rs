@@ -235,6 +235,12 @@ impl KnownHostsStore {
             )
         })?;
         drop(f);
+        #[cfg(windows)]
+        {
+            if path.exists() {
+                let _ = fs::remove_file(path);
+            }
+        }
         fs::rename(&tmp, path).map_err(|e| {
             TermBaseError::new(
                 ErrorCode::StorageError,
@@ -410,7 +416,7 @@ impl SshClient {
             ..client::Config::default()
         });
         let addr = format!("{}:{}", params.host, params.port);
-        let connect_fut = client::connect(cfg, addr, handler);
+        let connect_fut = Box::pin(client::connect(cfg, addr, handler));
         let mut handle = tokio::time::timeout(params.timeout, connect_fut)
             .await
             .map_err(|_| {
@@ -467,21 +473,23 @@ impl SshClient {
             ..client::Config::default()
         });
         let stream = channel.into_stream();
-        let mut handle =
-            tokio::time::timeout(params.timeout, client::connect_stream(cfg, stream, handler))
-                .await
-                .map_err(|_| {
-                    TermBaseError::new(
-                        ErrorCode::TransportError,
-                        "ProxyJump SSH connection timed out",
-                    )
-                })?
-                .map_err(|e| {
-                    TermBaseError::new(
-                        ErrorCode::TransportError,
-                        format!("ProxyJump SSH handshake failed: {e}"),
-                    )
-                })?;
+        let mut handle = tokio::time::timeout(
+            params.timeout,
+            Box::pin(client::connect_stream(cfg, stream, handler)),
+        )
+        .await
+        .map_err(|_| {
+            TermBaseError::new(
+                ErrorCode::TransportError,
+                "ProxyJump SSH connection timed out",
+            )
+        })?
+        .map_err(|e| {
+            TermBaseError::new(
+                ErrorCode::TransportError,
+                format!("ProxyJump SSH handshake failed: {e}"),
+            )
+        })?;
         authenticate_handle(&mut handle, &params).await?;
         let fingerprint = observed.lock().await.clone();
         Ok(Self {

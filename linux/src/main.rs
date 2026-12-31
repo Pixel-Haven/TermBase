@@ -851,6 +851,7 @@ fn launch_gtk_app() -> ExitCode {
             let open_term_tab_slot = Rc::clone(&open_term_tab_slot);
             let last_rdp_host = Rc::clone(&last_rdp_host);
             let rdp_nla_override = Rc::clone(&rdp_nla_override);
+            let sync_slot_h = Rc::clone(&cloud_sync_slot);
             Rc::new(move |filter: &str| {
                 while let Some(child) = breadcrumb_bar.first_child() {
                     breadcrumb_bar.remove(&child);
@@ -889,6 +890,7 @@ fn launch_gtk_app() -> ExitCode {
                         );
                         let st_d = Rc::clone(&state);
                         let r_ref = Rc::clone(&self_ref);
+                        let sync_d = Rc::clone(&sync_slot_h);
                         drop.connect_drop(move |target, val, _, _| {
                             let Ok(payload) = val.get::<String>() else {
                                 return false;
@@ -908,6 +910,9 @@ fn launch_gtk_app() -> ExitCode {
                             }
                             if let Some(f) = r_ref.borrow().as_ref() {
                                 f("");
+                            }
+                            if let Some(s) = sync_d.borrow().as_ref() {
+                                s();
                             }
                             true
                         });
@@ -952,10 +957,12 @@ fn launch_gtk_app() -> ExitCode {
                         .count();
                     let gcard = gtk4::Button::new();
                     gcard.add_css_class("tb-group-card");
-                    gcard.set_width_request(220);
+                    gcard.set_width_request(280);
                     let inner = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
                     let title = gtk4::Label::new(Some(&format!("📁  {}", grp.name)));
                     title.set_xalign(0.0);
+                    title.set_wrap(true);
+                    title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
                     let sub = gtk4::Label::new(Some(&format!(
                         "{count} {}",
                         if count == 1 { "host" } else { "hosts" }
@@ -984,6 +991,7 @@ fn launch_gtk_app() -> ExitCode {
                         let st_d = Rc::clone(&state);
                         let target_gid = grp.id.clone();
                         let r_ref = Rc::clone(&self_ref);
+                        let sync_d = Rc::clone(&sync_slot_h);
                         drop.connect_drop(move |target, val, _, _| {
                             let Ok(payload) = val.get::<String>() else {
                                 return false;
@@ -1007,6 +1015,9 @@ fn launch_gtk_app() -> ExitCode {
                             if let Some(f) = r_ref.borrow().as_ref() {
                                 f("");
                             }
+                            if let Some(s) = sync_d.borrow().as_ref() {
+                                s();
+                            }
                             true
                         });
                         gcard.add_controller(drop);
@@ -1020,6 +1031,7 @@ fn launch_gtk_app() -> ExitCode {
                         let gid_c = grp.id.clone();
                         let host_btn_trigger = new_host_b.clone();
                         let folder_btn_trigger = new_group_b.clone();
+                        let sync_gm = Rc::clone(&sync_slot_h);
                         gctx.connect_pressed(move |g, _, x, y| {
                             g.set_state(gtk4::EventSequenceState::Claimed);
                             let pop = gtk4::Popover::new();
@@ -1082,12 +1094,16 @@ fn launch_gtk_app() -> ExitCode {
                                 let p_ref = pop.clone();
                                 let st_c = Rc::clone(&st_m);
                                 let r_c = Rc::clone(&r_ref);
+                                let sync_c = Rc::clone(&sync_gm);
                                 let gid_v = gid_c.clone();
                                 del_b.connect_clicked(move |_| {
                                     p_ref.popdown();
                                     let _ = st_c.borrow_mut().delete_group(&gid_v);
                                     if let Some(f) = r_c.borrow().as_ref() {
                                         f("");
+                                    }
+                                    if let Some(s) = sync_c.borrow().as_ref() {
+                                        s();
                                     }
                                 });
                             }
@@ -1150,7 +1166,7 @@ fn launch_gtk_app() -> ExitCode {
 
                     let card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
                     card.add_css_class("tb-card");
-                    card.set_width_request(250);
+                    card.set_width_request(320);
 
                     let drag_src = gtk4::DragSource::new();
                     drag_src.set_actions(gtk4::gdk::DragAction::MOVE | gtk4::gdk::DragAction::COPY);
@@ -1168,9 +1184,12 @@ fn launch_gtk_app() -> ExitCode {
                     let title = gtk4::Label::new(Some(&host.label));
                     title.set_hexpand(true);
                     title.set_xalign(0.0);
+                    title.set_wrap(true);
+                    title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
                     let badge = gtk4::Label::new(Some(
                         &format!("{:?}", host.environment).to_uppercase(),
                     ));
+                    badge.set_valign(gtk4::Align::Start);
                     badge.add_css_class(match host.environment {
                         EnvironmentTier::Production => "tb-badge-prod",
                         EnvironmentTier::Staging => "tb-badge-stg",
@@ -1186,6 +1205,8 @@ fn launch_gtk_app() -> ExitCode {
                         host.address
                     )));
                     addr_lbl.set_xalign(0.0);
+                    addr_lbl.set_wrap(true);
+                    addr_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
                     addr_lbl.add_css_class("tb-muted");
 
                     let bottom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -1249,6 +1270,7 @@ fn launch_gtk_app() -> ExitCode {
                     {
                         let st_dup = Rc::clone(&state);
                         let r_ref = Rc::clone(&self_ref);
+                        let sync_d = Rc::clone(&sync_slot_h);
                         let hid = host.id.clone();
                         dup_btn.connect_clicked(move |_| {
                             let _ = st_dup
@@ -1256,6 +1278,9 @@ fn launch_gtk_app() -> ExitCode {
                                 .duplicate_host(&hid, DuplicateTargetGroup::SameGroup);
                             if let Some(f) = r_ref.borrow().as_ref() {
                                 f("");
+                            }
+                            if let Some(s) = sync_d.borrow().as_ref() {
+                                s();
                             }
                         });
                     }
@@ -1266,11 +1291,15 @@ fn launch_gtk_app() -> ExitCode {
                     {
                         let st_del = Rc::clone(&state);
                         let r_ref = Rc::clone(&self_ref);
+                        let sync_d = Rc::clone(&sync_slot_h);
                         let hid = host.id.clone();
                         del_btn.connect_clicked(move |_| {
                             let _ = st_del.borrow_mut().delete_host(&hid);
                             if let Some(f) = r_ref.borrow().as_ref() {
                                 f("");
+                            }
+                            if let Some(s) = sync_d.borrow().as_ref() {
+                                s();
                             }
                         });
                     }
@@ -1353,6 +1382,7 @@ fn launch_gtk_app() -> ExitCode {
                         let hid = host.id.clone();
                         let conn_b = connect_btn.clone();
                         let grps_snap = all_groups_snapshot.clone();
+                        let sync_hm = Rc::clone(&sync_slot_h);
                         hctx.connect_pressed(move |g, _, x, y| {
                             g.set_state(gtk4::EventSequenceState::Claimed);
                             let pop = gtk4::Popover::new();
@@ -1380,6 +1410,7 @@ fn launch_gtk_app() -> ExitCode {
                                 let p_ref = pop.clone();
                                 let st_c = Rc::clone(&st_m);
                                 let r_c = Rc::clone(&r_ref);
+                                let sync_c = Rc::clone(&sync_hm);
                                 let id_v = hid.clone();
                                 b_dup.connect_clicked(move |_| {
                                     p_ref.popdown();
@@ -1388,6 +1419,9 @@ fn launch_gtk_app() -> ExitCode {
                                         .duplicate_host(&id_v, DuplicateTargetGroup::SameGroup);
                                     if let Some(f) = r_c.borrow().as_ref() {
                                         f("");
+                                    }
+                                    if let Some(s) = sync_c.borrow().as_ref() {
+                                        s();
                                     }
                                 });
                             }
@@ -1399,12 +1433,16 @@ fn launch_gtk_app() -> ExitCode {
                                 let p_ref = pop.clone();
                                 let st_c = Rc::clone(&st_m);
                                 let r_c = Rc::clone(&r_ref);
+                                let sync_c = Rc::clone(&sync_hm);
                                 let id_v = hid.clone();
                                 b_root.connect_clicked(move |_| {
                                     p_ref.popdown();
                                     let _ = st_c.borrow_mut().move_host(&id_v, None);
                                     if let Some(f) = r_c.borrow().as_ref() {
                                         f("");
+                                    }
+                                    if let Some(s) = sync_c.borrow().as_ref() {
+                                        s();
                                     }
                                 });
                             }
@@ -1417,6 +1455,7 @@ fn launch_gtk_app() -> ExitCode {
                                     let p_ref = pop.clone();
                                     let st_c = Rc::clone(&st_m);
                                     let r_c = Rc::clone(&r_ref);
+                                    let sync_c = Rc::clone(&sync_hm);
                                     let id_v = hid.clone();
                                     let gv = gid.clone();
                                     b_mv.connect_clicked(move |_| {
@@ -1424,6 +1463,9 @@ fn launch_gtk_app() -> ExitCode {
                                         let _ = st_c.borrow_mut().move_host(&id_v, Some(gv.clone()));
                                         if let Some(f) = r_c.borrow().as_ref() {
                                             f("");
+                                        }
+                                        if let Some(s) = sync_c.borrow().as_ref() {
+                                            s();
                                         }
                                     });
                                 }
@@ -1436,12 +1478,16 @@ fn launch_gtk_app() -> ExitCode {
                                 let p_ref = pop.clone();
                                 let st_c = Rc::clone(&st_m);
                                 let r_c = Rc::clone(&r_ref);
+                                let sync_c = Rc::clone(&sync_hm);
                                 let id_v = hid.clone();
                                 b_del.connect_clicked(move |_| {
                                     p_ref.popdown();
                                     let _ = st_c.borrow_mut().delete_host(&id_v);
                                     if let Some(f) = r_c.borrow().as_ref() {
                                         f("");
+                                    }
+                                    if let Some(s) = sync_c.borrow().as_ref() {
+                                        s();
                                     }
                                 });
                             }
@@ -1472,10 +1518,10 @@ fn launch_gtk_app() -> ExitCode {
         *render_hosts.borrow_mut() = Some(Rc::clone(&render_hosts_fn));
         render_hosts_fn("");
 
-        // Left Sidebar Rail (228px pure neutral, ON by default, Team/Org Switcher + User/Login/SignUp pinned at bottom)
+        // Left Sidebar Rail (248px pure neutral, ON by default, Team/Org Switcher + User/Login/SignUp pinned at bottom)
         let sidebar = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         sidebar.add_css_class("tb-sidebar");
-        sidebar.set_width_request(228);
+        sidebar.set_width_request(248);
 
         let brand_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         brand_row.set_valign(gtk4::Align::Center);
@@ -1733,7 +1779,8 @@ fn launch_gtk_app() -> ExitCode {
         let user_lbl = gtk4::Label::new(Some(&user_status_text));
         user_lbl.set_xalign(0.0);
         user_lbl.set_hexpand(true);
-        user_lbl.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        user_lbl.set_wrap(true);
+        user_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         let sync_now_btn = gtk4::Button::from_icon_name("view-refresh-symbolic");
         sync_now_btn.add_css_class("tb-nav-btn");
         sync_now_btn.set_tooltip_text(Some("Sync Vaults Now"));
@@ -1747,6 +1794,8 @@ fn launch_gtk_app() -> ExitCode {
         }));
         user_sub_lbl.add_css_class("tb-muted");
         user_sub_lbl.set_xalign(0.0);
+        user_sub_lbl.set_wrap(true);
+        user_sub_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         user_card.append(&user_hdr);
         user_card.append(&user_sub_lbl);
         let auth_btn_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -2577,6 +2626,7 @@ fn launch_gtk_app() -> ExitCode {
             let rend_ed = Rc::clone(&render_hosts_fn);
             let kc_ed = Rc::clone(&render_keychain);
             let open_t_ed = Rc::clone(&open_term_tab_slot);
+            let sync_ed = Rc::clone(&cloud_sync_slot);
             Rc::new(move |existing: Option<Host>, default_proto: Protocol| {
                 let is_edit = existing.is_some();
                 let dlg = adw::AlertDialog::new(
@@ -2884,6 +2934,7 @@ fn launch_gtk_app() -> ExitCode {
                 let rend_c = Rc::clone(&rend_ed);
                 let kc_c = Rc::clone(&kc_ed);
                 let open_c = Rc::clone(&open_t_ed);
+                let sync_c = Rc::clone(&sync_ed);
                 dlg.connect_response(None, move |_, resp| {
                     if resp != "save" && resp != "connect" {
                         return;
@@ -2962,7 +3013,12 @@ fn launch_gtk_app() -> ExitCode {
                             |(sc, _)| sc.clone(),
                         );
                     let hid = existing.as_ref().map_or_else(
-                        || format!("host-{}", st.doc.hosts.len() + 1),
+                        || {
+                            let nanos = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_nanos());
+                            format!("host-{nanos:x}-{}", st.doc.hosts.len() + 1)
+                        },
                         |h| h.id.clone(),
                     );
                     let host = Host {
@@ -3010,6 +3066,9 @@ fn launch_gtk_app() -> ExitCode {
                     rend_c("");
                     if let Some(f) = kc_c.borrow().as_ref() {
                         f();
+                    }
+                    if let Some(s) = sync_c.borrow().as_ref() {
+                        s();
                     }
                     if resp == "connect" && host_for_connect.protocol != Protocol::Rdp
                         && let Some(f) = open_c.borrow().as_ref()
@@ -6463,15 +6522,23 @@ fn launch_gtk_app() -> ExitCode {
             let rs_fn = Rc::clone(&render_snippets);
             let rw_fn = Rc::clone(&render_workspaces);
             let toast_s = Rc::clone(&show_toast);
+            let sync_self = Rc::clone(&cloud_sync_slot);
             Rc::new(move || {
-                let (origin, token_opt, refresh_opt, vpath, local_doc) = {
-                    let st = st_s.borrow();
+                let (origin, token_opt, refresh_opt, vpath, local_doc, dirty_snap) = {
+                    let mut st = st_s.borrow_mut();
+                    if st.sync_in_flight {
+                        return;
+                    }
+                    if st.access_token.is_some() {
+                        st.sync_in_flight = true;
+                    }
                     (
                         st.server_origin.clone(),
                         st.access_token.clone(),
                         st.refresh_token.clone(),
                         st.vault_path.clone(),
                         st.doc.clone(),
+                        st.snapshot_sync_dirty(),
                     )
                 };
                 let Some(tok) = token_opt else {
@@ -6479,6 +6546,7 @@ fn launch_gtk_app() -> ExitCode {
                     sn_btn.set_visible(false);
                     return;
                 };
+                let snap_edit_gen = dirty_snap.edit_gen;
                 so_btn.set_visible(true);
                 sn_btn.set_visible(true);
                 u_sub.set_text("Syncing servers, orgs & vaults…");
@@ -6493,6 +6561,7 @@ fn launch_gtk_app() -> ExitCode {
                                 refresh_opt.as_deref(),
                                 &vpath,
                                 local_doc,
+                                dirty_snap,
                             ))
                             .map_err(|e| {
                                 let expired = e.code == tb_core::ErrorCode::AuthFailed;
@@ -6515,6 +6584,7 @@ fn launch_gtk_app() -> ExitCode {
                 let rs_refresh = Rc::clone(&rs_fn);
                 let rw_refresh = Rc::clone(&rw_fn);
                 let toast_c = Rc::clone(&toast_s);
+                let sync_followup = Rc::clone(&sync_self);
                 gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
                     match rx.try_recv() {
                         Ok(Ok(snap)) => {
@@ -6525,7 +6595,12 @@ fn launch_gtk_app() -> ExitCode {
                             let email_disp = snap.email.clone();
                             let up = snap.pushed_count;
                             let down = snap.pulled_count;
-                            state_apply.borrow_mut().apply_cloud_snapshot(snap);
+                            let needs_followup = {
+                                let mut st = state_apply.borrow_mut();
+                                st.apply_cloud_snapshot(snap);
+                                st.sync_in_flight = false;
+                                st.dirty_sync.edit_gen > snap_edit_gen
+                            };
                             email_label.set_text(&email_disp);
                             let srv_note = if unreach_cnt > 0 {
                                 format!(" · {unreach_cnt} private/offline")
@@ -6554,11 +6629,20 @@ fn launch_gtk_app() -> ExitCode {
                             if let Some(f) = rw_refresh.borrow().as_ref() {
                                 f();
                             }
+                            if needs_followup && let Some(s) = sync_followup.borrow().as_ref() {
+                                s();
+                            }
                             gtk4::glib::ControlFlow::Break
                         }
                         Ok(Err((expired, err))) => {
+                            {
+                                let mut st = state_apply.borrow_mut();
+                                st.sync_in_flight = false;
+                                if expired {
+                                    st.sync_session_expired = true;
+                                }
+                            }
                             if expired {
-                                state_apply.borrow_mut().sync_session_expired = true;
                                 sync_subtitle.set_text("Session expired · Sign in again");
                                 toast_c("Session expired — click Sign In to resume sync");
                             } else {
@@ -6570,6 +6654,7 @@ fn launch_gtk_app() -> ExitCode {
                             gtk4::glib::ControlFlow::Continue
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            state_apply.borrow_mut().sync_in_flight = false;
                             gtk4::glib::ControlFlow::Break
                         }
                     }
@@ -8098,7 +8183,100 @@ mod tests {
         assert!(wb.move_host(&copied.id, None).unwrap());
 
         let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(tmp.with_file_name("sync_dirty.json"));
+        let _ = std::fs::remove_file(tmp.with_file_name("cloud_cache.json"));
         let _ = std::fs::remove_file(tb_storage::secret_vault_path(&tmp));
         let _ = std::fs::remove_file(tb_storage::secret_master_key_path(&tmp));
+    }
+
+    #[test]
+    fn duplicate_then_edit_and_delete_protects_local_changes_from_stale_pulls() {
+        let dir = std::env::temp_dir().join("termbase-linux-dirty-sync-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join("vault.json");
+        let mut wb = LinuxWorkbenchState::load(tmp.clone());
+
+        let orig = tb_core::Host {
+            id: "host-orig-1".to_owned(),
+            vault_id: "personal".to_owned(),
+            group_id: None,
+            label: "AWS - ORYZON".to_owned(),
+            protocol: tb_core::Protocol::Ssh,
+            address: "54.151.198.23".to_owned(),
+            port: Some(22),
+            username: Some("ubuntu".to_owned()),
+            keychain_item_id: None,
+            environment: EnvironmentTier::Production,
+            safe_mode: Some(SafeModeLevel::Guarded),
+            ai_policy: None,
+            jump_chain: Vec::new(),
+            agent_forwarding: false,
+            startup_snippet_id: None,
+            pre_connect_hook: None,
+            post_disconnect_hook: None,
+            serial: None,
+            rdp: None,
+            keepalive_seconds: Some(30),
+            tags: Vec::new(),
+            favorite: false,
+            notes: None,
+        };
+        wb.upsert_host(orig, None, None).unwrap();
+
+        let copied = wb
+            .duplicate_host("host-orig-1", state::DuplicateTargetGroup::SameGroup)
+            .unwrap()
+            .unwrap();
+        let mut edited = copied.clone();
+        edited.label = "AWS - ORYZON STAGING".to_owned();
+        edited.address = "10.99.0.12".to_owned();
+        wb.upsert_host(edited.clone(), None, None).unwrap();
+
+        let host_key = format!("host|{}", edited.id);
+        assert!(wb.dirty_sync.dirty_keys.contains_key(&host_key));
+        let reloaded = LinuxWorkbenchState::load(tmp);
+        assert!(reloaded.dirty_sync.dirty_keys.contains_key(&host_key));
+
+        // Stale server pull MUST NOT revert locally dirty edited duplicate
+        let mut stale_host = copied;
+        stale_host.label = "AWS - ORYZON Copy".to_owned();
+        stale_host.address = "54.151.198.23".to_owned();
+        let dirty_snap_before = wb.snapshot_sync_dirty();
+        wb.apply_cloud_snapshot(state::CloudWorkspaceSnapshot {
+            email: "dev@example.com".to_owned(),
+            display_name: "Dev".to_owned(),
+            linked_servers: Vec::new(),
+            orgs: Vec::new(),
+            teams: Vec::new(),
+            scopes: Vec::new(),
+            invitations: Vec::new(),
+            pulled_groups: Vec::new(),
+            pulled_hosts: vec![stale_host],
+            pulled_keychain: Vec::new(),
+            pulled_tunnels: Vec::new(),
+            pulled_snippets: Vec::new(),
+            pulled_workspaces: Vec::new(),
+            deleted_remote_keys: Vec::new(),
+            pushed_dirty_keys: Vec::new(),
+            pushed_delete_keys: Vec::new(),
+            dirty_snapshot: dirty_snap_before,
+            pushed_count: 0,
+            pulled_count: 1,
+            rotated_access_token: None,
+            rotated_refresh_token: None,
+            rotated_linked_tokens: Vec::new(),
+            unreachable_server_ids: Vec::new(),
+        });
+        let after_pull = wb.doc.hosts.iter().find(|h| h.id == edited.id).unwrap();
+        assert_eq!(after_pull.label, "AWS - ORYZON STAGING");
+        assert_eq!(after_pull.address, "10.99.0.12");
+
+        // Deleting a host records a pending delete so cloud sync propagates op="delete"
+        wb.delete_host(&edited.id).unwrap();
+        assert!(wb.dirty_sync.pending_deletes.contains_key(&host_key));
+        assert!(!wb.dirty_sync.dirty_keys.contains_key(&host_key));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

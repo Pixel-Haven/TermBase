@@ -261,11 +261,11 @@ public struct MobileRootView: View {
                     Text(host.label)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(p.text.swiftUIColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                     Text("\(host.protocolKind.badgeCode) · \(host.address)\(portText)")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(p.muted.swiftUIColor)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(11)

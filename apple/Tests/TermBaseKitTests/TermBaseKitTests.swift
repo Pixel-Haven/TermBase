@@ -471,3 +471,35 @@ import Testing
     ))
     #expect(decrypted == pem)
 }
+
+@MainActor
+@Test func duplicateThenEditAndDeleteTracksDirtySyncStateAcrossRestarts() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("termbase-dirty-sync-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let vpath = dir.appendingPathComponent("vault.json").path
+
+    let st = TermBaseAppState(vaultPath: vpath)
+    let orig = SavedHost(id: "h-orig", vaultId: "personal", label: "AWS - ORYZON", username: "ubuntu", address: "54.151.198.23", port: 22)
+    st.upsertHost(orig)
+    #expect(st.isRecordLocallyDirty(kind: "host", id: "h-orig"))
+
+    let dup = try #require(st.duplicateHost("h-orig"))
+    #expect(st.isRecordLocallyDirty(kind: "host", id: dup.id))
+
+    var edited = dup
+    edited.label = "AWS - TORQUE"
+    edited.address = "18.142.178.219"
+    st.upsertHost(edited)
+    #expect(st.isRecordLocallyDirty(kind: "host", id: dup.id))
+    #expect(st.hosts.first(where: { $0.id == dup.id })?.label == "AWS - TORQUE")
+
+    // Reloading state from disk preserves dirty marker so next sync pushes edited label instead of reverting
+    let reloaded = TermBaseAppState(vaultPath: vpath)
+    #expect(reloaded.isRecordLocallyDirty(kind: "host", id: dup.id))
+    #expect(reloaded.hosts.first(where: { $0.id == dup.id })?.label == "AWS - TORQUE")
+
+    // Deleting a host marks it pending delete so server deletion propagates instead of resurrecting
+    reloaded.deleteHost(id: dup.id)
+    #expect(reloaded.isRecordPendingDelete(kind: "host", id: dup.id))
+    #expect(!reloaded.isRecordLocallyDirty(kind: "host", id: dup.id))
+}

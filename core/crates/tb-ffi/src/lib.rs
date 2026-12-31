@@ -41,8 +41,14 @@ pub const TERM_CELL_BYTE_SIZE: usize = std::mem::size_of::<TermCell>();
 
 fn shared_runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RT: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
-    RT.get_or_init(|| tokio::runtime::Runtime::new().ok())
-        .as_ref()
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(8 * 1024 * 1024)
+            .build()
+            .ok()
+    })
+    .as_ref()
 }
 
 fn c_str_to_rust(ptr: *const c_char) -> Option<String> {
@@ -210,6 +216,42 @@ pub unsafe extern "C" fn tb_term_lock_frame(handle: *mut TbTermHandle) -> TbTerm
 pub unsafe extern "C" fn tb_term_unlock_frame(lease: TbTermFrameLease) {
     if !lease.guard_ptr.is_null() {
         unsafe { drop(Box::from_raw(lease.guard_ptr)) };
+    }
+}
+
+/// Pointer-out variant of [`tb_term_lock_frame`] avoiding struct-by-value ABI edge cases on Windows.
+///
+/// # Safety
+/// `handle` must remain alive until [`tb_term_unlock_frame_ptr`] is called; `out_lease` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_term_lock_frame_out(
+    handle: *mut TbTermHandle,
+    out_lease: *mut TbTermFrameLease,
+) -> i32 {
+    if out_lease.is_null() {
+        return -1;
+    }
+    let lease = unsafe { tb_term_lock_frame(handle) };
+    let ok = !lease.cells.is_null() && lease.cols > 0 && lease.rows > 0;
+    unsafe { out_lease.write(lease) };
+    if ok { 0 } else { -1 }
+}
+
+/// Pointer variant of [`tb_term_unlock_frame`] zeroing `guard_ptr` to prevent double-free.
+///
+/// # Safety
+/// `lease` must point to a [`TbTermFrameLease`] acquired from [`tb_term_lock_frame_out`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_term_unlock_frame_ptr(lease: *mut TbTermFrameLease) {
+    if lease.is_null() {
+        return;
+    }
+    let guard_ptr = unsafe { (*lease).guard_ptr };
+    if !guard_ptr.is_null() {
+        unsafe {
+            (*lease).guard_ptr = ptr::null_mut();
+            drop(Box::from_raw(guard_ptr));
+        }
     }
 }
 
@@ -1646,11 +1688,13 @@ pub unsafe extern "C" fn tb_ssh_session_open(
     let closed_bg = Arc::clone(&closed);
     let fp_bg = Arc::clone(&fingerprint);
     let err_bg = Arc::clone(&last_error);
+    let closed_mon = Arc::clone(&closed);
+    let err_mon = Arc::clone(&last_error);
     let kh_path = default_vault_path().with_file_name("known_hosts.json");
     let c_cols = u32::from(cols.max(1));
     let c_rows = u32::from(rows.max(1));
 
-    rt.spawn(run_ssh_session_loop(
+    let jh = rt.spawn(Box::pin(run_ssh_session_loop(
         host,
         if port == 0 { 22 } else { port },
         user,
@@ -1663,7 +1707,17 @@ pub unsafe extern "C" fn tb_ssh_session_open(
         closed_bg,
         fp_bg,
         err_bg,
-    ));
+    )));
+    rt.spawn(async move {
+        if let Err(join_err) = jh.await {
+            if let Ok(mut g) = err_mon.lock()
+                && g.is_none()
+            {
+                *g = Some(format!("SSH session worker terminated: {join_err}"));
+            }
+            closed_mon.store(true, Ordering::Release);
+        }
+    });
 
     Box::into_raw(Box::new(TbSshSessionHandle {
         tx,
@@ -2742,8 +2796,45 @@ mod tests {
             assert_eq!(lease.rows, 24);
             assert_eq!((*lease.cells).codepoint, 'H' as u32);
             tb_term_unlock_frame(lease);
+
+            let mut out_lease = empty_lease();
+            assert_eq!(tb_term_lock_frame_out(term, &raw mut out_lease), 0);
+            assert_eq!(out_lease.cols, 80);
+            assert_eq!(out_lease.rows, 24);
+            assert_eq!((*out_lease.cells).codepoint, 'H' as u32);
+            tb_term_unlock_frame_ptr(&raw mut out_lease);
+            assert!(out_lease.guard_ptr.is_null());
+
             tb_term_free(term);
         }
+
+        // Verify tb_ssh_session_open handles closed/unreachable local port cleanly without crashing
+        let host = CString::new("127.0.0.1").unwrap();
+        let user = CString::new("termbase-test").unwrap();
+        let ssh_handle = unsafe {
+            tb_ssh_session_open(
+                host.as_ptr(),
+                1,
+                user.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                80,
+                24,
+            )
+        };
+        assert!(!ssh_handle.is_null());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while unsafe { tb_ssh_session_is_closed(ssh_handle) } == 0
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let status_ptr = unsafe { tb_ssh_session_status_json(ssh_handle) };
+        assert!(!status_ptr.is_null());
+        let status_json = unsafe { CStr::from_ptr(status_ptr).to_str().unwrap().to_owned() };
+        unsafe { tb_string_free(status_ptr) };
+        assert!(status_json.contains("\"closed\":true"));
+        unsafe { tb_ssh_session_free(ssh_handle) };
 
         let cmd = CString::new("rm -rf /var/lib/postgresql").unwrap();
         unsafe {

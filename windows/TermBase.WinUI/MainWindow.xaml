@@ -90,7 +90,7 @@
     <!-- Main Workbench Body (Persistent 228px Side Panel ON by default) -->
     <Grid Grid.Row="2">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition x:Name="SidebarColumn" Width="228" />
+        <ColumnDefinition x:Name="SidebarColumn" Width="248" />
         <ColumnDefinition Width="*" />
       </Grid.ColumnDefinitions>
 
@@ -189,8 +189,8 @@
                     <ColumnDefinition Width="Auto" />
                   </Grid.ColumnDefinitions>
                   <StackPanel Grid.Column="0" Spacing="1">
-                    <TextBlock x:Name="SidebarAccountTitle" Text="Not signed in" Foreground="#E5E5E5" FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="SyncBadgeText" Text="Local Vault" Foreground="#8E8E8E" FontSize="10.5" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="SidebarAccountTitle" Text="Not signed in" Foreground="#E5E5E5" FontSize="11.5" FontWeight="SemiBold" TextWrapping="WrapWholeWords" />
+                    <TextBlock x:Name="SyncBadgeText" Text="Local Vault" Foreground="#8E8E8E" FontSize="10.5" TextWrapping="WrapWholeWords" />
                   </StackPanel>
                   <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                     <Button x:Name="SidebarSyncNowBtn" Visibility="Collapsed" Click="OnSyncNowClick" ToolTipService.ToolTip="Sync Vaults Now (Ctrl+Shift+S)" Background="Transparent" Foreground="#22C55E" Width="24" Height="24" Padding="0">

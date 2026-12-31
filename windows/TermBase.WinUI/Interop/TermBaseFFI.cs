@@ -70,6 +70,12 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_term_unlock_frame")]
     public static partial void TermUnlockFrame(TbTermFrameLease lease);
 
+    [LibraryImport(LibName, EntryPoint = "tb_term_lock_frame_out")]
+    public static partial int TermLockFrameOut(nint handle, out TbTermFrameLease outLease);
+
+    [LibraryImport(LibName, EntryPoint = "tb_term_unlock_frame_ptr")]
+    public static partial void TermUnlockFramePtr(ref TbTermFrameLease lease);
+
     [LibraryImport(LibName, EntryPoint = "tb_pty_spawn", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint PtySpawn(string? shellUtf8, ushort cols, ushort rows);
 

@@ -1280,16 +1280,16 @@ public sealed partial class MainWindow
         foreach (var o in _orgs)
         {
             var tag = o.VaultScope;
-            var lbl = string.IsNullOrWhiteSpace(o.ServerLabel) ? $"Org: {o.Name}" : $"Org: {o.Name} ({o.ServerLabel})";
-            vaultCombo.Items.Add(new ComboBoxItem { Content = lbl, Tag = tag });
+            var orgVaultLbl = string.IsNullOrWhiteSpace(o.ServerLabel) ? $"Org: {o.Name}" : $"Org: {o.Name} ({o.ServerLabel})";
+            vaultCombo.Items.Add(new ComboBoxItem { Content = orgVaultLbl, Tag = tag });
             if (tag == curVault) selVault = vIdx;
             vIdx++;
         }
         foreach (var t in _teams)
         {
             var tag = t.VaultScope;
-            var lbl = string.IsNullOrWhiteSpace(t.ServerLabel) ? $"Team: {t.Name}" : $"Team: {t.Name} ({t.ServerLabel})";
-            vaultCombo.Items.Add(new ComboBoxItem { Content = lbl, Tag = tag });
+            var teamVaultLbl = string.IsNullOrWhiteSpace(t.ServerLabel) ? $"Team: {t.Name}" : $"Team: {t.Name} ({t.ServerLabel})";
+            vaultCombo.Items.Add(new ComboBoxItem { Content = teamVaultLbl, Tag = tag });
             if (tag == curVault) selVault = vIdx;
             vIdx++;
         }

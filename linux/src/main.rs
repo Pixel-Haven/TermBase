@@ -6284,8 +6284,9 @@ fn launch_gtk_app() -> ExitCode {
             let org_o = Rc::clone(&render_orgs_page);
             let toast_o = Rc::clone(&show_toast);
             orgs_new_btn.connect_clicked(move |_| {
+                type OrgTarget = (Option<String>, String, String, String, Option<String>);
                 // Collect available target servers: (Option<server_id>, display_label, origin, token, refresh)
-                let targets: Vec<(Option<String>, String, String, String, Option<String>)> = {
+                let targets: Vec<OrgTarget> = {
                     let s = st_o.borrow();
                     let Some(ptok) = s.access_token.clone() else {
                         toast_o("Sign in first to create an organization");

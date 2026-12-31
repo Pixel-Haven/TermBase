@@ -970,13 +970,20 @@ struct HostEditorSheet: View {
             preConnectHook = h.preConnectHook
             postDisconnectHook = h.postDisconnectHook
             selectedKeychainId = h.keychainItemId ?? ""
-            if !selectedKeychainId.isEmpty {
+            let hasValidKeychainRef = !selectedKeychainId.isEmpty
+                && state.keychainItems.contains(where: { $0.id == selectedKeychainId })
+            if hasValidKeychainRef {
+                // Keep the shared Keychain reference selected without copying its secret into
+                // inline password/PEM fields (prevents creating duplicate Keychain entries on save).
                 authMethod = .keychainRef
-            }
-            if let savedPw = state.hostPassword(for: h.id) { password = savedPw }
-            if let savedPem = state.hostKeyPem(for: h.id), !savedPem.isEmpty {
-                keyPem = savedPem
-                authMethod = .privateKey
+                password = ""
+                keyPem = ""
+            } else {
+                if let savedPw = state.hostPassword(for: h.id) { password = savedPw }
+                if let savedPem = state.hostKeyPem(for: h.id), !savedPem.isEmpty {
+                    keyPem = savedPem
+                    authMethod = .privateKey
+                }
             }
             if let r = h.rdpConfig {
                 rdpDomain = r.domain
@@ -1116,7 +1123,9 @@ struct HostEditorSheet: View {
                 )
                 : nil
         )
-        state.upsertHost(host, password: password.isEmpty ? nil : password, keyPem: keyPem.isEmpty ? nil : keyPem)
+        let passToSave: String? = (authMethod == .password && !password.isEmpty) ? password : nil
+        let pemToSave: String? = (authMethod == .privateKey && !keyPem.isEmpty) ? keyPem : nil
+        state.upsertHost(host, password: passToSave, keyPem: pemToSave)
         dismiss()
         if connectImmediately {
             state.openHostTab(host)
@@ -1274,6 +1283,10 @@ struct CommandPaletteSheet: View {
                     }
                     TBPaletteRow(title: "AI Shell Composer", subtitle: "Generate safe shell commands from natural language", icon: "sparkles", shortcut: "⌘⇧K", accent: Color(red: 0xA7 / 255.0, green: 0x8B / 255.0, blue: 0xFA / 255.0), palette: p) {
                         state.aiComposerVisible = true
+                        dismiss()
+                    }
+                    TBPaletteRow(title: "AI Agents & MCP Server…", subtitle: "Connect Claude, Cursor, Antigravity, Codex (Never Keychain)", icon: "point.3.connected.trianglepath.dotted", shortcut: nil, accent: p.brandEmerald.swiftUIColor, palette: p) {
+                        state.mcpSheetVisible = true
                         dismiss()
                     }
                     TBPaletteRow(title: "Toggle Side Panel", subtitle: "Show or hide vaults navigation", icon: "sidebar.left", shortcut: "⌘B", palette: p) {
@@ -3067,6 +3080,218 @@ struct GroupEditorSheet: View {
         )
         state.upsertGroup(group)
         dismiss()
+    }
+}
+
+// MARK: - AI Agents & Local MCP Server Setup Sheet (Zero Keychain Access)
+
+struct McpServerSheet: View {
+    enum ClientPreset: String, CaseIterable, Identifiable {
+        case claudeCode = "Claude Code"
+        case claudeDesktop = "Claude Desktop"
+        case cursor = "Cursor"
+        case antigravity = "Antigravity"
+        case codex = "Codex"
+        case vsCode = "VS Code"
+
+        var id: String { rawValue }
+
+        var configPathHint: String {
+            switch self {
+            case .claudeCode: "Run in your terminal (registers globally for Claude Code)"
+            case .claudeDesktop: "~/Library/Application Support/Claude/claude_desktop_config.json"
+            case .cursor: "~/.cursor/mcp.json"
+            case .antigravity: "~/.gemini/antigravity/mcp_config.json"
+            case .codex: "~/.codex/config.toml"
+            case .vsCode: ".vscode/mcp.json"
+            }
+        }
+    }
+
+    @Bindable var state: TermBaseAppState
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedClient: ClientPreset = .claudeCode
+    @State private var allowMutating = false
+    @State private var copied = false
+
+    private var resolvedCliPath: String {
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/termbase").path
+        if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
+        let installed = "/Applications/TermBase.app/Contents/MacOS/termbase"
+        if FileManager.default.isExecutableFile(atPath: installed) { return installed }
+        if FileManager.default.isExecutableFile(atPath: "/usr/local/bin/termbase") { return "/usr/local/bin/termbase" }
+        return installed
+    }
+
+    private var mcpArgs: [String] {
+        allowMutating ? ["mcp", "serve", "--allow-mutating"] : ["mcp", "serve"]
+    }
+
+    private var configSnippet: String {
+        let bin = resolvedCliPath
+        let argsJson = mcpArgs.map { "\"\($0)\"" }.joined(separator: ", ")
+        switch selectedClient {
+        case .claudeCode:
+            return "claude mcp add termbase -- \"\(bin)\" \(mcpArgs.joined(separator: " "))"
+        case .codex:
+            return """
+            [mcp_servers.termbase]
+            command = "\(bin)"
+            args = [\(argsJson)]
+            """
+        case .vsCode:
+            return """
+            {
+              "servers": {
+                "termbase": {
+                  "type": "stdio",
+                  "command": "\(bin)",
+                  "args": [\(argsJson)]
+                }
+              }
+            }
+            """
+        case .claudeDesktop, .cursor, .antigravity:
+            return """
+            {
+              "mcpServers": {
+                "termbase": {
+                  "command": "\(bin)",
+                  "args": [\(argsJson)]
+                }
+              }
+            }
+            """
+        }
+    }
+
+    var body: some View {
+        let p = state.palette
+        let emerald = p.brandEmerald.swiftUIColor
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(emerald)
+                    .frame(width: 34, height: 34)
+                    .background(emerald.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("AI Agents & MCP Server")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("Let any MCP-compatible AI agent use your TermBase vaults, hosts, SSH, and SFTP.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(emerald)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Zero Keychain Access — Enforced in Core")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("Keychain entries, SSH private keys, passwords, passphrases, and OAuth tokens are NEVER exposed to MCP clients. Remote SSH & SFTP commands authenticate transparently inside TermBase's local process and are gated by Production Safe Mode.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(emerald.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(emerald.opacity(0.35), lineWidth: 1))
+
+            HStack(spacing: 6) {
+                ForEach(ClientPreset.allCases) { preset in
+                    let active = selectedClient == preset
+                    Button {
+                        selectedClient = preset
+                        copied = false
+                    } label: {
+                        Text(preset.rawValue)
+                            .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? Color.white : p.muted.swiftUIColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(active ? emerald : p.panel.swiftUIColor, in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(active ? emerald : p.border.swiftUIColor, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Toggle(isOn: $allowMutating) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Allow non-destructive mutating commands (--allow-mutating)")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.text.swiftUIColor)
+                    Text("Off by default (read-only diagnostics). Even when enabled, destructive commands remain blocked and Production requires explicit confirmation.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                }
+            }
+            .toggleStyle(.checkbox)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(selectedClient.configPathHint)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(p.muted.swiftUIColor)
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(configSnippet, forType: .string)
+                        copied = true
+                        state.showToast("Copied \(selectedClient.rawValue) MCP config")
+                    } label: {
+                        Label(copied ? "Copied" : "Copy Config", systemImage: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(emerald)
+                    .controlSize(.small)
+                }
+
+                ScrollView(.horizontal, showsIndicators: true) {
+                    Text(configSnippet)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(p.text.swiftUIColor)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(p.panel.swiftUIColor, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.border.swiftUIColor, lineWidth: 1))
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("AVAILABLE TOOLS (14 · ZERO SECRETS)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                Text("Vaults & Inventory: list_vaults, list_groups, list_hosts, get_host, list_snippets, list_tunnels, list_workspaces, list_known_hosts")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(p.text.swiftUIColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Live Operations: check_safemode, test_connection, ssh_exec, sftp_list, sftp_read, sftp_stat")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(p.text.swiftUIColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Blocked Always: Keychain entries, private keys, passwords, OAuth tokens, hosts with ai_policy=never, destructive commands.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.muted.swiftUIColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(20)
+        .frame(width: 640)
+        .background(p.canvas.swiftUIColor)
     }
 }
 #endif

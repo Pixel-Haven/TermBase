@@ -99,6 +99,16 @@ termbase-cloud bootstrap \
 
       <h2>Suite <code>tb1</code> Zero-Knowledge Security</h2>
       <p>Every credential and private key is sealed client-side with HPKE X25519 + AES-256-GCM + Ed25519 signatures + HKDF-SHA256 before sync pushes signed with RFC 9449 DPoP proofs.</p>
+
+      <h2 id="mcp">Local MCP Server for AI Agents (Zero Keychain Access)</h2>
+      <p>Connect Claude Code, Claude Desktop, Cursor, Antigravity, Codex, or VS Code to your vaults, hosts, snippets, tunnels, workspaces, and Safe-Mode-gated SSH &amp; SFTP tools via <code>termbase mcp serve</code>. Keychain entries, private keys, passwords, and OAuth tokens are strictly never exposed over MCP.</p>
+      <pre class="code-box mono"># Generate client-ready MCP config JSON/TOML/CLI command:
+termbase mcp config --client claude-code
+termbase mcp config --client cursor
+
+# Start stdio JSON-RPC 2.0 MCP server (default read-only diagnostics):
+termbase mcp serve</pre>
+      <p>See the full <a href="https://termbase.app/agents">AI Agents &amp; MCP Server guide</a> or <a href="https://github.com/Pixel-Haven/TermBase/blob/main/docs/MCP.md" target="_blank" rel="noopener noreferrer">docs/MCP.md</a> for all 14 tools, 5 resources, and per-client setup instructions.</p>
     </article>
   </main>
 

@@ -172,6 +172,68 @@ impl SftpClient {
         })
     }
 
+    /// Reads up to `max_bytes` from a remote file without loading unbounded files into memory.
+    /// Returns `(bytes, truncated)`.
+    pub async fn read_head(&self, remote_path: &str, max_bytes: usize) -> Result<(Vec<u8>, bool)> {
+        let cap = max_bytes.clamp(1, REMOTE_STREAM_RING_CAP_BYTES);
+        let mut reader = self.session.open(remote_path).await.map_err(|e| {
+            TermBaseError::new(ErrorCode::TransportError, format!("SFTP open failed: {e}"))
+        })?;
+        let mut out = Vec::with_capacity(cap.min(64 * 1024));
+        let mut buf = [0u8; 8192];
+        let mut truncated = false;
+        while out.len() <= cap {
+            let n = reader.read(&mut buf).await.map_err(|e| {
+                TermBaseError::new(ErrorCode::TransportError, format!("SFTP read failed: {e}"))
+            })?;
+            if n == 0 {
+                break;
+            }
+            let remaining = cap.saturating_sub(out.len());
+            if n > remaining {
+                out.extend_from_slice(&buf[..remaining]);
+                truncated = true;
+                break;
+            }
+            out.extend_from_slice(&buf[..n]);
+            if out.len() == cap {
+                // Probe 1 extra byte to report `truncated` accurately.
+                let mut probe = [0u8; 1];
+                if reader.read(&mut probe).await.unwrap_or(0) > 0 {
+                    truncated = true;
+                }
+                break;
+            }
+        }
+        Ok((out, truncated))
+    }
+
+    /// Retrieves metadata (`stat`) for a single remote path.
+    pub async fn stat(&self, remote_path: &str) -> Result<RemoteEntry> {
+        let attrs = self.session.metadata(remote_path).await.map_err(|e| {
+            TermBaseError::new(ErrorCode::TransportError, format!("SFTP stat failed: {e}"))
+        })?;
+        let name = remote_path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(remote_path)
+            .to_owned();
+        let perms = attrs.permissions.unwrap_or(0);
+        let (mode_octal, mode_symbolic) = format_chmod(perms);
+        Ok(RemoteEntry {
+            name,
+            path: remote_path.to_owned(),
+            is_dir: attrs.is_dir(),
+            size_bytes: attrs.size.unwrap_or(0),
+            permissions: attrs.permissions,
+            mode_octal,
+            mode_symbolic,
+            mtime: attrs.mtime,
+        })
+    }
+
     /// Streams a file directly from `src` remote SFTP server to `dst` remote SFTP server
     /// through a fixed bounded in-memory chunk buffer (zero local disk staging).
     pub async fn copy_remote_to_remote<F: FnMut(u64) + Send>(

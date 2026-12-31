@@ -26,6 +26,7 @@
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Shared Rust workspace (`termbase-core`), terminal emulator pipeline, FFI & native shells |
 | [docs/CLOUD_AND_SYNC_SPEC.md](docs/CLOUD_AND_SYNC_SPEC.md) | `termbase-cloud` (Go + PostgreSQL 18), `/v2` API, Org/Team Vaults, Suite `v1` E2EE, Billing & OTA |
 | [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) | Pure-neutral charcoal palette, Termius-class spatial layout, mobile UX & keymap |
+| [docs/MCP.md](docs/MCP.md) | Local MCP server (`termbase mcp serve`) setup for Claude, Cursor, Antigravity & Codex (zero Keychain access) |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phased engineering milestones (`M0` → `M6`) and exit criteria |
 
 ---

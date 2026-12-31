@@ -141,6 +141,9 @@ fn launch_gtk_app() -> ExitCode {
         let ai_btn = gtk4::Button::from_icon_name("starred-symbolic");
         ai_btn.set_tooltip_text(Some("Inline AI Shell Composer (Ctrl+Shift+K)"));
         ai_btn.add_css_class("tb-btn-ai");
+        let mcp_btn = gtk4::Button::from_icon_name("network-workgroup-symbolic");
+        mcp_btn.set_tooltip_text(Some("AI Agents & MCP Server (Zero Keychain Access)"));
+        mcp_btn.add_css_class("tb-tab");
         let palette_btn = gtk4::Button::from_icon_name("system-search-symbolic");
         palette_btn.set_tooltip_text(Some("Command Palette (Ctrl+K)"));
         palette_btn.add_css_class("tb-tab");
@@ -152,6 +155,7 @@ fn launch_gtk_app() -> ExitCode {
         theme_btn.set_tooltip_text(Some("Toggle Pure-Neutral Dark / Light Theme"));
         theme_btn.add_css_class("tb-tab");
         tab_bar.append(&ai_btn);
+        tab_bar.append(&mcp_btn);
         tab_bar.append(&palette_btn);
         tab_bar.append(&theme_btn);
 
@@ -7335,12 +7339,14 @@ fn launch_gtk_app() -> ExitCode {
         }
 
         // Wire Floating Spotlight Command Palette (Ctrl+K — frameless adw::Dialog matching macOS & Windows 1:1, NO bottom Close button!)
+        let open_mcp_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let open_palette_fn: RefreshFn = {
             let st_p = Rc::clone(&state);
             let win_p = window.clone();
             let open_t_p = Rc::clone(&open_term_tab_fn);
             let host_ed_p = Rc::clone(&open_host_editor);
             let ai_p = Rc::clone(&open_ai_slot);
+            let mcp_p = Rc::clone(&open_mcp_slot);
             let sb_p = sidebar.clone();
             let imp_p = import_btn.clone();
             let acct_p = sign_in_btn.clone();
@@ -7410,6 +7416,7 @@ fn launch_gtk_app() -> ExitCode {
                     let ot = Rc::clone(&open_t_p);
                     let hed = Rc::clone(&host_ed_p);
                     let aic = Rc::clone(&ai_p);
+                    let mcpc = Rc::clone(&mcp_p);
                     let sbc = sb_p.clone();
                     let impc = imp_p.clone();
                     let acctc = acct_p.clone();
@@ -7454,11 +7461,12 @@ fn launch_gtk_app() -> ExitCode {
                             });
                             rb.append(&b);
                         }
-                        let actions: [(&str, &str, &str, &str); 9] = [
+                        let actions: [(&str, &str, &str, &str); 10] = [
                             ("shell", "utilities-terminal-symbolic", "New Local Shell", "Ctrl+T"),
                             ("host", "list-add-symbolic", "New Host Connection", "Ctrl+N"),
                             ("import", "document-open-symbolic", "Import Connections…", "Ctrl+Shift+I"),
                             ("ai", "starred-symbolic", "AI Shell Composer", "Ctrl+Shift+K"),
+                            ("mcp", "network-workgroup-symbolic", "AI Agents & MCP Server…", ""),
                             ("sidebar", "sidebar-show-symbolic", "Toggle Side Panel", "Ctrl+B"),
                             ("account", "avatar-default-symbolic", "Account & Cloud Sync", "Ctrl+,"),
                             ("sync", "view-refresh-symbolic", "Sync Vaults Now", ""),
@@ -7486,6 +7494,7 @@ fn launch_gtk_app() -> ExitCode {
                             let ot_i = Rc::clone(&ot);
                             let hed_i = Rc::clone(&hed);
                             let ai_i = Rc::clone(&aic);
+                            let mcp_i = Rc::clone(&mcpc);
                             let sb_i = sbc.clone();
                             let imp_i = impc.clone();
                             let acct_i = acctc.clone();
@@ -7504,6 +7513,11 @@ fn launch_gtk_app() -> ExitCode {
                                     "import" => imp_i.emit_clicked(),
                                     "ai" => {
                                         if let Some(f) = ai_i.borrow().as_ref() {
+                                            f();
+                                        }
+                                    }
+                                    "mcp" => {
+                                        if let Some(f) = mcp_i.borrow().as_ref() {
                                             f();
                                         }
                                     }
@@ -7771,6 +7785,165 @@ fn launch_gtk_app() -> ExitCode {
         {
             let oa = Rc::clone(&open_ai_fn);
             ai_btn.connect_clicked(move |_| oa());
+        }
+
+        // Wire AI Agents & Local MCP Server Setup dialog (1:1 parity with macOS & Windows — Zero Keychain Access)
+        let open_mcp_fn: RefreshFn = {
+            let win_m = window.clone();
+            let toast_m = Rc::clone(&show_toast);
+            Rc::new(move || {
+                let bin_path = std::env::var("APPIMAGE")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        std::path::Path::new("/usr/bin/termbase")
+                            .exists()
+                            .then(|| "/usr/bin/termbase".to_owned())
+                    })
+                    .or_else(|| {
+                        std::env::var("HOME").ok().and_then(|h| {
+                            let p = format!("{h}/.local/bin/termbase");
+                            std::path::Path::new(&p).exists().then_some(p)
+                        })
+                    })
+                    .unwrap_or_else(|| "termbase".to_owned());
+
+                let dlg = adw::AlertDialog::new(
+                    Some("AI Agents & MCP Server"),
+                    Some("Zero Keychain Access: Keychain entries, private keys, passwords, and OAuth tokens are NEVER exposed to MCP clients. SSH/SFTP commands authenticate locally inside TermBase and enforce Production Safe Mode."),
+                );
+                let box_m = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                box_m.set_width_request(520);
+
+                let client_dd = gtk4::DropDown::from_strings(&[
+                    "Claude Code",
+                    "Claude Desktop",
+                    "Cursor",
+                    "Antigravity",
+                    "Codex",
+                    "VS Code",
+                ]);
+                let mutating_chk = gtk4::CheckButton::with_label(
+                    "Allow non-destructive mutating commands (--allow-mutating)",
+                );
+                let hint_lbl = gtk4::Label::new(None);
+                hint_lbl.add_css_class("tb-muted");
+                hint_lbl.set_xalign(0.0);
+                hint_lbl.set_wrap(true);
+                hint_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+
+                let cfg_tv = gtk4::TextView::new();
+                cfg_tv.set_editable(false);
+                cfg_tv.set_monospace(true);
+                cfg_tv.set_wrap_mode(gtk4::WrapMode::WordChar);
+                let cfg_sc = gtk4::ScrolledWindow::builder()
+                    .min_content_height(130)
+                    .child(&cfg_tv)
+                    .build();
+
+                let refresh_cfg: Rc<dyn Fn()> = {
+                    let dd = client_dd.clone();
+                    let chk = mutating_chk.clone();
+                    let hl = hint_lbl.clone();
+                    let tv = cfg_tv.clone();
+                    let bp = bin_path.clone();
+                    Rc::new(move || {
+                        let allow_mut = chk.is_active();
+                        let args_json = if allow_mut {
+                            "\"mcp\", \"serve\", \"--allow-mutating\""
+                        } else {
+                            "\"mcp\", \"serve\""
+                        };
+                        let args_cli = if allow_mut {
+                            "mcp serve --allow-mutating"
+                        } else {
+                            "mcp serve"
+                        };
+                        let (hint, body) = match dd.selected() {
+                            0 => (
+                                "Run in your terminal to register globally for Claude Code:",
+                                format!("claude mcp add termbase -- \"{bp}\" {args_cli}"),
+                            ),
+                            1 => (
+                                "~/.config/Claude/claude_desktop_config.json",
+                                format!(
+                                    "{{\n  \"mcpServers\": {{\n    \"termbase\": {{\n      \"command\": \"{bp}\",\n      \"args\": [{args_json}]\n    }}\n  }}\n}}"
+                                ),
+                            ),
+                            2 => (
+                                "~/.cursor/mcp.json",
+                                format!(
+                                    "{{\n  \"mcpServers\": {{\n    \"termbase\": {{\n      \"command\": \"{bp}\",\n      \"args\": [{args_json}]\n    }}\n  }}\n}}"
+                                ),
+                            ),
+                            3 => (
+                                "~/.gemini/antigravity/mcp_config.json",
+                                format!(
+                                    "{{\n  \"mcpServers\": {{\n    \"termbase\": {{\n      \"command\": \"{bp}\",\n      \"args\": [{args_json}]\n    }}\n  }}\n}}"
+                                ),
+                            ),
+                            4 => (
+                                "~/.codex/config.toml",
+                                format!(
+                                    "[mcp_servers.termbase]\ncommand = \"{bp}\"\nargs = [{args_json}]"
+                                ),
+                            ),
+                            _ => (
+                                ".vscode/mcp.json",
+                                format!(
+                                    "{{\n  \"servers\": {{\n    \"termbase\": {{\n      \"type\": \"stdio\",\n      \"command\": \"{bp}\",\n      \"args\": [{args_json}]\n    }}\n  }}\n}}"
+                                ),
+                            ),
+                        };
+                        hl.set_text(hint);
+                        tv.buffer().set_text(&body);
+                    })
+                };
+                refresh_cfg();
+                {
+                    let rf = Rc::clone(&refresh_cfg);
+                    client_dd.connect_selected_notify(move |_| rf());
+                }
+                {
+                    let rf = Rc::clone(&refresh_cfg);
+                    mutating_chk.connect_toggled(move |_| rf());
+                }
+
+                let tools_lbl = gtk4::Label::new(Some(
+                    "Tools (14): list_vaults, list_groups, list_hosts, get_host, list_snippets, list_tunnels, list_workspaces, list_known_hosts, check_safemode, test_connection, ssh_exec, sftp_list, sftp_read, sftp_stat.\nBlocked always: Keychain, private keys, passwords, OAuth tokens, ai_policy=never, destructive commands.",
+                ));
+                tools_lbl.add_css_class("tb-muted");
+                tools_lbl.set_xalign(0.0);
+                tools_lbl.set_wrap(true);
+                tools_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+
+                box_m.append(&client_dd);
+                box_m.append(&mutating_chk);
+                box_m.append(&hint_lbl);
+                box_m.append(&cfg_sc);
+                box_m.append(&tools_lbl);
+                dlg.set_extra_child(Some(&box_m));
+                dlg.add_response("close", "Done");
+                dlg.add_response("copy", "Copy Config");
+                dlg.set_response_appearance("copy", adw::ResponseAppearance::Suggested);
+                let tv_c = cfg_tv.clone();
+                let toast_c = Rc::clone(&toast_m);
+                let win_c = win_m.clone();
+                dlg.connect_response(None, move |_, resp| {
+                    if resp == "copy" {
+                        let buf = tv_c.buffer();
+                        let txt = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+                        win_c.clipboard().set_text(txt.as_str());
+                        toast_c("Copied MCP config to clipboard");
+                    }
+                });
+                dlg.present(Some(&win_m));
+            })
+        };
+        *open_mcp_slot.borrow_mut() = Some(Rc::clone(&open_mcp_fn));
+        {
+            let om = Rc::clone(&open_mcp_fn);
+            mcp_btn.connect_clicked(move |_| om());
         }
 
         // Wire Global Keyboard Shortcuts matching macOS & Windows 1:1
@@ -8276,6 +8449,64 @@ mod tests {
         wb.delete_host(&edited.id).unwrap();
         assert!(wb.dirty_sync.pending_deletes.contains_key(&host_key));
         assert!(!wb.dirty_sync.dirty_keys.contains_key(&host_key));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicating_and_editing_host_reuses_keychain_identity_without_duplicating() {
+        let dir = std::env::temp_dir().join("termbase-linux-dup-kc-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join("vault.json");
+        let mut wb = LinuxWorkbenchState::load(tmp);
+
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nLINUX-SHARED-KEY\n-----END OPENSSH PRIVATE KEY-----";
+        let orig = tb_core::Host {
+            id: "host-kc-orig".to_owned(),
+            vault_id: "personal".to_owned(),
+            group_id: None,
+            label: "AWS - ORYZON".to_owned(),
+            protocol: tb_core::Protocol::Ssh,
+            address: "54.151.198.23".to_owned(),
+            port: Some(22),
+            username: Some("ubuntu".to_owned()),
+            keychain_item_id: None,
+            environment: EnvironmentTier::Production,
+            safe_mode: Some(SafeModeLevel::Guarded),
+            ai_policy: None,
+            jump_chain: Vec::new(),
+            agent_forwarding: false,
+            startup_snippet_id: None,
+            pre_connect_hook: None,
+            post_disconnect_hook: None,
+            serial: None,
+            rdp: None,
+            keepalive_seconds: Some(30),
+            tags: Vec::new(),
+            favorite: false,
+            notes: None,
+        };
+        wb.upsert_host(orig, None, Some(pem)).unwrap();
+        assert_eq!(wb.doc.keychain_items.len(), 1);
+        let kc_id = wb.doc.keychain_items[0].id.clone();
+
+        let dup = wb
+            .duplicate_host("host-kc-orig", state::DuplicateTargetGroup::SameGroup)
+            .unwrap()
+            .unwrap();
+        assert_eq!(wb.doc.keychain_items.len(), 1);
+        assert_eq!(dup.keychain_item_id.as_deref(), Some(kc_id.as_str()));
+
+        let mut edited = dup.clone();
+        edited.label = "AWS - TORQUE".to_owned();
+        edited.username = Some("deploy".to_owned());
+        wb.upsert_host(edited, None, Some(&format!("{pem}\n")))
+            .unwrap();
+        assert_eq!(wb.doc.keychain_items.len(), 1);
+        let saved_dup = wb.doc.hosts.iter().find(|h| h.id == dup.id).unwrap();
+        assert_eq!(saved_dup.keychain_item_id.as_deref(), Some(kc_id.as_str()));
+        assert_eq!(wb.host_key_pem(&dup.id).as_deref(), Some(pem));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

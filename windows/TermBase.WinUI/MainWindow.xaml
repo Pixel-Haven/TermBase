@@ -64,10 +64,13 @@
           <Border x:Name="TopDragRegion" Grid.Column="1" Background="Transparent" />
         </Grid>
 
-        <!-- Right Utility Cluster: AI Composer, Command Palette, Theme Toggle -->
+        <!-- Right Utility Cluster: AI Composer, MCP Server, Command Palette, Theme Toggle -->
         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Spacing="6">
           <Button x:Name="AiToolbarBtn" Click="OnOpenAiClick" ToolTipService.ToolTip="Inline AI Shell Composer (Ctrl+Shift+K)" Background="#221E33" BorderBrush="#6D53B8" BorderThickness="1" Foreground="#DDD6FE" Width="28" Height="26" Padding="0" CornerRadius="6">
             <FontIcon Glyph="&#xE945;" FontSize="12" />
+          </Button>
+          <Button x:Name="McpToolbarBtn" Click="OnOpenMcpClick" ToolTipService.ToolTip="AI Agents &amp; MCP Server (Zero Keychain Access)" Background="#1D1D1D" BorderBrush="#333333" BorderThickness="1" Foreground="#22C55E" Width="28" Height="26" Padding="0" CornerRadius="6">
+            <FontIcon Glyph="&#xE968;" FontSize="12" />
           </Button>
           <Button x:Name="PaletteToolbarBtn" Click="OnOpenPaletteClick" ToolTipService.ToolTip="Command Palette (Ctrl+K)" Background="#1D1D1D" BorderBrush="#333333" BorderThickness="1" Foreground="#E5E5E5" Width="28" Height="26" Padding="0" CornerRadius="6">
             <FontIcon Glyph="&#xE721;" FontSize="12" />

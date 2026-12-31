@@ -39,6 +39,7 @@ public final class TermBaseAppState {
     }
     private var localShellCounter: Int = 0
     public var aiComposerVisible: Bool = false
+    public var mcpSheetVisible: Bool = false
     public var commandPaletteVisible: Bool = false
     public var accountModalVisible: Bool = false
     public var newHostSheetVisible: Bool = false
@@ -330,12 +331,19 @@ public final class TermBaseAppState {
 
         func findOrCreateIdentity(kind: String, username: String, fallbackLabel: String, secret: String, vaultScope: String) -> String? {
             let normScope = vaultScope.isEmpty ? "personal" : vaultScope
+            let normSecret = kind == "password" ? secret : secret.trimmingCharacters(in: .whitespacesAndNewlines)
             if let existing = keychainItems.first(where: { entry in
                 let entryScope = entry.vaultId.isEmpty ? "personal" : entry.vaultId
-                return entryScope == normScope
-                    && entry.kind == kind
-                    && entry.defaultUsername.caseInsensitiveCompare(username) == .orderedSame
-                    && NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath) == secret
+                guard entryScope == normScope else { return false }
+                guard let stored = NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath) else { return false }
+                if kind == "password" {
+                    return entry.kind == "password"
+                        && stored == normSecret
+                        && (entry.defaultUsername.isEmpty || username.isEmpty || entry.defaultUsername.caseInsensitiveCompare(username) == .orderedSame)
+                } else {
+                    return entry.kind != "password"
+                        && stored.trimmingCharacters(in: .whitespacesAndNewlines) == normSecret
+                }
             }) {
                 return existing.id
             }
@@ -459,6 +467,39 @@ public final class TermBaseAppState {
         }
         if let verData = try? JSONEncoder().encode(syncRecordVersions) {
             UserDefaults.standard.set(verData, forKey: "termbase.syncRecordVersions")
+        }
+        persistVaultNamesDirectory()
+    }
+
+    /// Writes non-secret vault scope display names (`vault_names.json`) next to `vault.json`
+    /// so `termbase mcp serve` and CLI tools resolve human-readable Org & Team vault names.
+    private func persistVaultNamesDirectory() {
+        var map: [String: [String: String]] = [
+            "personal": ["name": "Personal Vault", "kind": "personal"]
+        ]
+        for srv in linkedServers where srv.includePersonalVault {
+            let srvTitle = srv.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? srv.origin : srv.label
+            map[srv.scopedVaultId("personal")] = [
+                "name": "Personal Vault (\(srvTitle))",
+                "kind": "personal",
+                "server_label": srvTitle,
+            ]
+        }
+        for org in orgs {
+            var entry: [String: String] = ["name": org.name, "kind": "org", "role": org.role]
+            if let sl = org.serverLabel, !sl.isEmpty { entry["server_label"] = sl }
+            map[org.vaultScope] = entry
+        }
+        for team in allTeams {
+            var entry: [String: String] = ["name": team.name, "kind": "team", "role": team.role]
+            if let sl = team.serverLabel, !sl.isEmpty { entry["server_label"] = sl }
+            map[team.vaultScope] = entry
+        }
+        let dir = URL(fileURLWithPath: vaultPath).deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("vault_names.json")
+        if let data = try? JSONSerialization.data(withJSONObject: map, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: url, options: .atomic)
         }
     }
 
@@ -651,7 +692,24 @@ public final class TermBaseAppState {
         intoGroupId targetGroupId: String? = nil,
         useSourceGroup: Bool = true
     ) -> SavedHost? {
-        guard let source = hosts.first(where: { $0.id == hostId }) else { return nil }
+        guard var source = hosts.first(where: { $0.id == hostId }) else { return nil }
+
+        // If the source only has legacy direct secrets (not yet linked to a reusable Keychain item),
+        // promote the source into Keychain once so original and duplicate share ONE Keychain entry.
+        let hasValidSourceKc = source.keychainItemId.map { kid in
+            keychainItems.contains(where: { $0.id == kid })
+        } ?? false
+        if !hasValidSourceKc {
+            let hasDirectPw = !(loadVaultSecret(account: "host:\(source.id):password") ?? "").isEmpty
+            let hasDirectKey = !(loadVaultSecret(account: "host:\(source.id):key") ?? "").isEmpty
+            if hasDirectPw || hasDirectKey {
+                _ = promoteDirectHostSecretsIntoKeychain()
+                if let refreshed = hosts.first(where: { $0.id == hostId }) {
+                    source = refreshed
+                }
+            }
+        }
+
         let effectiveGroupId = useSourceGroup ? resolvedGroupId(for: source) : targetGroupId
         let effectiveGroupName: String
         if let gid = effectiveGroupId, let grp = groups.first(where: { $0.id == gid }) {
@@ -698,12 +756,15 @@ public final class TermBaseAppState {
         )
         hosts.append(copy)
 
-        // Clone encrypted direct credentials in TermBase's self-contained AES-256-GCM vault.
-        if let pw = loadVaultSecret(account: "host:\(source.id):password"), !pw.isEmpty {
-            saveVaultSecret(pw, account: "host:\(newId):password")
-        }
-        if let pem = loadVaultSecret(account: "host:\(source.id):key"), !pem.isEmpty {
-            saveVaultSecret(pem, account: "host:\(newId):key")
+        // Reuse the linked Keychain entry without duplicating it; only fall back to direct
+        // secret copy if the source could not be linked to a Keychain entry.
+        if (copy.keychainItemId ?? "").isEmpty {
+            if let pw = loadVaultSecret(account: "host:\(source.id):password"), !pw.isEmpty {
+                saveVaultSecret(pw, account: "host:\(newId):password")
+            }
+            if let pem = loadVaultSecret(account: "host:\(source.id):key"), !pem.isEmpty {
+                saveVaultSecret(pem, account: "host:\(newId):key")
+            }
         }
 
         selectedHostID = newId
@@ -960,71 +1021,81 @@ public final class TermBaseAppState {
             hosts.append(resolved)
         }
         if let password, !password.isEmpty {
+            let hostScope = resolved.vaultId.isEmpty ? "personal" : resolved.vaultId
             if let existingKcId = resolved.keychainItemId,
                let kcIdx = keychainItems.firstIndex(where: { $0.id == existingKcId }),
-               keychainItems[kcIdx].kind == "password"
+               keychainItems[kcIdx].kind == "password",
+               NativeSecretVault.get(account: "key:\(existingKcId)", namespace: "host-secrets", vaultPath: vaultPath) == password
             {
-                let sharedCount = hosts.filter { $0.keychainItemId == existingKcId && $0.id != resolved.id }.count
-                if sharedCount == 0 {
-                    _ = saveVaultSecret(password, account: "key:\(existingKcId)")
-                } else {
-                    let entry = KeychainEntry(
-                        vaultId: resolved.vaultId,
-                        label: "\(resolved.label) · \(resolved.username.isEmpty ? "Password" : resolved.username)",
-                        kind: "password",
-                        defaultUsername: resolved.username
-                    )
-                    if saveVaultSecret(password, account: "key:\(entry.id)") {
-                        keychainItems.append(entry)
-                        resolved.keychainItemId = entry.id
-                        if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
-                            hosts[hIdx].keychainItemId = entry.id
-                        }
-                    }
+                // Identical to currently linked Keychain password — reuse without duplicating.
+                deleteVaultSecret(account: "host:\(resolved.id):password")
+            } else if let existingMatch = keychainItems.first(where: { entry in
+                let entryScope = entry.vaultId.isEmpty ? "personal" : entry.vaultId
+                return entryScope == hostScope
+                    && entry.kind == "password"
+                    && (entry.defaultUsername.isEmpty || resolved.username.isEmpty || entry.defaultUsername.caseInsensitiveCompare(resolved.username) == .orderedSame)
+                    && NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath) == password
+            }) {
+                resolved.keychainItemId = existingMatch.id
+                if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
+                    hosts[hIdx].keychainItemId = existingMatch.id
                 }
                 deleteVaultSecret(account: "host:\(resolved.id):password")
+            } else if let existingKcId = resolved.keychainItemId,
+                      let kcIdx = keychainItems.firstIndex(where: { $0.id == existingKcId }),
+                      keychainItems[kcIdx].kind == "password",
+                      hosts.filter({ $0.keychainItemId == existingKcId && $0.id != resolved.id }).isEmpty
+            {
+                _ = saveVaultSecret(password, account: "key:\(existingKcId)")
+                deleteVaultSecret(account: "host:\(resolved.id):password")
             } else {
-                // Save password into TermBase's own Keychain vault scoped to this host's vault.
-                let hostScope = resolved.vaultId.isEmpty ? "personal" : resolved.vaultId
-                if let existingMatch = keychainItems.first(where: { entry in
-                    let entryScope = entry.vaultId.isEmpty ? "personal" : entry.vaultId
-                    return entryScope == hostScope
-                        && entry.kind == "password"
-                        && entry.defaultUsername.caseInsensitiveCompare(resolved.username) == .orderedSame
-                        && NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath) == password
-                }) {
-                    resolved.keychainItemId = existingMatch.id
+                let kcLabel = resolved.username.isEmpty ? "\(resolved.label) (Password)" : "\(resolved.username) (Password)"
+                let entry = KeychainEntry(
+                    vaultId: resolved.vaultId,
+                    label: kcLabel,
+                    kind: "password",
+                    defaultUsername: resolved.username
+                )
+                if saveVaultSecret(password, account: "key:\(entry.id)") {
+                    keychainItems.append(entry)
+                    resolved.keychainItemId = entry.id
                     if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
-                        hosts[hIdx].keychainItemId = existingMatch.id
+                        hosts[hIdx].keychainItemId = entry.id
                     }
-                } else {
-                    let kcLabel = resolved.username.isEmpty ? "\(resolved.label) (Password)" : "\(resolved.username) (Password)"
-                    let entry = KeychainEntry(
-                        vaultId: resolved.vaultId,
-                        label: kcLabel,
-                        kind: "password",
-                        defaultUsername: resolved.username
-                    )
-                    if saveVaultSecret(password, account: "key:\(entry.id)") {
-                        keychainItems.append(entry)
-                        resolved.keychainItemId = entry.id
-                        if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
-                            hosts[hIdx].keychainItemId = entry.id
-                        }
-                    } else if !saveVaultSecret(password, account: "host:\(resolved.id):password") {
-                        showToast("Warning: TermBase encrypted vault could not save host password")
-                    }
+                    deleteVaultSecret(account: "host:\(resolved.id):password")
+                } else if !saveVaultSecret(password, account: "host:\(resolved.id):password") {
+                    showToast("Warning: TermBase encrypted vault could not save host password")
                 }
             }
         }
         if let keyPem, !keyPem.isEmpty {
-            let detectedKind = keyPem.contains("RSA PRIVATE KEY") ? "rsa" : (keyPem.contains("EC PRIVATE KEY") ? "ecdsa" : "ed25519")
+            let trimmedPem = keyPem.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hostScope = resolved.vaultId.isEmpty ? "personal" : resolved.vaultId
+            let detectedKind = trimmedPem.contains("RSA PRIVATE KEY") ? "rsa" : (trimmedPem.contains("EC PRIVATE KEY") ? "ecdsa" : "ed25519")
             if let existingKcId = resolved.keychainItemId,
                let kcIdx = keychainItems.firstIndex(where: { $0.id == existingKcId }),
                keychainItems[kcIdx].kind != "password",
-               hosts.filter({ $0.keychainItemId == existingKcId && $0.id != resolved.id }).isEmpty
+               NativeSecretVault.get(account: "key:\(existingKcId)", namespace: "host-secrets", vaultPath: vaultPath)?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedPem
             {
-                _ = saveVaultSecret(keyPem, account: "key:\(existingKcId)")
+                // Identical to currently linked Keychain private key — reuse without duplicating.
+                deleteVaultSecret(account: "host:\(resolved.id):key")
+            } else if let existingMatch = keychainItems.first(where: { entry in
+                let entryScope = entry.vaultId.isEmpty ? "personal" : entry.vaultId
+                return entryScope == hostScope
+                    && entry.kind != "password"
+                    && NativeSecretVault.get(account: "key:\(entry.id)", namespace: "host-secrets", vaultPath: vaultPath)?.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedPem
+            }) {
+                resolved.keychainItemId = existingMatch.id
+                if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
+                    hosts[hIdx].keychainItemId = existingMatch.id
+                }
+                deleteVaultSecret(account: "host:\(resolved.id):key")
+            } else if let existingKcId = resolved.keychainItemId,
+                      let kcIdx = keychainItems.firstIndex(where: { $0.id == existingKcId }),
+                      keychainItems[kcIdx].kind != "password",
+                      hosts.filter({ $0.keychainItemId == existingKcId && $0.id != resolved.id }).isEmpty
+            {
+                _ = saveVaultSecret(trimmedPem, account: "key:\(existingKcId)")
                 deleteVaultSecret(account: "host:\(resolved.id):key")
             } else {
                 let entry = KeychainEntry(
@@ -1033,13 +1104,14 @@ public final class TermBaseAppState {
                     kind: detectedKind,
                     defaultUsername: resolved.username
                 )
-                if saveVaultSecret(keyPem, account: "key:\(entry.id)") {
+                if saveVaultSecret(trimmedPem, account: "key:\(entry.id)") {
                     keychainItems.append(entry)
                     resolved.keychainItemId = entry.id
                     if let hIdx = hosts.firstIndex(where: { $0.id == resolved.id }) {
                         hosts[hIdx].keychainItemId = entry.id
                     }
-                } else if !saveVaultSecret(keyPem, account: "host:\(resolved.id):key") {
+                    deleteVaultSecret(account: "host:\(resolved.id):key")
+                } else if !saveVaultSecret(trimmedPem, account: "host:\(resolved.id):key") {
                     showToast("Warning: TermBase encrypted vault could not save private key")
                 }
             }

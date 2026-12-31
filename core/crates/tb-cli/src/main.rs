@@ -18,7 +18,7 @@ use tb_cloud_api::CloudApiClient;
 use tb_core::{CORE_VERSION, EnvironmentTier, SafeModeLevel};
 use tb_import::{ImportSourceFormat, discover_local_sources, parse_import, supported_importers};
 use tb_keys::{encode_recovery_key, generate_random_key_32};
-use tb_mcp::handle_jsonrpc_request;
+use tb_mcp::{McpServerConfig, handle_jsonrpc_message_async};
 use tb_rdp::{DEFAULT_RDP_PORT, probe_tcp as rdp_probe_tcp};
 use tb_safemode::{SafeModeGuard, SafeModeVerdict};
 use tb_serial::list_ports;
@@ -73,7 +73,10 @@ fn main() -> ExitCode {
             println!("  termbase sync status [--origin URL]");
             println!("  termbase safemode check <command>");
             println!("  termbase keygen recovery");
-            println!("  termbase mcp serve");
+            println!("  termbase mcp serve [--vault PATH] [--allow-mutating] [--read-only]");
+            println!(
+                "  termbase mcp config [--client claude-code|claude-desktop|cursor|antigravity|codex|vscode|generic] [--allow-mutating] [--read-only]"
+            );
             ExitCode::SUCCESS
         }
         Some("hosts") => run_hosts(&args[1..]),
@@ -541,22 +544,111 @@ fn run_keygen(args: &[String]) -> ExitCode {
 }
 
 fn run_mcp(args: &[String]) -> ExitCode {
-    if args.first().map(String::as_str) != Some("serve") {
-        eprintln!("usage: termbase mcp serve");
-        return ExitCode::FAILURE;
+    match args.first().map(String::as_str) {
+        Some("serve") => run_mcp_serve(&args[1..]),
+        Some("config") => run_mcp_config(&args[1..]),
+        _ => {
+            eprintln!("usage:");
+            eprintln!("  termbase mcp serve [--vault PATH] [--allow-mutating] [--read-only]");
+            eprintln!(
+                "  termbase mcp config [--client claude-code|claude-desktop|cursor|antigravity|codex|vscode|generic] [--allow-mutating] [--read-only]"
+            );
+            ExitCode::FAILURE
+        }
     }
-    // Load real persisted hosts from tb-storage (never pass empty `&[]`).
-    let vault_doc = load_vault(&default_vault_path()).unwrap_or_default();
+}
+
+fn run_mcp_serve(args: &[String]) -> ExitCode {
+    let vault_path = flag_value(args, "--vault").map_or_else(default_vault_path, PathBuf::from);
+    let allow_mutating = args.iter().any(|a| a == "--allow-mutating");
+    let read_only_only = args.iter().any(|a| a == "--read-only");
+    let cfg = McpServerConfig {
+        vault_path,
+        allow_mutating,
+        read_only_only,
+    };
+
+    // Use 8 MiB worker thread stacks so russh handshakes never overflow 1 MiB default stacks on Windows.
+    let Ok(rt) = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+    else {
+        eprintln!("failed to initialize async runtime for MCP server");
+        return ExitCode::FAILURE;
+    };
+
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines().map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
         }
-        let resp = handle_jsonrpc_request(&line, &vault_doc.hosts);
-        if let Ok(encoded) = serde_json::to_string(&resp) {
+        if let Some(resp) = rt.block_on(handle_jsonrpc_message_async(&line, &cfg))
+            && let Ok(encoded) = serde_json::to_string(&resp)
+        {
             let _ = writeln!(stdout, "{encoded}");
             let _ = stdout.flush();
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_mcp_config(args: &[String]) -> ExitCode {
+    let client = flag_value(args, "--client").unwrap_or_else(|| "generic".to_owned());
+    let allow_mutating = args.iter().any(|a| a == "--allow-mutating");
+    let read_only_only = args.iter().any(|a| a == "--read-only");
+    let bin = env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_else(|| "termbase".to_owned());
+    let mut cmd_args = vec!["mcp".to_owned(), "serve".to_owned()];
+    if read_only_only {
+        cmd_args.push("--read-only".to_owned());
+    } else if allow_mutating {
+        cmd_args.push("--allow-mutating".to_owned());
+    }
+
+    match client.to_lowercase().as_str() {
+        "claude-code" => {
+            let joined = cmd_args.join(" ");
+            println!("claude mcp add termbase -- \"{bin}\" {joined}");
+        }
+        "codex" => {
+            let args_toml: Vec<String> = cmd_args.iter().map(|a| format!("\"{a}\"")).collect();
+            println!("[mcp_servers.termbase]");
+            println!("command = \"{bin}\"");
+            println!("args = [{}]", args_toml.join(", "));
+        }
+        "vscode" => {
+            let payload = serde_json::json!({
+                "servers": {
+                    "termbase": {
+                        "type": "stdio",
+                        "command": bin,
+                        "args": cmd_args
+                    }
+                }
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
+            );
+        }
+        _ => {
+            // Claude Desktop, Cursor, Antigravity, Windsurf, Generic mcpServers JSON
+            let payload = serde_json::json!({
+                "mcpServers": {
+                    "termbase": {
+                        "command": bin,
+                        "args": cmd_args
+                    }
+                }
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
+            );
         }
     }
     ExitCode::SUCCESS

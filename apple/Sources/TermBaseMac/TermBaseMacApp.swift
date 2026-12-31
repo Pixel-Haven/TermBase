@@ -1461,6 +1461,7 @@ struct TermBaseMacApp: App {
                     .keyboardShortcut("k", modifiers: .command)
                 Button("Inline AI Shell Composer") { appState.aiComposerVisible.toggle() }
                     .keyboardShortcut("k", modifiers: [.command, .shift])
+                Button("AI Agents & MCP Server…") { appState.mcpSheetVisible = true }
                 Button("Split Active Terminal") { appState.toggleSplitOnActiveTab() }
                     .keyboardShortcut("d", modifiers: .command)
                 Button("Vaults Launcher") { appState.activeTabID = "vaults" }
@@ -1676,6 +1677,9 @@ struct MacWorkspaceRootView: View {
                 dispatchCommand(cmd, to: activeHost)
             }
         }
+        .sheet(isPresented: $state.mcpSheetVisible) {
+            McpServerSheet(state: state)
+        }
         .sheet(isPresented: $state.accountModalVisible) {
             AccountModalSheet(state: state)
         }
@@ -1826,6 +1830,17 @@ struct MacWorkspaceRootView: View {
                     .buttonStyle(TBVioletAiButtonStyle(isDark: isDark, isActive: state.aiComposerVisible))
                     .help("Inline AI Shell Composer (⌘⇧K)")
                     .accessibilityLabel("Inline AI Shell Composer")
+
+                    TBChromeIconButton(
+                        systemImage: "point.3.connected.trianglepath.dotted",
+                        tooltip: "AI Agents & MCP Server (Zero Keychain Access)",
+                        palette: p,
+                        width: 28,
+                        height: 26,
+                        iconSize: 11.5
+                    ) {
+                        state.mcpSheetVisible = true
+                    }
 
                     TBChromeIconButton(
                         systemImage: "magnifyingglass",

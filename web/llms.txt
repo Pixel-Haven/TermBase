@@ -3,7 +3,9 @@
 
 - Homepage: https://termbase.app
 - Documentation & Self-Hosting: https://docs.termbase.app
+- AI Agents & MCP Setup Guide: https://termbase.app/agents
+- MCP Specification & Client Configs: https://github.com/Pixel-Haven/TermBase/blob/main/docs/MCP.md
 - Full LLM Reference: https://termbase.app/llms-full.txt
 - Canonical OpenAPI v2: https://github.com/Pixel-Haven/TermBase/blob/main/core/openapi/v2.openapi.json
-- CLI & MCP Server: `termbase mcp serve` (local JSON-RPC 2.0, Safe Mode gated, zero secret exposure)
+- CLI & MCP Server: `termbase mcp serve` (14 tools, 5 resources, local JSON-RPC 2.0 stdio, Safe Mode gated, ZERO Keychain or secret exposure)
 - Cloud Backend: Go 1.26 + PostgreSQL 18 (`PROFILE=saas|selfhosted`, air-gappable with zero external egress)

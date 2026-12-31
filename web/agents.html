@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>AI Agents &amp; MCP Server — TermBase</title>
-  <meta name="description" content="Connect coding agents safely to TermBase via the local JSON-RPC 2.0 MCP server — zero secret exposure, Production Safe Mode gated.">
+  <meta name="description" content="Connect Claude Code, Claude Desktop, Cursor, Antigravity, Codex, and VS Code to TermBase via the local JSON-RPC 2.0 MCP server — zero Keychain access, Production Safe Mode gated.">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <script src="/boot.js?v=1"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -46,19 +46,87 @@
 
   <main class="container" style="max-width:860px;">
     <article class="docs-content">
-      <span class="section-tag">MCP &amp; Shell Composer</span>
+      <span class="section-tag">Local MCP Server · Zero Keychain Access</span>
       <h1>Built for Humans &amp; AI Agents</h1>
-      <p>Expose your saved SSH, <strong>RDP</strong>, SFTP, Mosh, Telnet, Serial, AWS SSM, and Kubernetes host inventory (never passwords or private keys) and Production Safe Mode evaluation to local coding agents via stdio JSON-RPC 2.0.</p>
+      <p>Connect <strong>Claude Code</strong>, <strong>Claude Desktop</strong>, <strong>Cursor</strong>, <strong>Antigravity</strong>, <strong>OpenAI Codex</strong>, or <strong>VS Code</strong> directly to your TermBase vaults, folders, saved connections, snippets, tunnels, workspaces, and Safe-Mode-gated SSH &amp; SFTP tools via local stdio JSON-RPC 2.0 (<code>termbase mcp serve</code>).</p>
+
+      <h2>Security Guarantee: NEVER Keychain</h2>
+      <ul>
+        <li><strong>Zero Keychain tools or resources:</strong> Keychain items, SSH private keys, passwords, passphrases, OAuth tokens, hook scripts, and Suite <code>tb1</code> Vault Keys are architecturally unreachable over MCP.</li>
+        <li><strong>In-process authentication:</strong> When an agent invokes <code>ssh_exec</code> or <code>sftp_*</code> on a saved host, <code>termbase</code> authenticates locally in Rust using zeroized memory and returns only command output or file contents — never credentials.</li>
+        <li><strong>Production Safe Mode &amp; per-host AI policy:</strong> Hosts with <code>ai_policy = never</code> are denied. Default mode permits read-only diagnostics only; destructive commands are always blocked; pass <code>--allow-mutating</code> to opt into non-destructive mutating commands (Production still requires explicit <code>confirm_mutating: true</code>).</li>
+        <li><strong>Live vault reload:</strong> New hosts, edits, and synced Organization/Team vaults appear immediately without restarting the MCP server.</li>
+      </ul>
+
+      <h2>Bundled <code>termbase</code> Binary Locations</h2>
+      <p>The <code>termbase</code> CLI &amp; MCP binary ships inside every TermBase desktop installer. You can also open <strong>Command Palette (<code>⌘K</code> / <code>Ctrl+K</code>) → AI Agents &amp; MCP Server…</strong> inside the app for one-click copyable configs.</p>
+      <ul>
+        <li><strong>macOS:</strong> <code>/Applications/TermBase.app/Contents/MacOS/termbase</code></li>
+        <li><strong>Windows:</strong> <code>%LOCALAPPDATA%\Programs\TermBase\cli\termbase.exe</code> (also added to <code>PATH</code> as <code>termbase</code>)</li>
+        <li><strong>Linux (<code>.deb</code> / <code>.rpm</code>):</strong> <code>/usr/bin/termbase</code> (or pass <code>mcp serve</code> directly to the <code>.AppImage</code>)</li>
+      </ul>
+
+      <h2>Quick Setup by Client</h2>
+
+      <h3>Claude Code (CLI)</h3>
+      <pre class="code-box mono"># macOS
+claude mcp add termbase -- "/Applications/TermBase.app/Contents/MacOS/termbase" mcp serve
+
+# Windows (PowerShell)
+claude mcp add termbase -- "$env:LOCALAPPDATA\Programs\TermBase\cli\termbase.exe" mcp serve
+
+# Linux
+claude mcp add termbase -- termbase mcp serve</pre>
+
+      <h3>Claude Desktop, Cursor &amp; Antigravity</h3>
+      <p>Add to <code>claude_desktop_config.json</code>, <code>~/.cursor/mcp.json</code>, or <code>~/.gemini/antigravity/mcp_config.json</code>:</p>
       <pre class="code-box mono">{
   "mcpServers": {
     "termbase": {
-      "command": "termbase",
+      "command": "/Applications/TermBase.app/Contents/MacOS/termbase",
       "args": ["mcp", "serve"]
     }
   }
 }</pre>
-      <h2>Available Machine-Readable References</h2>
+
+      <h3>OpenAI Codex (<code>~/.codex/config.toml</code>)</h3>
+      <pre class="code-box mono">[mcp_servers.termbase]
+command = "/Applications/TermBase.app/Contents/MacOS/termbase"
+args = ["mcp", "serve"]</pre>
+
+      <h3>VS Code (<code>.vscode/mcp.json</code>)</h3>
+      <pre class="code-box mono">{
+  "servers": {
+    "termbase": {
+      "type": "stdio",
+      "command": "/Applications/TermBase.app/Contents/MacOS/termbase",
+      "args": ["mcp", "serve"]
+    }
+  }
+}</pre>
+
+      <p>Or generate exact client config automatically from your installed CLI:</p>
+      <pre class="code-box mono">termbase mcp config --client claude-code
+termbase mcp config --client cursor
+termbase mcp config --client antigravity
+termbase mcp config --client codex
+termbase mcp config --client vscode</pre>
+
+      <h2>Available MCP Tools (14)</h2>
       <ul>
+        <li><strong>Vaults &amp; Inventory (zero secrets):</strong> <code>list_vaults</code>, <code>list_groups</code>, <code>list_hosts</code>, <code>get_host</code>, <code>list_snippets</code>, <code>list_tunnels</code>, <code>list_workspaces</code>, <code>list_known_hosts</code></li>
+        <li><strong>Safe Mode &amp; Reachability:</strong> <code>check_safemode</code>, <code>test_connection</code></li>
+        <li><strong>Live SSH &amp; SFTP (transparent local auth):</strong> <code>ssh_exec</code>, <code>sftp_list</code>, <code>sftp_read</code>, <code>sftp_stat</code></li>
+      </ul>
+
+      <h2>Available MCP Resources (5)</h2>
+      <ul>
+        <li><code>termbase://vaults</code>, <code>termbase://hosts</code>, <code>termbase://snippets</code>, <code>termbase://tunnels</code>, <code>termbase://workspaces</code></li>
+      </ul>
+
+      <h2>Machine-Readable References</h2>
+      <ul>
+        <li><a href="https://github.com/Pixel-Haven/TermBase/blob/main/docs/MCP.md" target="_blank" rel="noopener noreferrer">docs/MCP.md</a> — complete MCP specification &amp; CLI flags</li>
         <li><a href="/llms.txt">/llms.txt</a> — concise index</li>
         <li><a href="/llms-full.txt">/llms-full.txt</a> — full architecture &amp; security reference</li>
         <li><a href="https://github.com/Pixel-Haven/TermBase/blob/main/core/openapi/v2.openapi.json" target="_blank" rel="noopener noreferrer">v2.openapi.json</a> — canonical OpenAPI 3.1 contract</li>

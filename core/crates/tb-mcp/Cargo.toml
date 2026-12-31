@@ -11,10 +11,16 @@ homepage.workspace = true
 
 publish = false
 [dependencies]
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tb-core.workspace = true
 tb-safemode.workspace = true
+tb-sftp.workspace = true
+tb-ssh.workspace = true
+tb-storage.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

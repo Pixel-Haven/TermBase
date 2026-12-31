@@ -503,3 +503,32 @@ import Testing
     #expect(reloaded.isRecordPendingDelete(kind: "host", id: dup.id))
     #expect(!reloaded.isRecordLocallyDirty(kind: "host", id: dup.id))
 }
+
+@MainActor
+@Test func duplicatingAndEditingHostReusesExistingKeychainWithoutDuplicating() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("termbase-dup-kc-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let vpath = dir.appendingPathComponent("vault.json").path
+
+    let st = TermBaseAppState(vaultPath: vpath)
+    let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nSHARED-PROD-KEY-TEST\n-----END OPENSSH PRIVATE KEY-----"
+    let orig = SavedHost(id: "h-kc-1", vaultId: "personal", label: "AWS - ORYZON", username: "ubuntu", address: "54.151.198.23", port: 22)
+    st.upsertHost(orig, keyPem: pem)
+    #expect(st.keychainItems.count == 1)
+    let origKcId = try #require(st.hosts.first(where: { $0.id == "h-kc-1" })?.keychainItemId)
+
+    // Duplicating a connection MUST reuse the same Keychain entry (zero new Keychain entries)
+    let dup = try #require(st.duplicateHost("h-kc-1"))
+    #expect(dup.keychainItemId == origKcId)
+    #expect(st.keychainItems.count == 1)
+
+    // Editing the duplicate and re-passing the identical PEM (even with a different username) MUST STILL reuse the same Keychain entry!
+    var edited = dup
+    edited.label = "AWS - TORQUE"
+    edited.username = "deploy"
+    edited.address = "18.142.178.219"
+    st.upsertHost(edited, keyPem: pem + "\n")
+    #expect(st.keychainItems.count == 1)
+    #expect(st.hosts.first(where: { $0.id == dup.id })?.keychainItemId == origKcId)
+    #expect(st.hostKeyPem(for: dup.id) == pem)
+}

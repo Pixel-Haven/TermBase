@@ -692,6 +692,61 @@ impl LinuxWorkbenchState {
             "teams": team_json,
         });
         let _ = std::fs::write(dir.join("cloud_cache.json"), payload.to_string());
+        self.persist_vault_names_directory(dir);
+    }
+
+    /// Writes non-secret vault display names (`vault_names.json`) next to `vault.json` for CLI / MCP servers.
+    fn persist_vault_names_directory(&self, dir: &std::path::Path) {
+        let mut names_map = serde_json::Map::new();
+        names_map.insert(
+            "personal".to_owned(),
+            serde_json::json!({ "name": "Personal Vault", "kind": "personal" }),
+        );
+        for s in self
+            .linked_servers
+            .iter()
+            .filter(|l| l.include_personal_vault)
+        {
+            names_map.insert(
+                s.scoped_vault_id("personal"),
+                serde_json::json!({
+                    "name": format!("Personal Vault ({})", s.display_title()),
+                    "kind": "personal",
+                    "server_label": s.display_title(),
+                }),
+            );
+        }
+        for o in &self.orgs {
+            let mut obj = serde_json::json!({
+                "name": o.name,
+                "kind": "org",
+                "role": o.role,
+            });
+            if let Some(ref sl) = o.server_label
+                && !sl.is_empty()
+                && let Some(m) = obj.as_object_mut()
+            {
+                m.insert("server_label".to_owned(), serde_json::json!(sl));
+            }
+            names_map.insert(o.vault_scope(), obj);
+        }
+        for t in &self.teams {
+            let mut obj = serde_json::json!({
+                "name": t.name,
+                "kind": "team",
+                "role": t.role,
+            });
+            if let Some(ref sl) = t.server_label
+                && !sl.is_empty()
+                && let Some(m) = obj.as_object_mut()
+            {
+                m.insert("server_label".to_owned(), serde_json::json!(sl));
+            }
+            names_map.insert(t.vault_scope(), obj);
+        }
+        if let Ok(pretty) = serde_json::to_string_pretty(&serde_json::Value::Object(names_map)) {
+            let _ = std::fs::write(dir.join("vault_names.json"), pretty);
+        }
     }
 
     /// Friendly display label for the primary server (`TermBase Cloud` or host).
@@ -1348,38 +1403,67 @@ impl LinuxWorkbenchState {
         key_pem: Option<&str>,
     ) -> tb_core::Result<()> {
         if let Some(pw) = password.filter(|s| !s.is_empty()) {
-            let username = host.username.clone().unwrap_or_default();
-            let kc_id = self.find_or_create_keychain_identity(
-                KeyKind::Password,
-                &username,
-                &host.label,
-                pw,
-                &host.vault_id,
-            )?;
-            host.keychain_item_id = Some(kc_id);
+            let existing_matches = host
+                .keychain_item_id
+                .as_deref()
+                .and_then(|kid| {
+                    self.doc
+                        .keychain_items
+                        .iter()
+                        .find(|k| k.id == kid && k.kind == KeyKind::Password)
+                })
+                .is_some_and(|k| self.keychain_secret(&k.id).as_deref() == Some(pw));
+            if !existing_matches {
+                let username = host.username.clone().unwrap_or_default();
+                let kc_id = self.find_or_create_keychain_identity(
+                    KeyKind::Password,
+                    &username,
+                    &host.label,
+                    pw,
+                    &host.vault_id,
+                )?;
+                host.keychain_item_id = Some(kc_id);
+            }
             let _ = delete_local_secret(
                 &self.vault_path,
                 "host-secrets",
                 &format!("host:{}:password", host.id),
             );
         }
-        if let Some(pem) = key_pem.filter(|s| !s.is_empty()) {
-            let username = host.username.clone().unwrap_or_default();
-            let kind = if pem.contains("RSA PRIVATE KEY") {
-                KeyKind::Rsa
-            } else if pem.contains("EC PRIVATE KEY") {
-                KeyKind::Ecdsa
-            } else {
-                KeyKind::Ed25519
-            };
-            let kc_id = self.find_or_create_keychain_identity(
-                kind,
-                &username,
-                &host.label,
-                pem,
-                &host.vault_id,
-            )?;
-            host.keychain_item_id = Some(kc_id);
+        if let Some(pem_raw) = key_pem.filter(|s| !s.trim().is_empty()) {
+            let pem = pem_raw.trim();
+            let existing_matches = host
+                .keychain_item_id
+                .as_deref()
+                .and_then(|kid| {
+                    self.doc
+                        .keychain_items
+                        .iter()
+                        .find(|k| k.id == kid && k.kind != KeyKind::Password)
+                })
+                .is_some_and(|k| {
+                    self.keychain_secret(&k.id)
+                        .as_deref()
+                        .is_some_and(|s| s.trim() == pem)
+                });
+            if !existing_matches {
+                let username = host.username.clone().unwrap_or_default();
+                let kind = if pem.contains("RSA PRIVATE KEY") {
+                    KeyKind::Rsa
+                } else if pem.contains("EC PRIVATE KEY") {
+                    KeyKind::Ecdsa
+                } else {
+                    KeyKind::Ed25519
+                };
+                let kc_id = self.find_or_create_keychain_identity(
+                    kind,
+                    &username,
+                    &host.label,
+                    pem,
+                    &host.vault_id,
+                )?;
+                host.keychain_item_id = Some(kc_id);
+            }
             let _ = delete_local_secret(
                 &self.vault_path,
                 "host-secrets",
@@ -1471,18 +1555,34 @@ impl LinuxWorkbenchState {
         } else {
             vault_id.trim()
         };
+        let norm_secret = if kind == KeyKind::Password {
+            secret
+        } else {
+            secret.trim()
+        };
         for item in &self.doc.keychain_items {
             let item_vault = if item.vault_id.trim().is_empty() {
                 "personal"
             } else {
                 item.vault_id.trim()
             };
-            let item_user = item.default_username.as_deref().unwrap_or("");
-            if item_vault == norm_vault
-                && item.kind == kind
-                && item_user.eq_ignore_ascii_case(username)
-                && self.keychain_secret(&item.id).as_deref() == Some(secret)
-            {
+            if item_vault != norm_vault {
+                continue;
+            }
+            let Some(stored) = self.keychain_secret(&item.id) else {
+                continue;
+            };
+            if kind == KeyKind::Password {
+                let item_user = item.default_username.as_deref().unwrap_or("");
+                if item.kind == KeyKind::Password
+                    && stored == norm_secret
+                    && (item_user.is_empty()
+                        || username.is_empty()
+                        || item_user.eq_ignore_ascii_case(username))
+                {
+                    return Ok(item.id.clone());
+                }
+            } else if item.kind != KeyKind::Password && stored.trim() == norm_secret {
                 return Ok(item.id.clone());
             }
         }
@@ -1856,9 +1956,39 @@ impl LinuxWorkbenchState {
         host_id: &str,
         target: DuplicateTargetGroup,
     ) -> tb_core::Result<Option<Host>> {
-        let Some(source) = self.doc.hosts.iter().find(|h| h.id == host_id).cloned() else {
+        let Some(mut source) = self.doc.hosts.iter().find(|h| h.id == host_id).cloned() else {
             return Ok(None);
         };
+        // Promote any legacy direct secret on the source into Keychain ONCE so original and
+        // duplicate share one Keychain identity instead of creating duplicate entries.
+        let has_valid_kc = source
+            .keychain_item_id
+            .as_deref()
+            .is_some_and(|kid| self.doc.keychain_items.iter().any(|k| k.id == kid));
+        if !has_valid_kc {
+            let has_direct_pw = load_local_secret(
+                &self.vault_path,
+                "host-secrets",
+                &format!("host:{}:password", source.id),
+            )
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.is_empty());
+            let has_direct_key = load_local_secret(
+                &self.vault_path,
+                "host-secrets",
+                &format!("host:{}:key", source.id),
+            )
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.is_empty());
+            if has_direct_pw || has_direct_key {
+                let _ = self.promote_direct_host_secrets_into_keychain();
+                if let Some(refreshed) = self.doc.hosts.iter().find(|h| h.id == host_id).cloned() {
+                    source = refreshed;
+                }
+            }
+        }
         let target_group = match target {
             DuplicateTargetGroup::SameGroup => source.group_id.clone(),
             DuplicateTargetGroup::TopLevel => None,
@@ -1888,18 +2018,20 @@ impl LinuxWorkbenchState {
         copy.label = label;
         copy.group_id = target_group;
         self.doc.hosts.push(copy.clone());
-        let _ = copy_local_secret(
-            &self.vault_path,
-            "host-secrets",
-            &format!("host:{}:password", source.id),
-            &format!("host:{new_id}:password"),
-        );
-        let _ = copy_local_secret(
-            &self.vault_path,
-            "host-secrets",
-            &format!("host:{}:key", source.id),
-            &format!("host:{new_id}:key"),
-        );
+        if copy.keychain_item_id.is_none() {
+            let _ = copy_local_secret(
+                &self.vault_path,
+                "host-secrets",
+                &format!("host:{}:password", source.id),
+                &format!("host:{new_id}:password"),
+            );
+            let _ = copy_local_secret(
+                &self.vault_path,
+                "host-secrets",
+                &format!("host:{}:key", source.id),
+                &format!("host:{new_id}:key"),
+            );
+        }
         self.save()?;
         Ok(Some(copy))
     }

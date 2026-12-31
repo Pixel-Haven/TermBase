@@ -50,8 +50,8 @@ extract_team_ou() {
 
 RESOLVED_IDENTITY="$(resolve_codesign_identity)"
 
-echo "1/4 Building release Rust libtb_ffi.a..."
-(cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p tb-ffi)
+echo "1/4 Building release Rust libtb_ffi.a and termbase CLI/MCP binary..."
+(cd "${ROOT_DIR}" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -p tb-ffi -p tb-cli)
 
 echo "2/4 Building native Swift macOS app (TermBaseMac)..."
 # Force relink against freshly compiled Rust libtb_ffi.a even when Swift sources did not change.
@@ -64,13 +64,16 @@ echo "3/4 Packaging ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 cp "${ROOT_DIR}/apple/.build/release/TermBaseMac" "${APP_BUNDLE}/Contents/MacOS/TermBase"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/TermBase"
+cp "${ROOT_DIR}/target/release/termbase" "${APP_BUNDLE}/Contents/MacOS/termbase"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/TermBase" "${APP_BUNDLE}/Contents/MacOS/termbase"
 
-if otool -L "${APP_BUNDLE}/Contents/MacOS/TermBase" | tail -n +2 | grep -qE 'libtb_ffi\.dylib|/Users/|/tmp/|/var/'; then
-  echo "ERROR: TermBase binary linked a non-system dynamic library:" >&2
-  otool -L "${APP_BUNDLE}/Contents/MacOS/TermBase" >&2
-  exit 1
-fi
+for bin in "${APP_BUNDLE}/Contents/MacOS/TermBase" "${APP_BUNDLE}/Contents/MacOS/termbase"; do
+  if otool -L "${bin}" | tail -n +2 | grep -qE 'libtb_ffi\.dylib|/Users/|/tmp/|/var/'; then
+    echo "ERROR: ${bin} linked a non-system dynamic library:" >&2
+    otool -L "${bin}" >&2
+    exit 1
+  fi
+done
 
 if [[ -f "${ROOT_DIR}/brand/icons/generated/TermBase.icns" ]]; then
   cp "${ROOT_DIR}/brand/icons/generated/TermBase.icns" "${APP_BUNDLE}/Contents/Resources/TermBase.icns"

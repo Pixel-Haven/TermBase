@@ -310,6 +310,7 @@ public sealed partial class MainWindow
                 ("\uE710", p.BrandEmerald, "New Host Connection", "SSH, RDP, Mosh, Telnet, Serial, AWS SSM, or kubectl", "Ctrl+N", () => _ = ShowHostEditorDialogAsync(null)),
                 ("\uE896", p.Text, "Import Connections…", "OpenSSH, PuTTY, MobaXterm, Termius, Tabby, RDP", "Ctrl+Shift+I", () => _ = ShowImportWizardDialogAsync()),
                 ("\uE945", "#A78BFA", "AI Shell Composer", "Generate safe shell commands from natural language", "Ctrl+Shift+K", () => _ = ShowAiComposerDialogAsync(_openTabs.FirstOrDefault(t => t.Id == _activeTabId))),
+                ("\uE968", p.BrandEmerald, "AI Agents & MCP Server…", "Connect Claude, Cursor, Antigravity, Codex (Never Keychain)", "", () => _ = ShowMcpServerDialogAsync()),
                 ("\uE700", p.Text, "Toggle Side Panel", "Show or hide vaults navigation", "Ctrl+B", () => ToggleSidebar()),
                 ("\uE89F", p.Text, "Split Active Terminal", "Open or close side-by-side split pane", "Ctrl+D", () => ToggleSplitOnActiveTab()),
                 ("\uE8B7", p.Text, "Open Dual-Pane SFTP", "Transfer files between local disk and remote SSH host", "", () => OpenSftpTab(null)),
@@ -1356,12 +1357,22 @@ public sealed partial class MainWindow
             RebuildHostKeychainCombo(nextVault, activeKc);
         };
 
-        var curPw = editingId is not null ? ResolveHostPassword(editingId) ?? "" : "";
-        var curPem = editingId is not null ? ResolveHostKeyPem(editingId) ?? "" : "";
-        var passBox = new PasswordBox { Header = "Password (encrypted in AES-256-GCM Vault)", Password = curPw };
+        var hasLinkedKc = !string.IsNullOrEmpty(curKcId)
+            && _keychainItems.Any(k => GetStr(k, "id") == curKcId);
+        // Only pre-fill direct password/PEM fields when the host isn't already bound to a Keychain identity;
+        // otherwise leave them empty so editing a duplicated connection preserves the shared Keychain entry.
+        var curPw = (!hasLinkedKc && editingId is not null) ? ResolveHostPassword(editingId) ?? "" : "";
+        var curPem = (!hasLinkedKc && editingId is not null) ? ResolveHostKeyPem(editingId) ?? "" : "";
+        var passBox = new PasswordBox
+        {
+            Header = "Password (encrypted in AES-256-GCM Vault)",
+            PlaceholderText = hasLinkedKc ? "Using selected Keychain identity (leave blank to keep)" : "Optional password",
+            Password = curPw,
+        };
         var pemBox = new TextBox
         {
             Header = "SSH Private Key (PEM / OpenSSH)",
+            PlaceholderText = hasLinkedKc ? "Using selected Keychain identity (leave blank to keep)" : "Paste PEM private key or click Browse…",
             AcceptsReturn = true,
             Height = 84,
             FontFamily = new FontFamily("Cascadia Mono, Consolas"),
@@ -1502,14 +1513,39 @@ public sealed partial class MainWindow
         var lbl = string.IsNullOrWhiteSpace(labelBox.Text) ? (string.IsNullOrEmpty(addr) ? "New Host" : addr) : labelBox.Text.Trim();
         var portNum = int.TryParse(portBox.Text?.Trim(), out var pn) ? pn : (proto == "rdp" ? 3389 : 22);
 
-        if (!string.IsNullOrEmpty(passBox.Password))
-            SetVaultSecret("host-secrets", $"host:{hid}:password", passBox.Password);
-        if (!string.IsNullOrWhiteSpace(pemBox.Text))
-            SetVaultSecret("host-secrets", $"host:{hid}:key", pemBox.Text.Trim());
-
         var vaultObj = LoadOrCreateVaultObject();
         var hostsArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
         vaultObj["hosts"] = hostsArr;
+
+        var trimmedUser = userBox.Text?.Trim() ?? "";
+        if (!string.IsNullOrEmpty(passBox.Password))
+        {
+            var matchedKid = FindOrCreateKeychainIdentity(vaultObj, vScope, "password", trimmedUser, lbl, passBox.Password, kcId);
+            if (!string.IsNullOrEmpty(matchedKid))
+            {
+                kcId = matchedKid;
+                DeleteVaultSecret("host-secrets", $"host:{hid}:password");
+            }
+            else
+            {
+                SetVaultSecret("host-secrets", $"host:{hid}:password", passBox.Password);
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(pemBox.Text))
+        {
+            var pemTrimmed = pemBox.Text.Trim();
+            var pemKind = pemTrimmed.Contains("RSA PRIVATE KEY") ? "rsa" : (pemTrimmed.Contains("EC PRIVATE KEY") ? "ecdsa" : "ed25519");
+            var matchedKid = FindOrCreateKeychainIdentity(vaultObj, vScope, pemKind, trimmedUser, lbl, pemTrimmed, kcId);
+            if (!string.IsNullOrEmpty(matchedKid))
+            {
+                kcId = matchedKid;
+                DeleteVaultSecret("host-secrets", $"host:{hid}:key");
+            }
+            else
+            {
+                SetVaultSecret("host-secrets", $"host:{hid}:key", pemTrimmed);
+            }
+        }
 
         var hostNode = new JsonObject
         {
@@ -2718,5 +2754,142 @@ public sealed partial class MainWindow
         foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             arr.Add(part);
         return arr;
+    }
+
+    // ─── AI Agents & Local MCP Server Setup Modal (Zero Keychain Access) ───────
+    private async Task ShowMcpServerDialogAsync()
+    {
+        var p = CurrentPalette;
+        var bundledCli = Path.Combine(AppContext.BaseDirectory, "cli", "termbase.exe");
+        var installedCli = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "TermBase", "cli", "termbase.exe");
+        var binPath = File.Exists(bundledCli) ? bundledCli : (File.Exists(installedCli) ? installedCli : "termbase.exe");
+        var jsonBinPath = binPath.Replace("\\", "\\\\");
+
+        var root = new StackPanel { Spacing = 12, MinWidth = 540, MaxWidth = 600 };
+
+        // Zero-Keychain Security Banner
+        var secCard = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(1),
+            BorderBrush = PureNeutralTokens.Brush("#1F6B3B"),
+            Background = PureNeutralTokens.Brush(_isDarkTheme ? "#12261A" : "#EAF7EF"),
+            Padding = new Thickness(12, 10, 12, 10),
+        };
+        var secStack = new StackPanel { Spacing = 3 };
+        secStack.Children.Add(new TextBlock
+        {
+            Text = "Zero Keychain Access — Enforced in Rust Core",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            FontSize = 12.5,
+            Foreground = PureNeutralTokens.Brush(p.Text),
+        });
+        secStack.Children.Add(new TextBlock
+        {
+            Text = "Keychain items, SSH private keys, passwords, passphrases, and OAuth tokens are NEVER exposed to MCP clients. SSH & SFTP commands authenticate locally inside TermBase and enforce Production Safe Mode.",
+            FontSize = 11.5,
+            Foreground = PureNeutralTokens.Brush(p.Muted),
+            TextWrapping = TextWrapping.WrapWholeWords,
+        });
+        secCard.Child = secStack;
+        root.Children.Add(secCard);
+
+        var clientCombo = new ComboBox { Header = "AI Agent / MCP Client", HorizontalAlignment = HorizontalAlignment.Stretch };
+        string[] clients = ["Claude Code", "Claude Desktop", "Cursor", "Antigravity", "Codex", "VS Code"];
+        foreach (var c in clients) clientCombo.Items.Add(c);
+        clientCombo.SelectedIndex = 0;
+
+        var mutatingCheck = new CheckBox
+        {
+            Content = "Allow non-destructive mutating commands (--allow-mutating)",
+            IsChecked = false,
+        };
+
+        var hintText = new TextBlock
+        {
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 11,
+            Foreground = PureNeutralTokens.Brush(p.Muted),
+            TextWrapping = TextWrapping.WrapWholeWords,
+        };
+
+        var configBox = new TextBox
+        {
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            FontSize = 11.5,
+            MinHeight = 132,
+            TextWrapping = TextWrapping.Wrap,
+        };
+
+        void RefreshSnippet()
+        {
+            var allowMut = mutatingCheck.IsChecked == true;
+            var argsJson = allowMut ? "\"mcp\", \"serve\", \"--allow-mutating\"" : "\"mcp\", \"serve\"";
+            var argsCli = allowMut ? "mcp serve --allow-mutating" : "mcp serve";
+            switch (clientCombo.SelectedIndex)
+            {
+                case 0: // Claude Code
+                    hintText.Text = "Run in PowerShell or Terminal to register globally for Claude Code:";
+                    configBox.Text = $"claude mcp add termbase -- \"{binPath}\" {argsCli}";
+                    break;
+                case 1: // Claude Desktop
+                    hintText.Text = @"%APPDATA%\Claude\claude_desktop_config.json";
+                    configBox.Text = "{\n  \"mcpServers\": {\n    \"termbase\": {\n      \"command\": \"" + jsonBinPath + "\",\n      \"args\": [" + argsJson + "]\n    }\n  }\n}";
+                    break;
+                case 2: // Cursor
+                    hintText.Text = @"%USERPROFILE%\.cursor\mcp.json";
+                    configBox.Text = "{\n  \"mcpServers\": {\n    \"termbase\": {\n      \"command\": \"" + jsonBinPath + "\",\n      \"args\": [" + argsJson + "]\n    }\n  }\n}";
+                    break;
+                case 3: // Antigravity
+                    hintText.Text = @"%USERPROFILE%\.gemini\antigravity\mcp_config.json";
+                    configBox.Text = "{\n  \"mcpServers\": {\n    \"termbase\": {\n      \"command\": \"" + jsonBinPath + "\",\n      \"args\": [" + argsJson + "]\n    }\n  }\n}";
+                    break;
+                case 4: // Codex
+                    hintText.Text = @"%USERPROFILE%\.codex\config.toml";
+                    configBox.Text = $"[mcp_servers.termbase]\ncommand = \"{jsonBinPath}\"\nargs = [{argsJson}]";
+                    break;
+                default: // VS Code
+                    hintText.Text = ".vscode\\mcp.json";
+                    configBox.Text = "{\n  \"servers\": {\n    \"termbase\": {\n      \"type\": \"stdio\",\n      \"command\": \"" + jsonBinPath + "\",\n      \"args\": [" + argsJson + "]\n    }\n  }\n}";
+                    break;
+            }
+        }
+
+        clientCombo.SelectionChanged += (_, _) => RefreshSnippet();
+        mutatingCheck.Checked += (_, _) => RefreshSnippet();
+        mutatingCheck.Unchecked += (_, _) => RefreshSnippet();
+        RefreshSnippet();
+
+        root.Children.Add(clientCombo);
+        root.Children.Add(mutatingCheck);
+        root.Children.Add(hintText);
+        root.Children.Add(configBox);
+
+        root.Children.Add(new TextBlock
+        {
+            Text = "Available tools (14): list_vaults, list_groups, list_hosts, get_host, list_snippets, list_tunnels, list_workspaces, list_known_hosts, check_safemode, test_connection, ssh_exec, sftp_list, sftp_read, sftp_stat.\nStrictly blocked: Keychain entries, private keys, passwords, OAuth tokens, hosts with ai_policy=never, and destructive commands.",
+            FontSize = 11,
+            Foreground = PureNeutralTokens.Brush(p.Muted),
+            TextWrapping = TextWrapping.WrapWholeWords,
+        });
+
+        var dlg = new ContentDialog
+        {
+            Title = "AI Agents & MCP Server",
+            Content = new ScrollViewer { Content = root, MaxHeight = 460 },
+            PrimaryButtonText = "Copy Config",
+            CloseButtonText = "Done",
+            DefaultButton = ContentDialogButton.Primary,
+        };
+        var res = await ShowDialogSafeAsync(dlg);
+        if (res == ContentDialogResult.Primary)
+        {
+            var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            pkg.SetText(configBox.Text);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+            ShowToast("Copied MCP config to clipboard");
+        }
     }
 }

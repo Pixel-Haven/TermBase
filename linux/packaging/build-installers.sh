@@ -283,7 +283,18 @@ set -euo pipefail
 HERE="$(dirname "$(readlink -f "${0}")")"
 export PATH="${HERE}/usr/bin:${PATH}"
 export XDG_DATA_DIRS="${HERE}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-exec "${HERE}/usr/bin/termbase-linux" "$@"
+case "${1:-}" in
+  --cli)
+    shift
+    exec "${HERE}/usr/bin/termbase" "$@"
+    ;;
+  mcp|hosts|ssh|sftp|rdp|tunnel|serial|import|sync|safemode|keygen|version|--version|-V)
+    exec "${HERE}/usr/bin/termbase" "$@"
+    ;;
+  *)
+    exec "${HERE}/usr/bin/termbase-linux" "$@"
+    ;;
+esac
 APPRUN
 chmod 755 "${APPDIR}/AppRun"
 

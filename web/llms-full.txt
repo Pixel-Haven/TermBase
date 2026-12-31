@@ -11,6 +11,10 @@ TermBase is an Apache-2.0 open-source, strictly clean-room native SSH, RDP, SFTP
 - `PROFILE=saas`: PixelHaven managed cloud at `https://api.termbase.app` with Swipe USD/MVR billing and optional Cloudflare Workers AI free daily relay.
 - `PROFILE=selfhosted`: 100% air-gapped open-source deployment with zero outbound calls to `*.termbase.app`, billing unmounted (404), native PostgreSQL 18 `uuidv7()` schema, OAuth2 PKCE S256 + RFC 9207 `iss`, Ed25519 JWKS entitlements, 4-tier RBAC (`owner`/`admin`/`member`/`readonly`), DPoP + OCC + Idempotency-Key E2EE sync, and CSV/JSON compliance audit logs.
 
-## Local MCP Server (`termbase mcp serve`)
-- Tools: `list_hosts` (never exposes credentials/keys), `check_safemode` (Production Safe Mode evaluation).
-- Destructive and mutating commands require local interactive user approval.
+## Local MCP Server (`termbase mcp serve` / `termbase mcp config`)
+- Transport: Local stdio JSON-RPC 2.0 (protocol `2024-11-05`), live vault reload per request.
+- Bundled binary paths: `/Applications/TermBase.app/Contents/MacOS/termbase` (macOS), `%LOCALAPPDATA%\Programs\TermBase\cli\termbase.exe` (Windows), `/usr/bin/termbase` or `.AppImage` (Linux).
+- Hard Security Invariant: Keychain items, SSH private keys, passwords, passphrases, OAuth tokens, hook commands, and Vault Keys are STRICTLY NEVER EXPOSED via any MCP tool or resource. Remote SSH & SFTP commands authenticate locally in-process inside zeroized Rust buffers.
+- Tools (14): `list_vaults`, `list_groups`, `list_hosts`, `get_host`, `list_snippets`, `list_tunnels`, `list_workspaces`, `list_known_hosts`, `check_safemode`, `test_connection`, `ssh_exec`, `sftp_list`, `sftp_read`, `sftp_stat`.
+- Resources (5): `termbase://vaults`, `termbase://hosts`, `termbase://snippets`, `termbase://tunnels`, `termbase://workspaces`.
+- Safe Mode Policy: Default mode permits read-only diagnostics only; destructive commands are always blocked; `--read-only` enforces strict read-only across all environments; `--allow-mutating` opts into non-destructive mutating commands (Production hosts still require `confirm_mutating: true`); hosts with `ai_policy = never` are denied remote execution.

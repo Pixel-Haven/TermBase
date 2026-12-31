@@ -319,6 +319,9 @@ public sealed partial class MainWindow : Window
         AiToolbarBtn.Background = PureNeutralTokens.Brush(p.AiButtonBg);
         AiToolbarBtn.BorderBrush = PureNeutralTokens.Brush(p.AiButtonBorder);
         AiToolbarBtn.Foreground = PureNeutralTokens.Brush(p.AiButtonFg);
+        McpToolbarBtn.Background = PureNeutralTokens.Brush(p.Toolbar);
+        McpToolbarBtn.BorderBrush = PureNeutralTokens.Brush(p.Border);
+        McpToolbarBtn.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
         PaletteToolbarBtn.Background = PureNeutralTokens.Brush(p.Toolbar);
         PaletteToolbarBtn.BorderBrush = PureNeutralTokens.Brush(p.Border);
         PaletteToolbarBtn.Foreground = PureNeutralTokens.Brush(p.Text);
@@ -901,6 +904,86 @@ public sealed partial class MainWindow : Window
         catch { }
     }
 
+    private static string FindOrCreateKeychainIdentity(
+        JsonObject vaultObj,
+        string vaultScope,
+        string kind,
+        string username,
+        string fallbackLabel,
+        string secret,
+        string? currentKcId = null)
+    {
+        var kcArr = vaultObj["keychain_items"] as JsonArray ?? new JsonArray();
+        vaultObj["keychain_items"] = kcArr;
+        var normScope = string.IsNullOrWhiteSpace(vaultScope) ? "personal" : vaultScope.Trim();
+        var isPw = kind.Equals("password", StringComparison.OrdinalIgnoreCase);
+        var normSecret = isPw ? secret : secret.Trim();
+
+        // 1. If already linked to a Keychain entry with the exact same secret, reuse it directly
+        if (!string.IsNullOrEmpty(currentKcId))
+        {
+            var cur = kcArr.FirstOrDefault(k => k?["id"]?.GetValue<string>() == currentKcId) as JsonObject;
+            if (cur is not null)
+            {
+                var curKind = cur["kind"]?.GetValue<string>() ?? "password";
+                var curIsPw = curKind.Equals("password", StringComparison.OrdinalIgnoreCase);
+                var curSecret = GetKeychainSecret(currentKcId);
+                if (curIsPw == isPw && curSecret is not null && (isPw ? curSecret == normSecret : curSecret.Trim() == normSecret))
+                    return currentKcId;
+            }
+        }
+
+        // 2. Deduplicate against any existing Keychain entry in the same vault scope
+        foreach (var node in kcArr)
+        {
+            if (node is not JsonObject kObj) continue;
+            var existingId = kObj["id"]?.GetValue<string>() ?? "";
+            if (string.IsNullOrEmpty(existingId)) continue;
+            var existingScope = kObj["vault_id"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(existingScope)) existingScope = "personal";
+            if (!existingScope.Equals(normScope, StringComparison.Ordinal)) continue;
+            var existingKind = kObj["kind"]?.GetValue<string>() ?? "password";
+            var existingIsPw = existingKind.Equals("password", StringComparison.OrdinalIgnoreCase);
+            if (existingIsPw != isPw) continue;
+            var existingSecret = GetKeychainSecret(existingId);
+            if (string.IsNullOrEmpty(existingSecret)) continue;
+            if (isPw)
+            {
+                var existingUser = kObj["default_username"]?.GetValue<string>() ?? "";
+                if (existingSecret == normSecret && (string.IsNullOrEmpty(existingUser) || string.IsNullOrEmpty(username) || existingUser.Equals(username, StringComparison.OrdinalIgnoreCase)))
+                    return existingId;
+            }
+            else if (existingSecret.Trim() == normSecret)
+            {
+                return existingId;
+            }
+        }
+
+        // 3. Create a new Keychain identity only when no identical secret exists in this vault
+        var kid = Guid.NewGuid().ToString();
+        if (SetVaultSecret("host-secrets", $"keychain:{kid}:secret", normSecret))
+        {
+            var baseName = !string.IsNullOrWhiteSpace(username)
+                ? $"{username} ({(isPw ? "Password" : kind.ToUpperInvariant())})"
+                : $"{fallbackLabel} ({(isPw ? "Password" : kind.ToUpperInvariant())})";
+            var candidate = baseName;
+            var suffix = 2;
+            while (kcArr.Any(k => (k?["label"]?.GetValue<string>() ?? "").Equals(candidate, StringComparison.OrdinalIgnoreCase)))
+                candidate = $"{baseName} {suffix++}";
+            kcArr.Add(new JsonObject
+            {
+                ["id"] = kid,
+                ["vault_id"] = normScope,
+                ["label"] = candidate,
+                ["kind"] = kind,
+                ["default_username"] = string.IsNullOrWhiteSpace(username) ? null : username,
+                ["hardware_backed"] = false,
+            });
+            return kid;
+        }
+        return "";
+    }
+
     private void PromoteDirectHostSecretsIntoKeychain()
     {
         try
@@ -922,23 +1005,25 @@ public sealed partial class MainWindow : Window
                 var key = string.IsNullOrEmpty(pw) ? GetVaultSecret("host-secrets", $"host:{hid}:key") : null;
                 var secret = !string.IsNullOrEmpty(pw) ? pw : key;
                 if (string.IsNullOrEmpty(secret)) continue;
-                var kid = Guid.NewGuid().ToString();
-                if (SetVaultSecret("host-secrets", $"keychain:{kid}:secret", secret))
+                var isPw = !string.IsNullOrEmpty(pw);
+                var kind = isPw ? "password" : (secret.Contains("RSA PRIVATE KEY") ? "rsa" : (secret.Contains("EC PRIVATE KEY") ? "ecdsa" : "ed25519"));
+                var kid = FindOrCreateKeychainIdentity(
+                    vaultObj,
+                    hObj["vault_id"]?.GetValue<string>() ?? "personal",
+                    kind,
+                    hObj["username"]?.GetValue<string>() ?? "",
+                    hObj["label"]?.GetValue<string>() ?? "Host",
+                    secret,
+                    existingKc);
+                if (!string.IsNullOrEmpty(kid))
                 {
-                    kcArr.Add(new JsonObject
-                    {
-                        ["id"] = kid,
-                        ["vault_id"] = hObj["vault_id"]?.GetValue<string>() ?? "personal",
-                        ["label"] = $"{hObj["label"]?.GetValue<string>() ?? "Host"} ({(string.IsNullOrEmpty(pw) ? "Key" : "Password")})",
-                        ["kind"] = string.IsNullOrEmpty(pw) ? "ed25519" : "password",
-                        ["default_username"] = string.IsNullOrWhiteSpace(hObj["username"]?.GetValue<string>()) ? null : hObj["username"]?.GetValue<string>(),
-                        ["hardware_backed"] = false,
-                    });
                     hObj["keychain_item_id"] = kid;
+                    DeleteVaultSecret("host-secrets", $"host:{hid}:password");
+                    DeleteVaultSecret("host-secrets", $"host:{hid}:key");
                     changed = true;
                 }
             }
-            if (changed) _ = NativeBridge.ConsumeString(NativeBridge.StorageSaveJson(null, NormalizeVaultDocument(vaultObj).ToJsonString()));
+            if (changed) SaveVaultAndReload(vaultObj);
         }
         catch { }
     }
@@ -974,6 +1059,46 @@ public sealed partial class MainWindow : Window
         {
             var cache = new CloudUiCache(_serverOrigin, _cachedAccountEmail, _orgs.ToList(), _teams.ToList(), null, _autoCheckUpdates, _linkedServers.ToList());
             File.WriteAllText(Path.Combine(AppDataDir(), "cloud_ui_cache.json"), JsonSerializer.Serialize(cache));
+            PersistVaultNamesDirectory();
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Writes non-secret vault display names next to `vault.json` so `termbase mcp serve` resolves Org & Team names.
+    /// </summary>
+    private void PersistVaultNamesDirectory()
+    {
+        try
+        {
+            var cfgDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "termbase");
+            Directory.CreateDirectory(cfgDir);
+            var map = new JsonObject
+            {
+                ["personal"] = new JsonObject { ["name"] = "Personal Vault", ["kind"] = "personal" },
+            };
+            foreach (var srv in _linkedServers.Where(s => s.IncludePersonalVault))
+            {
+                map[srv.ScopedVaultId("personal")] = new JsonObject
+                {
+                    ["name"] = $"Personal Vault ({srv.Label})",
+                    ["kind"] = "personal",
+                    ["server_label"] = srv.Label,
+                };
+            }
+            foreach (var o in _orgs)
+            {
+                var entry = new JsonObject { ["name"] = o.Name, ["kind"] = "org", ["role"] = o.Role };
+                if (!string.IsNullOrWhiteSpace(o.ServerLabel)) entry["server_label"] = o.ServerLabel;
+                map[o.VaultScope] = entry;
+            }
+            foreach (var t in _teams)
+            {
+                var entry = new JsonObject { ["name"] = t.Name, ["kind"] = "team", ["role"] = t.Role };
+                if (!string.IsNullOrWhiteSpace(t.ServerLabel)) entry["server_label"] = t.ServerLabel;
+                map[t.VaultScope] = entry;
+            }
+            File.WriteAllText(Path.Combine(cfgDir, "vault_names.json"), map.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         }
         catch { }
     }
@@ -2656,19 +2781,35 @@ public sealed partial class MainWindow : Window
 
     private void DuplicateHost(string hostId, string? targetGroupId, bool useSourceGroup)
     {
+        // Promote any legacy direct secret on the source into Keychain ONCE so original & duplicate share one Keychain entry.
         var vaultObj = LoadOrCreateVaultObject();
         if (vaultObj["hosts"] is not JsonArray arr) return;
         var src = arr.FirstOrDefault(x => x?["id"]?.GetValue<string>() == hostId) as JsonObject;
         if (src is null) return;
+        var srcKcId = src["keychain_item_id"]?.GetValue<string>();
+        var kcArr = vaultObj["keychain_items"] as JsonArray;
+        var hasValidKc = !string.IsNullOrEmpty(srcKcId) && (kcArr?.Any(k => k?["id"]?.GetValue<string>() == srcKcId) == true);
+        if (!hasValidKc && (!string.IsNullOrEmpty(GetVaultSecret("host-secrets", $"host:{hostId}:password")) || !string.IsNullOrEmpty(GetVaultSecret("host-secrets", $"host:{hostId}:key"))))
+        {
+            PromoteDirectHostSecretsIntoKeychain();
+            vaultObj = LoadOrCreateVaultObject();
+            arr = vaultObj["hosts"] as JsonArray;
+            if (arr is null) return;
+            src = arr.FirstOrDefault(x => x?["id"]?.GetValue<string>() == hostId) as JsonObject;
+            if (src is null) return;
+        }
         var clone = (JsonObject)src.DeepClone();
         var newId = Guid.NewGuid().ToString();
         clone["id"] = newId;
         clone["label"] = $"{src["label"]?.GetValue<string>() ?? "Host"} Copy";
         if (!useSourceGroup) clone["group_id"] = string.IsNullOrEmpty(targetGroupId) ? null : targetGroupId;
-        var pw = GetVaultSecret("host-secrets", $"host:{hostId}:password");
-        if (!string.IsNullOrEmpty(pw)) SetVaultSecret("host-secrets", $"host:{newId}:password", pw);
-        var key = GetVaultSecret("host-secrets", $"host:{hostId}:key");
-        if (!string.IsNullOrEmpty(key)) SetVaultSecret("host-secrets", $"host:{newId}:key", key);
+        if (string.IsNullOrEmpty(clone["keychain_item_id"]?.GetValue<string>()))
+        {
+            var pw = GetVaultSecret("host-secrets", $"host:{hostId}:password");
+            if (!string.IsNullOrEmpty(pw)) SetVaultSecret("host-secrets", $"host:{newId}:password", pw);
+            var key = GetVaultSecret("host-secrets", $"host:{hostId}:key");
+            if (!string.IsNullOrEmpty(key)) SetVaultSecret("host-secrets", $"host:{newId}:key", key);
+        }
         arr.Add(clone);
         SaveVaultAndReload(vaultObj);
         ShowToast("Duplicated connection");
@@ -3801,6 +3942,7 @@ public sealed partial class MainWindow : Window
     private async void OnImportHostsClick(object sender, RoutedEventArgs e) => await ShowImportWizardDialogAsync();
     private async void OnOpenPaletteClick(object sender, RoutedEventArgs e) => await ShowCommandPaletteAsync();
     private async void OnOpenAiClick(object sender, RoutedEventArgs e) => await ShowAiComposerDialogAsync(_openTabs.FirstOrDefault(t => t.Id == _activeTabId));
+    private async void OnOpenMcpClick(object sender, RoutedEventArgs e) => await ShowMcpServerDialogAsync();
     private async void OnOpenAccountClick(object sender, RoutedEventArgs e) => await ShowAccountModalAsync();
     private async void OnSyncNowClick(object sender, RoutedEventArgs e) => await TriggerManualSyncAsync();
     private void OnCheckUpdatesClick(object sender, RoutedEventArgs e)

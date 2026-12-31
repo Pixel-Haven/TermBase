@@ -1002,6 +1002,22 @@ public sealed partial class MainWindow : Window
         finally { _suppressVaultSelectorEvent = false; }
     }
 
+    private string DisplayNameForVaultScope(string scope)
+    {
+        if (string.IsNullOrWhiteSpace(scope) || scope == "personal") return "Personal Vault";
+        if (scope == "all") return "All Vaults";
+        var orgMatch = _orgs.FirstOrDefault(o => o.VaultScope == scope);
+        if (orgMatch is not null)
+            return string.IsNullOrWhiteSpace(orgMatch.ServerLabel) ? orgMatch.Name : $"{orgMatch.Name} ({orgMatch.ServerLabel})";
+        var teamMatch = _teams.FirstOrDefault(t => t.VaultScope == scope);
+        if (teamMatch is not null)
+            return string.IsNullOrWhiteSpace(teamMatch.ServerLabel) ? $"Team: {teamMatch.Name}" : $"Team: {teamMatch.Name} ({teamMatch.ServerLabel})";
+        var srvMatch = _linkedServers.FirstOrDefault(s => s.ScopedVaultId("personal") == scope);
+        if (srvMatch is not null)
+            return $"Personal Vault ({srvMatch.Label})";
+        return scope;
+    }
+
     private async Task TriggerManualSyncAsync()
     {
         if (string.IsNullOrWhiteSpace(_accessToken))

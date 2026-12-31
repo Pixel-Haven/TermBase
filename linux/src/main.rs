@@ -2666,7 +2666,8 @@ fn launch_gtk_app() -> ExitCode {
                     Rc::new(RefCell::new(Vec::new()));
                 let kc_dd =
                     gtk4::DropDown::from_strings(&["(No Keychain item — direct credentials)"]);
-                let populate_kc_dd: Rc<dyn Fn(&str, Option<&str>)> = {
+                type PopulateKcFn = Rc<dyn Fn(&str, Option<&str>)>;
+                let populate_kc_dd: PopulateKcFn = {
                     let st_k = Rc::clone(&st_ed);
                     let kc_cell = Rc::clone(&kc_items_cell);
                     let dd = kc_dd.clone();

@@ -414,7 +414,7 @@ public sealed partial class MainWindow : Window
 
             if (!string.IsNullOrEmpty(it.badge))
             {
-                UIElement badgeEl = it.emeraldDot
+                FrameworkElement badgeEl = it.emeraldDot
                     ? new Border
                     {
                         Background = PureNeutralTokens.Brush(p.BrandEmerald),

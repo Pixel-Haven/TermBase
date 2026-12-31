@@ -1246,7 +1246,7 @@ fn launch_gtk_app() -> ExitCode {
                     let route_str = host
                         .jump_chain
                         .first()
-                        .map_or("Direct", String::as_str);
+                        .map_or("Direct", |h| h.hostname.as_str());
                     let proto_lbl = gtk4::Label::new(Some(&format!("{proto_upper} · {route_str}")));
                     proto_lbl.set_hexpand(true);
                     proto_lbl.set_xalign(0.0);

@@ -5381,11 +5381,17 @@ fn launch_gtk_app() -> ExitCode {
             let st_o = Rc::clone(&state);
             let win_o = window.clone();
             let run_sync = Rc::clone(&trigger_cloud_sync);
+            let sw_o = Rc::clone(&rebuild_vault_switcher);
+            let org_o = Rc::clone(&render_orgs_page);
             let toast_o = Rc::clone(&show_toast);
             orgs_new_btn.connect_clicked(move |_| {
-                let (origin, token_opt) = {
+                let (origin, token_opt, refresh_opt) = {
                     let s = st_o.borrow();
-                    (s.server_origin.clone(), s.access_token.clone())
+                    (
+                        s.server_origin.clone(),
+                        s.access_token.clone(),
+                        s.refresh_token.clone(),
+                    )
                 };
                 let Some(tok) = token_opt else {
                     toast_o("Sign in first to create an organization");
@@ -5406,6 +5412,9 @@ fn launch_gtk_app() -> ExitCode {
                 dlg.add_response("cancel", "Cancel");
                 dlg.add_response("create", "Create Org");
                 dlg.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+                let st_c = Rc::clone(&st_o);
+                let sw_c = Rc::clone(&sw_o);
+                let org_c = Rc::clone(&org_o);
                 let sync_c = Rc::clone(&run_sync);
                 let toast_c = Rc::clone(&toast_o);
                 dlg.connect_response(None, move |_, resp| {
@@ -5417,18 +5426,23 @@ fn launch_gtk_app() -> ExitCode {
                         return;
                     }
                     let slug_raw = slug_e.text().trim().to_owned();
-                    let slug = if slug_raw.is_empty() {
+                    let slug_src = if slug_raw.is_empty() {
                         nm.to_lowercase()
-                            .chars()
-                            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                            .collect::<String>()
-                            .trim_matches('-')
-                            .to_owned()
                     } else {
-                        slug_raw
+                        slug_raw.to_lowercase()
                     };
+                    let slug = slug_src
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .filter(|p| !p.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("-");
+                    if slug.len() < 2 {
+                        toast_c("Organization slug must be at least 2 characters");
+                        return;
+                    }
                     let orig = origin.clone();
                     let tk = tok.clone();
+                    let rf = refresh_opt.clone();
                     let nm_c = nm.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
@@ -5436,18 +5450,38 @@ fn launch_gtk_app() -> ExitCode {
                             |e| Err(e.to_string()),
                             |rt| {
                                 rt.block_on(LinuxWorkbenchState::create_cloud_org(
-                                    &orig, &tk, &nm_c, &slug,
+                                    &orig,
+                                    &tk,
+                                    rf.as_deref(),
+                                    &nm_c,
+                                    &slug,
                                 ))
                                 .map_err(|e| e.to_string())
                             },
                         );
                         let _ = tx.send(res);
                     });
+                    let st_r = Rc::clone(&st_c);
+                    let sw_r = Rc::clone(&sw_c);
+                    let org_r = Rc::clone(&org_c);
                     let sc = Rc::clone(&sync_c);
                     let tc = Rc::clone(&toast_c);
                     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
                         match rx.try_recv() {
-                            Ok(Ok(())) => {
+                            Ok(Ok((created_org, rot_access, rot_refresh))) => {
+                                {
+                                    let mut s = st_r.borrow_mut();
+                                    if let Some(next_tok) = rot_access {
+                                        let next_ref = rot_refresh.or_else(|| s.refresh_token.clone());
+                                        s.set_cloud_tokens(next_tok, next_ref);
+                                    }
+                                    if !created_org.id.is_empty() {
+                                        s.orgs.retain(|o| o.id != created_org.id);
+                                        s.orgs.push(created_org);
+                                    }
+                                }
+                                sw_r();
+                                org_r();
                                 tc(&format!("Created organization '{nm}'"));
                                 sc();
                                 gtk4::glib::ControlFlow::Break
@@ -5473,13 +5507,16 @@ fn launch_gtk_app() -> ExitCode {
             let st_t = Rc::clone(&state);
             let win_t = window.clone();
             let run_sync = Rc::clone(&trigger_cloud_sync);
+            let sw_t = Rc::clone(&rebuild_vault_switcher);
+            let org_t = Rc::clone(&render_orgs_page);
             let toast_t = Rc::clone(&show_toast);
             teams_new_btn.connect_clicked(move |_| {
-                let (origin, token_opt, orgs_list, teams_list) = {
+                let (origin, token_opt, refresh_opt, orgs_list, teams_list) = {
                     let s = st_t.borrow();
                     (
                         s.server_origin.clone(),
                         s.access_token.clone(),
+                        s.refresh_token.clone(),
                         s.orgs.clone(),
                         s.teams.clone(),
                     )
@@ -5514,6 +5551,9 @@ fn launch_gtk_app() -> ExitCode {
                 dlg.add_response("cancel", "Cancel");
                 dlg.add_response("create", "Create Team");
                 dlg.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+                let st_c = Rc::clone(&st_t);
+                let sw_c = Rc::clone(&sw_t);
+                let org_c = Rc::clone(&org_t);
                 let sync_c = Rc::clone(&run_sync);
                 let toast_c = Rc::clone(&toast_t);
                 dlg.connect_response(None, move |_, resp| {
@@ -5535,13 +5575,17 @@ fn launch_gtk_app() -> ExitCode {
                         .map(|t| t.id.clone());
                     let slug = nm
                         .to_lowercase()
-                        .chars()
-                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                        .collect::<String>()
-                        .trim_matches('-')
-                        .to_owned();
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .filter(|p| !p.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("-");
+                    if slug.len() < 2 {
+                        toast_c("Team slug must be at least 2 characters");
+                        return;
+                    }
                     let orig = origin.clone();
                     let tk = tok.clone();
+                    let rf = refresh_opt.clone();
                     let oid = org.id.clone();
                     let nm_c = nm.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -5552,6 +5596,7 @@ fn launch_gtk_app() -> ExitCode {
                                 rt.block_on(LinuxWorkbenchState::create_cloud_team(
                                     &orig,
                                     &tk,
+                                    rf.as_deref(),
                                     &oid,
                                     &nm_c,
                                     &slug,
@@ -5562,11 +5607,27 @@ fn launch_gtk_app() -> ExitCode {
                         );
                         let _ = tx.send(res);
                     });
+                    let st_r = Rc::clone(&st_c);
+                    let sw_r = Rc::clone(&sw_c);
+                    let org_r = Rc::clone(&org_c);
                     let sc = Rc::clone(&sync_c);
                     let tc = Rc::clone(&toast_c);
                     gtk4::glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
                         match rx.try_recv() {
-                            Ok(Ok(())) => {
+                            Ok(Ok((created_team, rot_access, rot_refresh))) => {
+                                {
+                                    let mut s = st_r.borrow_mut();
+                                    if let Some(next_tok) = rot_access {
+                                        let next_ref = rot_refresh.or_else(|| s.refresh_token.clone());
+                                        s.set_cloud_tokens(next_tok, next_ref);
+                                    }
+                                    if !created_team.id.is_empty() {
+                                        s.teams.retain(|t| t.id != created_team.id);
+                                        s.teams.push(created_team);
+                                    }
+                                }
+                                sw_r();
+                                org_r();
                                 tc(&format!("Created team '{nm}'"));
                                 sc();
                                 gtk4::glib::ControlFlow::Break

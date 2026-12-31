@@ -118,6 +118,12 @@ func DefaultLimits() Limits {
 // ScopeDescriptor represents an authorized vault sync scope in GET /v2/sync/scopes.
 type ScopeDescriptor struct {
 	Scope                    string        `json:"scope"`
+	DisplayName              string        `json:"display_name,omitempty"`
+	OrganizationID           string        `json:"organization_id,omitempty"`
+	OrganizationName         string        `json:"organization_name,omitempty"`
+	TeamID                   string        `json:"team_id,omitempty"`
+	TeamName                 string        `json:"team_name,omitempty"`
+	Slug                     string        `json:"slug,omitempty"`
 	Role                     orgs.Role     `json:"role"`
 	Epoch                    int64         `json:"epoch"`
 	Horizon                  int64         `json:"horizon"`
@@ -233,6 +239,7 @@ func (e *Engine) ListScopes(ctx context.Context, accountID string) (ScopesRespon
 	if err == nil {
 		scopes = append(scopes, ScopeDescriptor{
 			Scope:                    "personal",
+			DisplayName:              "Personal Vault",
 			Role:                     orgs.RoleOwner,
 			Epoch:                    personalEpoch,
 			Horizon:                  personalHorizon,
@@ -244,7 +251,7 @@ func (e *Engine) ListScopes(ctx context.Context, accountID string) (ScopesRespon
 
 	// 2. Organization scopes
 	orgRows, err := e.pool.Query(ctx, `
-		SELECT s.owner_id::text, m.role, s.epoch, s.head_revision, o.policy_json, s.vault_key_rotation_required,
+		SELECT s.owner_id::text, o.name, o.slug, m.role, s.epoch, s.head_revision, o.policy_json, s.vault_key_rotation_required,
 		       EXISTS(SELECT 1 FROM sync_stopped_states st WHERE st.scope_id = s.id)
 		FROM sync_scopes s
 		JOIN organizations o ON o.id = s.owner_id
@@ -256,11 +263,11 @@ func (e *Engine) ListScopes(ctx context.Context, accountID string) (ScopesRespon
 		return ScopesResponse{}, "", err
 	}
 	for orgRows.Next() {
-		var ownerID, roleStr string
+		var ownerID, orgName, orgSlug, roleStr string
 		var epoch, horizon int64
 		var polBytes []byte
 		var rot, stopped bool
-		if err := orgRows.Scan(&ownerID, &roleStr, &epoch, &horizon, &polBytes, &rot, &stopped); err != nil {
+		if err := orgRows.Scan(&ownerID, &orgName, &orgSlug, &roleStr, &epoch, &horizon, &polBytes, &rot, &stopped); err != nil {
 			orgRows.Close()
 			return ScopesResponse{}, "", err
 		}
@@ -268,6 +275,10 @@ func (e *Engine) ListScopes(ctx context.Context, accountID string) (ScopesRespon
 		_ = json.Unmarshal(polBytes, &pol)
 		scopes = append(scopes, ScopeDescriptor{
 			Scope:                    "org:" + ownerID,
+			DisplayName:              orgName,
+			OrganizationID:           ownerID,
+			OrganizationName:         orgName,
+			Slug:                     orgSlug,
 			Role:                     orgs.Role(roleStr),
 			Epoch:                    epoch,
 			Horizon:                  horizon,
@@ -280,7 +291,7 @@ func (e *Engine) ListScopes(ctx context.Context, accountID string) (ScopesRespon
 
 	// 3. Team scopes
 	teamRows, err := e.pool.Query(ctx, `
-		SELECT s.owner_id::text, tm.role, s.epoch, s.head_revision, o.policy_json, s.vault_key_rotation_required,
+		SELECT s.owner_id::text, t.name, t.slug, o.id::text, o.name, tm.role, s.epoch, s.head_revision, o.policy_json, s.vault_key_rotation_required,
 		       EXISTS(SELECT 1 FROM sync_stopped_states st WHERE st.scope_id = s.id)
 		FROM sync_scopes s
 		JOIN teams t ON t.id = s.owner_id
@@ -293,11 +304,11 @@ func (e *Engine) ListScopes(ctx context.Context, accountID string) (ScopesRespon
 		return ScopesResponse{}, "", err
 	}
 	for teamRows.Next() {
-		var ownerID, roleStr string
+		var ownerID, teamName, teamSlug, orgID, orgName, roleStr string
 		var epoch, horizon int64
 		var polBytes []byte
 		var rot, stopped bool
-		if err := teamRows.Scan(&ownerID, &roleStr, &epoch, &horizon, &polBytes, &rot, &stopped); err != nil {
+		if err := teamRows.Scan(&ownerID, &teamName, &teamSlug, &orgID, &orgName, &roleStr, &epoch, &horizon, &polBytes, &rot, &stopped); err != nil {
 			teamRows.Close()
 			return ScopesResponse{}, "", err
 		}
@@ -305,6 +316,12 @@ func (e *Engine) ListScopes(ctx context.Context, accountID string) (ScopesRespon
 		_ = json.Unmarshal(polBytes, &pol)
 		scopes = append(scopes, ScopeDescriptor{
 			Scope:                    "team:" + ownerID,
+			DisplayName:              orgName + " / " + teamName,
+			OrganizationID:           orgID,
+			OrganizationName:         orgName,
+			TeamID:                   ownerID,
+			TeamName:                 teamName,
+			Slug:                     teamSlug,
 			Role:                     orgs.Role(roleStr),
 			Epoch:                    epoch,
 			Horizon:                  horizon,

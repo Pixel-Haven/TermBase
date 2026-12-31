@@ -1823,62 +1823,127 @@ public final class TermBaseAppState {
     }
 
     public func createOrganization(name: String, slug: String) {
-        guard let token = accessToken, !token.isEmpty else {
+        guard let initialToken = accessToken, !initialToken.isEmpty else {
             cloudError = "Sign in to TermBase Cloud first."
             return
         }
         let origin = serverOrigin
+        let initialRefresh = refreshToken
+        let clientId = Self.oauthClientId
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !cleanName.isEmpty, !cleanSlug.isEmpty else {
-            cloudError = "Organization name and slug are required."
+        guard !cleanName.isEmpty, cleanSlug.count >= 2 else {
+            cloudError = "Organization name and valid slug (2+ characters) are required."
             return
         }
         cloudLoading = true
         cloudError = nil
         Task {
-            let res = await Task.detached(priority: .userInitiated) {
-                NativeCloud.createOrg(origin: origin, token: token, name: cleanName, slug: cleanSlug)
+            let outcome = await Task.detached(priority: .userInitiated) {
+                var activeToken = initialToken
+                var rotatedAccess: String? = nil
+                var rotatedRefresh: String? = nil
+                var res = NativeCloud.createOrg(origin: origin, token: activeToken, name: cleanName, slug: cleanSlug)
+                if case let .failure(err) = res,
+                   Self.isAuthExpiredMessage(err.localizedDescription),
+                   let rt = initialRefresh, !rt.isEmpty,
+                   case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: origin, clientId: clientId, refreshToken: rt)
+                {
+                    activeToken = bundle.accessToken
+                    rotatedAccess = bundle.accessToken
+                    rotatedRefresh = bundle.refreshToken
+                    res = NativeCloud.createOrg(origin: origin, token: activeToken, name: cleanName, slug: cleanSlug)
+                }
+                return (res: res, rotatedAccess: rotatedAccess, rotatedRefresh: rotatedRefresh)
             }.value
             self.cloudLoading = false
-            switch res {
+            if let nextAccess = outcome.rotatedAccess, !nextAccess.isEmpty {
+                self.accessToken = nextAccess
+                self.saveVaultSecret(nextAccess, account: "oauth-access-token", namespace: "cloud")
+            }
+            if let nextRefresh = outcome.rotatedRefresh, !nextRefresh.isEmpty {
+                self.refreshToken = nextRefresh
+                self.saveVaultSecret(nextRefresh, account: "oauth-refresh-token", namespace: "cloud")
+            }
+            switch outcome.res {
             case let .success(org):
-                self.showToast("Created organization \"\(org.name)\"")
+                self.orgs.removeAll { $0.id == org.id }
+                self.orgs.append(org)
                 self.selectedOrgId = org.id
+                self.saveCachedCloudProfile()
+                self.showToast("Created organization \"\(org.name)\"")
                 self.refreshCloudAccount()
             case let .failure(err):
                 self.cloudError = err.localizedDescription
+                self.showToast("Could not create organization: \(err.localizedDescription)")
             }
         }
     }
 
     public func createTeam(orgId: String, name: String, slug: String, parentTeamId: String? = nil) {
-        guard let token = accessToken, !token.isEmpty else {
+        guard let initialToken = accessToken, !initialToken.isEmpty else {
             cloudError = "Sign in to TermBase Cloud first."
             return
         }
         let origin = serverOrigin
+        let initialRefresh = refreshToken
+        let clientId = Self.oauthClientId
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !cleanName.isEmpty, !cleanSlug.isEmpty else {
-            cloudError = "Team name and slug are required."
+        guard !cleanName.isEmpty, cleanSlug.count >= 2 else {
+            cloudError = "Team name and valid slug (2+ characters) are required."
             return
         }
         cloudLoading = true
         cloudError = nil
         Task {
-            let res = await Task.detached(priority: .userInitiated) {
-                NativeCloud.createTeam(origin: origin, token: token, orgId: orgId, name: cleanName, slug: cleanSlug, parentTeamId: parentTeamId)
+            let outcome = await Task.detached(priority: .userInitiated) {
+                var activeToken = initialToken
+                var rotatedAccess: String? = nil
+                var rotatedRefresh: String? = nil
+                var res = NativeCloud.createTeam(origin: origin, token: activeToken, orgId: orgId, name: cleanName, slug: cleanSlug, parentTeamId: parentTeamId)
+                if case let .failure(err) = res,
+                   Self.isAuthExpiredMessage(err.localizedDescription),
+                   let rt = initialRefresh, !rt.isEmpty,
+                   case let .success(bundle) = NativeCloud.refreshOAuthToken(origin: origin, clientId: clientId, refreshToken: rt)
+                {
+                    activeToken = bundle.accessToken
+                    rotatedAccess = bundle.accessToken
+                    rotatedRefresh = bundle.refreshToken
+                    res = NativeCloud.createTeam(origin: origin, token: activeToken, orgId: orgId, name: cleanName, slug: cleanSlug, parentTeamId: parentTeamId)
+                }
+                return (res: res, rotatedAccess: rotatedAccess, rotatedRefresh: rotatedRefresh)
             }.value
             self.cloudLoading = false
-            switch res {
+            if let nextAccess = outcome.rotatedAccess, !nextAccess.isEmpty {
+                self.accessToken = nextAccess
+                self.saveVaultSecret(nextAccess, account: "oauth-access-token", namespace: "cloud")
+            }
+            if let nextRefresh = outcome.rotatedRefresh, !nextRefresh.isEmpty {
+                self.refreshToken = nextRefresh
+                self.saveVaultSecret(nextRefresh, account: "oauth-refresh-token", namespace: "cloud")
+            }
+            switch outcome.res {
             case let .success(team):
+                self.allTeams.removeAll { $0.id == team.id }
+                self.allTeams.append(team)
+                if self.selectedOrgId == orgId {
+                    self.orgTeams.removeAll { $0.id == team.id }
+                    self.orgTeams.append(team)
+                }
+                self.saveCachedCloudProfile()
                 self.showToast("Created team \"\(team.name)\"")
                 self.refreshCloudAccount()
             case let .failure(err):
                 self.cloudError = err.localizedDescription
+                self.showToast("Could not create team: \(err.localizedDescription)")
             }
         }
+    }
+
+    private nonisolated static func isAuthExpiredMessage(_ message: String) -> Bool {
+        let low = message.lowercased()
+        return low.contains("401") || low.contains("unauthorized") || low.contains("expired") || low.contains("invalid token")
     }
 
     public func selectWorkspace(scope: String, name: String, role: VaultRole) {

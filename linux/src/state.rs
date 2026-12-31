@@ -1739,37 +1739,119 @@ impl LinuxWorkbenchState {
         })
     }
 
-    /// Creates a new cloud organization via `POST /v2/orgs`.
+    /// Creates a new cloud organization via `POST /v2/orgs`, transparently rotating an
+    /// expired access token when a `refresh_token` is present.
     pub async fn create_cloud_org(
         origin: &str,
         token: &str,
+        refresh_token: Option<&str>,
         name: &str,
         slug: &str,
-    ) -> tb_core::Result<()> {
+    ) -> tb_core::Result<(CloudOrgInfo, Option<String>, Option<String>)> {
         let client = CloudApiClient::new(origin)?;
-        let _ = client
-            .create_org(token, &serde_json::json!({ "name": name, "slug": slug }))
-            .await?;
-        Ok(())
+        let body = serde_json::json!({ "name": name, "slug": slug });
+        let mut rotated_access: Option<String> = None;
+        let mut rotated_refresh: Option<String> = None;
+        let val = match client.create_org(token, &body).await {
+            Ok(v) => v,
+            Err(err)
+                if err.code == tb_core::ErrorCode::AuthFailed
+                    && refresh_token.is_some_and(|rt| !rt.trim().is_empty()) =>
+            {
+                let rt = refresh_token.unwrap_or_default().trim();
+                let refreshed = client.refresh_token("termbase-linux", rt).await?;
+                let next_tok = refreshed.access_token.clone();
+                rotated_access = Some(refreshed.access_token);
+                rotated_refresh = refreshed.refresh_token;
+                client.create_org(&next_tok, &body).await?
+            }
+            Err(err) => return Err(err),
+        };
+        let org = CloudOrgInfo {
+            id: val
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            name: val
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(name)
+                .to_owned(),
+            slug: val
+                .get("slug")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(slug)
+                .to_owned(),
+            role: val
+                .get("caller_role")
+                .or_else(|| val.get("role"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("owner")
+                .to_owned(),
+        };
+        Ok((org, rotated_access, rotated_refresh))
     }
 
-    /// Creates a new nested team via `POST /v2/orgs/{org_id}/teams`.
+    /// Creates a new nested team via `POST /v2/orgs/{org_id}/teams`, transparently rotating an
+    /// expired access token when a `refresh_token` is present.
     pub async fn create_cloud_team(
         origin: &str,
         token: &str,
+        refresh_token: Option<&str>,
         org_id: &str,
         name: &str,
         slug: &str,
         parent_team_id: Option<&str>,
-    ) -> tb_core::Result<()> {
+    ) -> tb_core::Result<(CloudTeamInfo, Option<String>, Option<String>)> {
         let client = CloudApiClient::new(origin)?;
         let body = serde_json::json!({
             "name": name,
             "slug": slug,
             "parent_team_id": parent_team_id,
         });
-        let _ = client.create_team(token, org_id, &body).await?;
-        Ok(())
+        let mut rotated_access: Option<String> = None;
+        let mut rotated_refresh: Option<String> = None;
+        let val = match client.create_team(token, org_id, &body).await {
+            Ok(v) => v,
+            Err(err)
+                if err.code == tb_core::ErrorCode::AuthFailed
+                    && refresh_token.is_some_and(|rt| !rt.trim().is_empty()) =>
+            {
+                let rt = refresh_token.unwrap_or_default().trim();
+                let refreshed = client.refresh_token("termbase-linux", rt).await?;
+                let next_tok = refreshed.access_token.clone();
+                rotated_access = Some(refreshed.access_token);
+                rotated_refresh = refreshed.refresh_token;
+                client.create_team(&next_tok, org_id, &body).await?
+            }
+            Err(err) => return Err(err),
+        };
+        let team = CloudTeamInfo {
+            id: val
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            organization_id: org_id.to_owned(),
+            parent_team_id: val
+                .get("parent_team_id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| parent_team_id.map(str::to_owned)),
+            name: val
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(name)
+                .to_owned(),
+            role: val
+                .get("caller_role")
+                .or_else(|| val.get("role"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("owner")
+                .to_owned(),
+        };
+        Ok((team, rotated_access, rotated_refresh))
     }
 
     /// Accepts an incoming org or team invitation.

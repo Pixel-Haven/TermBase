@@ -938,7 +938,7 @@ public sealed partial class MainWindow : Window
         await RefreshCloudWorkspaceAsync(interactive: true);
     }
 
-    private async Task RefreshCloudWorkspaceAsync(bool interactive = false)
+    private async Task RefreshCloudWorkspaceAsync(bool interactive = false, bool waitIfInFlight = false)
     {
         var token = _accessToken;
         if (string.IsNullOrWhiteSpace(token))
@@ -948,8 +948,18 @@ public sealed partial class MainWindow : Window
         }
         if (_syncInFlight)
         {
-            if (interactive) ShowToast("Sync already in progress…");
-            return;
+            if (!waitIfInFlight)
+            {
+                if (interactive) ShowToast("Sync already in progress…");
+                return;
+            }
+            for (var wait = 0; wait < 60 && _syncInFlight; wait++)
+            {
+                await Task.Delay(100);
+            }
+            if (_syncInFlight) return;
+            token = _accessToken;
+            if (string.IsNullOrWhiteSpace(token)) return;
         }
         _syncInFlight = true;
         var origin = _serverOrigin;
@@ -2324,14 +2334,29 @@ public sealed partial class MainWindow : Window
                     p,
                     ("Accept", async () =>
                     {
-                        _ = await Task.Run(() => NativeBridge.ConsumeString(NativeBridge.CloudAcceptInvitationJson(_serverOrigin, _accessToken!, captured.Kind, captured.Id)));
-                        await RefreshCloudWorkspaceAsync();
+                        var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
+                            NativeBridge.ConsumeString(NativeBridge.CloudAcceptInvitationJson(origin, tok, captured.Kind, captured.Id)));
+                        if (!res.ok)
+                        {
+                            ShowToast($"Could not accept invitation: {res.error}");
+                            if (res.authExpired) await ShowAccountModalAsync();
+                            return;
+                        }
+                        await RefreshCloudWorkspaceAsync(interactive: false, waitIfInFlight: true);
                         ShowToast($"Joined {captured.TargetName}");
                     }),
                     ("Decline", async () =>
                     {
-                        _ = await Task.Run(() => NativeBridge.ConsumeString(NativeBridge.CloudDeclineInvitationJson(_serverOrigin, _accessToken!, captured.Kind, captured.Id)));
-                        await RefreshCloudWorkspaceAsync();
+                        var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
+                            NativeBridge.ConsumeString(NativeBridge.CloudDeclineInvitationJson(origin, tok, captured.Kind, captured.Id)));
+                        if (!res.ok)
+                        {
+                            ShowToast($"Could not decline invitation: {res.error}");
+                            if (res.authExpired) await ShowAccountModalAsync();
+                            return;
+                        }
+                        await RefreshCloudWorkspaceAsync(interactive: false, waitIfInFlight: true);
+                        ShowToast($"Declined invitation to {captured.TargetName}");
                     })));
             }
         }
@@ -2340,9 +2365,10 @@ public sealed partial class MainWindow : Window
         foreach (var o in _orgs)
         {
             var captured = o;
+            var teamCount = _teams.Count(t => t.OrganizationId == o.Id);
             MainContentPanel.Children.Add(MakeRowCard(
                 $"{o.Name} ({o.Role})",
-                $"Slug: {o.Slug} · Scope: org:{o.Id}",
+                $"Slug: {o.Slug} · {teamCount} team{(teamCount == 1 ? "" : "s")}",
                 p,
                 ("Switch Vault", () => { _activeVaultScope = $"org:{captured.Id}"; RebuildVaultSelector(); _currentSection = "Hosts"; RenderSection(); })));
         }
@@ -2352,12 +2378,136 @@ public sealed partial class MainWindow : Window
         {
             var captured = t;
             var indent = string.IsNullOrEmpty(t.ParentTeamId) ? "" : "↳ ";
+            var orgName = _orgs.FirstOrDefault(o => o.Id == t.OrganizationId)?.Name ?? "Organization";
             MainContentPanel.Children.Add(MakeRowCard(
                 $"{indent}{t.Name} ({t.Role})",
-                $"Scope: team:{t.Id}",
+                $"{orgName} · Team Vault",
                 p,
                 ("Switch Vault", () => { _activeVaultScope = $"team:{captured.Id}"; RebuildVaultSelector(); _currentSection = "Hosts"; RenderSection(); })));
         }
+    }
+
+    private static string SlugifyCloudName(string? raw)
+    {
+        var sb = new System.Text.StringBuilder();
+        var prevDash = true;
+        foreach (var ch in (raw ?? "").ToLowerInvariant())
+        {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+            {
+                sb.Append(ch);
+                prevDash = false;
+            }
+            else if (!prevDash)
+            {
+                sb.Append('-');
+                prevDash = true;
+            }
+        }
+        return sb.ToString().Trim('-');
+    }
+
+    private async Task<(bool ok, bool authExpired, string? rawJson, string error)> ExecuteCloudMutationWithRefreshAsync(
+        Func<string, string, string?> invoke)
+    {
+        var token = _accessToken;
+        if (string.IsNullOrWhiteSpace(token))
+            return (false, true, null, "Sign in to TermBase Cloud first.");
+
+        var origin = _serverOrigin;
+        var refreshTok = _refreshToken;
+
+        static (bool ok, bool authExpired, string error) InspectCloudResponse(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return (false, false, "Empty response from server");
+            try
+            {
+                using var doc = JsonDocument.Parse(raw);
+                var r = doc.RootElement;
+                if (r.ValueKind == JsonValueKind.Object && r.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.False)
+                {
+                    var err = GetStr(r, "error", GetStr(r, "detail", "Request failed"));
+                    var isAuth = err.Contains("401", StringComparison.OrdinalIgnoreCase)
+                        || err.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
+                        || err.Contains("expired", StringComparison.OrdinalIgnoreCase)
+                        || err.Contains("invalid token", StringComparison.OrdinalIgnoreCase);
+                    return (false, isAuth, err);
+                }
+                if (r.ValueKind == JsonValueKind.Object && r.TryGetProperty("status", out var stEl) && stEl.ValueKind == JsonValueKind.Number && stEl.GetInt32() >= 400)
+                {
+                    var st = stEl.GetInt32();
+                    var detail = GetStr(r, "detail", GetStr(r, "title", $"HTTP {st}"));
+                    return (false, st == 401, detail);
+                }
+                return (true, false, "");
+            }
+            catch (Exception ex)
+            {
+                return (false, false, ex.Message);
+            }
+        }
+
+        var outcome = await Task.Run(() =>
+        {
+            var activeToken = token;
+            string? rotatedAccess = null;
+            string? rotatedRefresh = null;
+
+            var raw = invoke(origin, activeToken);
+            var parsed = InspectCloudResponse(raw);
+
+            if (!parsed.ok && parsed.authExpired && !string.IsNullOrWhiteSpace(refreshTok))
+            {
+                var refRaw = NativeBridge.ConsumeString(NativeBridge.OAuthRefreshJson(origin, "termbase-windows", refreshTok));
+                if (!string.IsNullOrWhiteSpace(refRaw))
+                {
+                    try
+                    {
+                        using var rdoc = JsonDocument.Parse(refRaw);
+                        var rr = rdoc.RootElement;
+                        if (rr.TryGetProperty("access_token", out var atEl) && atEl.ValueKind == JsonValueKind.String)
+                        {
+                            var nextAccess = atEl.GetString();
+                            var nextRefresh = rr.TryGetProperty("refresh_token", out var rtEl) && rtEl.ValueKind == JsonValueKind.String
+                                ? rtEl.GetString()
+                                : null;
+                            if (!string.IsNullOrWhiteSpace(nextAccess))
+                            {
+                                activeToken = nextAccess;
+                                rotatedAccess = nextAccess;
+                                rotatedRefresh = nextRefresh;
+                                raw = invoke(origin, activeToken);
+                                parsed = InspectCloudResponse(raw);
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            return (parsed.ok, parsed.authExpired, raw, parsed.error, rotatedAccess, rotatedRefresh);
+        });
+
+        if (!string.IsNullOrWhiteSpace(outcome.rotatedAccess))
+        {
+            _accessToken = outcome.rotatedAccess;
+            SetVaultSecret("cloud", "oauth-access-token", outcome.rotatedAccess);
+        }
+        if (!string.IsNullOrWhiteSpace(outcome.rotatedRefresh))
+        {
+            _refreshToken = outcome.rotatedRefresh;
+            SetVaultSecret("cloud", "oauth-refresh-token", outcome.rotatedRefresh);
+        }
+
+        if (!outcome.ok && outcome.authExpired)
+        {
+            _syncState = "expired";
+            _syncErrorMessage = "Your sign-in session expired. Sign in again to continue.";
+            RefreshAccountCardChrome();
+        }
+
+        return (outcome.ok, outcome.authExpired, outcome.raw, outcome.error);
     }
 
     private async Task ShowCreateOrgDialogAsync()
@@ -2365,12 +2515,62 @@ public sealed partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(_accessToken)) return;
         var nameBox = new TextBox { Header = "Organization Name", PlaceholderText = "Acme Engineering" };
         var slugBox = new TextBox { Header = "Slug", PlaceholderText = "acme-engineering" };
-        nameBox.TextChanged += (_, _) => slugBox.Text = new string((nameBox.Text ?? "").ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
+        var slugEditedManually = false;
+        slugBox.TextChanged += (_, _) =>
+        {
+            if (slugBox.FocusState != FocusState.Unfocused) slugEditedManually = !string.IsNullOrWhiteSpace(slugBox.Text);
+        };
+        nameBox.TextChanged += (_, _) =>
+        {
+            if (!slugEditedManually) slugBox.Text = SlugifyCloudName(nameBox.Text);
+        };
         var dlg = new ContentDialog { Title = "New Organization", Content = new StackPanel { Spacing = 8, MinWidth = 380, Children = { nameBox, slugBox } }, PrimaryButtonText = "Create", CloseButtonText = "Cancel" };
         if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
-        _ = await Task.Run(() => NativeBridge.ConsumeString(NativeBridge.CloudCreateOrgJson(_serverOrigin, _accessToken, nameBox.Text.Trim(), slugBox.Text.Trim())));
-        await RefreshCloudWorkspaceAsync();
-        ShowToast($"Created organization '{nameBox.Text.Trim()}'");
+
+        var orgName = nameBox.Text.Trim();
+        var orgSlug = SlugifyCloudName(string.IsNullOrWhiteSpace(slugBox.Text) ? orgName : slugBox.Text);
+        if (orgSlug.Length < 2)
+        {
+            ShowToast("Organization slug must be at least 2 alphanumeric characters.");
+            return;
+        }
+
+        var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
+            NativeBridge.ConsumeString(NativeBridge.CloudCreateOrgJson(origin, tok, orgName, orgSlug)));
+        if (!res.ok)
+        {
+            ShowToast($"Could not create organization: {res.error}");
+            if (res.authExpired) await ShowAccountModalAsync();
+            return;
+        }
+
+        // Immediately reflect the newly created org in UI & vault switcher before background refresh finishes
+        if (!string.IsNullOrWhiteSpace(res.rawJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(res.rawJson);
+                var r = doc.RootElement;
+                var oid = GetStr(r, "id");
+                var oname = GetStr(r, "name", orgName);
+                var oslug = GetStr(r, "slug", orgSlug);
+                var orole = GetStr(r, "caller_role", GetStr(r, "role", "owner"));
+                if (!string.IsNullOrEmpty(oid))
+                {
+                    _orgs.RemoveAll(o => o.Id == oid);
+                    _orgs.Add(new CloudOrgRecord(oid, oname, oslug, orole));
+                    _selectedOrgId = oid;
+                    SavePersistedCloudCache();
+                    RebuildVaultSelector();
+                    RebuildSidebarNavigation();
+                    RenderActiveWorkspace();
+                }
+            }
+            catch { }
+        }
+
+        ShowToast($"Created organization '{orgName}'");
+        await RefreshCloudWorkspaceAsync(interactive: false, waitIfInFlight: true);
     }
 
     private async Task ShowCreateTeamDialogAsync()
@@ -2381,13 +2581,61 @@ public sealed partial class MainWindow : Window
         orgCombo.SelectedIndex = 0;
         var nameBox = new TextBox { Header = "Team Name", PlaceholderText = "Platform SRE" };
         var slugBox = new TextBox { Header = "Slug", PlaceholderText = "platform-sre" };
-        nameBox.TextChanged += (_, _) => slugBox.Text = new string((nameBox.Text ?? "").ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
+        var slugEditedManually = false;
+        slugBox.TextChanged += (_, _) =>
+        {
+            if (slugBox.FocusState != FocusState.Unfocused) slugEditedManually = !string.IsNullOrWhiteSpace(slugBox.Text);
+        };
+        nameBox.TextChanged += (_, _) =>
+        {
+            if (!slugEditedManually) slugBox.Text = SlugifyCloudName(nameBox.Text);
+        };
         var dlg = new ContentDialog { Title = "New Team", Content = new StackPanel { Spacing = 8, MinWidth = 380, Children = { orgCombo, nameBox, slugBox } }, PrimaryButtonText = "Create", CloseButtonText = "Cancel" };
         if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
+
         var orgId = (orgCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? _orgs[0].Id;
-        _ = await Task.Run(() => NativeBridge.ConsumeString(NativeBridge.CloudCreateTeamJson(_serverOrigin, _accessToken, orgId, nameBox.Text.Trim(), slugBox.Text.Trim(), null)));
-        await RefreshCloudWorkspaceAsync();
-        ShowToast($"Created team '{nameBox.Text.Trim()}'");
+        var teamName = nameBox.Text.Trim();
+        var teamSlug = SlugifyCloudName(string.IsNullOrWhiteSpace(slugBox.Text) ? teamName : slugBox.Text);
+        if (teamSlug.Length < 2)
+        {
+            ShowToast("Team slug must be at least 2 alphanumeric characters.");
+            return;
+        }
+
+        var res = await ExecuteCloudMutationWithRefreshAsync((origin, tok) =>
+            NativeBridge.ConsumeString(NativeBridge.CloudCreateTeamJson(origin, tok, orgId, teamName, teamSlug, null)));
+        if (!res.ok)
+        {
+            ShowToast($"Could not create team: {res.error}");
+            if (res.authExpired) await ShowAccountModalAsync();
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(res.rawJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(res.rawJson);
+                var r = doc.RootElement;
+                var tid = GetStr(r, "id");
+                var tname = GetStr(r, "name", teamName);
+                var trole = GetStr(r, "caller_role", GetStr(r, "role", "owner"));
+                var pid = r.TryGetProperty("parent_team_id", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
+                if (!string.IsNullOrEmpty(tid))
+                {
+                    _teams.RemoveAll(t => t.Id == tid);
+                    _teams.Add(new CloudTeamRecord(tid, orgId, pid, tname, trole));
+                    SavePersistedCloudCache();
+                    RebuildVaultSelector();
+                    RebuildSidebarNavigation();
+                    RenderActiveWorkspace();
+                }
+            }
+            catch { }
+        }
+
+        ShowToast($"Created team '{teamName}'");
+        await RefreshCloudWorkspaceAsync(interactive: false, waitIfInFlight: true);
     }
 
     // ─── Toolbar & Header Event Handlers ───────────────────────────────────────

@@ -835,18 +835,85 @@
     renderSyncScopes();
   }
 
+  function resolveSyncScopeDisplay(s) {
+    const rawScope = String(s?.scope || "");
+    if (rawScope === "personal") {
+      return {
+        title: s.display_name || "Personal Vault",
+        kind: "Personal",
+        sub: state.me?.email || "Private personal vault",
+        avatar: computeInitials(state.me?.display_name || state.me?.email || "P", "P"),
+      };
+    }
+    if (rawScope.startsWith("org:")) {
+      const orgId = s.organization_id || rawScope.slice(4);
+      const org = state.orgs.find((o) => o.id === orgId) || state.orgDetailsById[orgId];
+      const name = s.organization_name || s.display_name || org?.name || "Organization Vault";
+      const slug = s.slug || org?.slug || "";
+      return {
+        title: name,
+        kind: "Organization",
+        sub: slug ? `Organization · ${slug}` : `Organization · ${orgId.slice(0, 8)}`,
+        avatar: computeInitials(name, "O"),
+      };
+    }
+    if (rawScope.startsWith("team:")) {
+      const teamId = s.team_id || rawScope.slice(5);
+      let teamName = s.team_name || "";
+      let orgName = s.organization_name || "";
+      let slug = s.slug || "";
+      if (!teamName || !orgName) {
+        for (const org of state.orgs) {
+          const det = state.orgDetailsById[org.id];
+          const tm = (det?.teams || []).find((t) => t.id === teamId || t.sync_scope === rawScope);
+          if (tm) {
+            if (!teamName) teamName = tm.name || "";
+            if (!orgName) orgName = det?.name || org.name || "";
+            if (!slug) slug = tm.slug || "";
+            break;
+          }
+        }
+      }
+      const title = teamName || s.display_name || "Team Vault";
+      return {
+        title,
+        kind: "Team",
+        sub: orgName ? `${orgName} · Team${slug ? ` (${slug})` : ""}` : `Team · ${teamId.slice(0, 8)}`,
+        avatar: computeInitials(title, "T"),
+      };
+    }
+    return {
+      title: s.display_name || rawScope || "Vault",
+      kind: "Vault",
+      sub: rawScope,
+      avatar: computeInitials(s.display_name || rawScope || "V", "V"),
+    };
+  }
+
   function renderSyncScopes() {
     const scopes = getScopedSyncVaults();
     if (el("nav-scope-count")) el("nav-scope-count").textContent = String(scopes.length);
     const tb = el("sync-tbody");
     if (!tb) return;
-    tb.innerHTML = scopes.length ? scopes.map((s) => `<tr>
-      <td class="mono"><strong>${esc(s.scope)}</strong></td>
+    tb.innerHTML = scopes.length ? scopes.map((s) => {
+      const meta = resolveSyncScopeDisplay(s);
+      const rev = s.horizon ?? s.head_revision ?? 0;
+      return `<tr>
+      <td>
+        <div class="cell-user">
+          <span class="avatar avatar-sq">${esc(meta.avatar)}</span>
+          <div>
+            <div><strong>${esc(meta.title)}</strong></div>
+            <div class="cell-muted" style="font-size:12px;" title="${esc(s.scope)}">${esc(meta.sub)}</div>
+          </div>
+        </div>
+      </td>
       <td class="mono">${esc(s.role)}</td>
       <td class="mono">${esc(s.epoch)}</td>
-      <td class="mono">${esc(s.head_revision)}</td>
+      <td class="mono">${esc(rev)}</td>
       <td class="cell-actions"><span class="pill ${s.vault_key_rotation_required ? "pill-warn" : "pill-accent"} mono">${s.vault_key_rotation_required ? "Rotate key" : "Current"}</span></td>
-    </tr>`).join("") : '<tr><td colspan="5" class="cell-muted" style="text-align:center;padding:28px;">No sync vaults active yet.</td></tr>';
+    </tr>`;
+    }).join("") : '<tr><td colspan="5" class="cell-muted" style="text-align:center;padding:28px;">No sync vaults active yet.</td></tr>';
   }
 
   async function loadIncomingInvitations() {
@@ -891,8 +958,8 @@
     const r = await apiFetch("/v2/orgs");
     if (!r.ok) return;
     state.orgs = (await r.json()).organizations || [];
-    // Pre-fetch org details (up to 8 orgs in parallel) so the Workspace Switcher immediately shows all nested teams!
-    await Promise.all(state.orgs.slice(0, 8).map((o) => fetchOrgDetail(o.id)));
+    // Pre-fetch org details across all organizations so the Workspace Switcher and Sync Vaults show real names!
+    await Promise.all(state.orgs.map((o) => fetchOrgDetail(o.id)));
   }
 
   async function fetchOrgDetail(orgId) {
@@ -1063,7 +1130,7 @@
     if (el("teams-page-sub")) el("teams-page-sub").textContent = "Nested teams inherit organization security while isolating Suite tb1 SSH & RDP vaults by squad.";
     newOrgBtn?.classList.add("is-hidden");
     newTeamBtn?.classList.toggle("is-hidden", !isAdmin);
-    head.innerHTML = '<th>Team</th><th>Parent</th><th>Members</th><th>Sync Scope</th><th class="cell-actions">Action</th>';
+    head.innerHTML = '<th>Team</th><th>Parent</th><th>Members</th><th>Vault</th><th class="cell-actions">Action</th>';
 
     const teams = (det && det.teams) || [];
     const teamById = Object.fromEntries(teams.map((t) => [t.id, t.name]));
@@ -1076,7 +1143,7 @@
       <td><strong>${esc(t.name)}</strong></td>
       <td class="cell-muted">${t.parent_team_id ? esc(teamById[t.parent_team_id] || "—") : "Top-level"}</td>
       <td class="mono">${esc(t.member_count || 1)}</td>
-      <td class="mono cell-muted">${esc(t.sync_scope)}</td>
+      <td class="cell-muted" title="${esc(t.sync_scope)}">${esc(det ? `${det.name} / ${t.name}` : t.name)} <span class="mono" style="opacity:.7;">(${esc(t.slug)})</span></td>
       <td class="cell-actions"><button class="btn btn-sm" data-open-team="${esc(t.id)}" type="button">Switch to team</button></td>
     </tr>`).join("");
     tb.querySelectorAll("[data-open-team]").forEach((b) => {

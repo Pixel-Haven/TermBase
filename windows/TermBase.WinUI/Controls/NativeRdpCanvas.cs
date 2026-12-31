@@ -64,6 +64,9 @@ public sealed class NativeRdpCanvas : UserControl, IDisposable
         _enableTls = enableTls;
         _enableNla = enableNla;
 
+        IsTabStop = false;
+        AllowFocusOnInteraction = true;
+
         _root = new Grid { Background = PureNeutralTokens.Brush("#161616") };
 
         _image = new Image { Stretch = Stretch.Uniform };
@@ -75,12 +78,16 @@ public sealed class NativeRdpCanvas : UserControl, IDisposable
         _focusHost = new ContentControl
         {
             IsTabStop = true,
+            AllowFocusOnInteraction = true,
+            UseSystemFocusVisuals = false,
+            XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Disabled,
+            TabFocusNavigation = KeyboardNavigationMode.Once,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             Content = _image,
         };
-        _focusHost.KeyDown += OnKeyDown;
-        _focusHost.KeyUp += OnKeyUp;
+        _focusHost.PreviewKeyDown += OnKeyDown;
+        _focusHost.PreviewKeyUp += OnKeyUp;
         _focusHost.CharacterReceived += OnCharacterReceived;
         _focusHost.SizeChanged += (_, _) => SendResizeIfNeeded();
 
@@ -351,9 +358,20 @@ public sealed class NativeRdpCanvas : UserControl, IDisposable
         NativeBridge.RdpSessionSendMouse(_handle, 0, x, y, 0, 0);
     }
 
+    private void FocusRdpHost()
+    {
+        if (_disposed) return;
+        _focusHost.Focus(FocusState.Programmatic);
+        DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!_disposed) _focusHost.Focus(FocusState.Programmatic);
+        });
+    }
+
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        _focusHost.Focus(FocusState.Pointer);
+        e.Handled = true;
+        FocusRdpHost();
         if (_handle == nint.Zero || !_connected) return;
         var (x, y) = MapPoint(e);
         var props = e.GetCurrentPoint(_image).Properties;
@@ -364,6 +382,8 @@ public sealed class NativeRdpCanvas : UserControl, IDisposable
 
     private void OnPointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        e.Handled = true;
+        FocusRdpHost();
         if (_handle == nint.Zero || !_connected) return;
         var (x, y) = MapPoint(e);
         var btn = _pressedButton != 0 ? _pressedButton : (byte)1;

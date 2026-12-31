@@ -44,7 +44,8 @@ public sealed partial class MainWindow : Window
     private string _currentSection = "Hosts";
     private string? _activeGroupId = null;
     private string _activeVaultScope = "personal";
-    private bool _suppressVaultSelectorEvent = false;
+    private string? _selectedHostId = null;
+    private int _lastHostGridCols = 3;
     private bool _cardGridMode = true;
     private string? _accessToken = null;
     private string? _refreshToken = null;
@@ -144,6 +145,17 @@ public sealed partial class MainWindow : Window
         _toastTimer.Tick += (_, _) => { ToastBanner.Visibility = Visibility.Collapsed; _toastTimer.Stop(); };
 
         Closed += (_, _) => TeardownAllRuntimeResources();
+        MainWorkspaceGrid.SizeChanged += (_, _) =>
+        {
+            if (!_uiReady || _activeTabId is not null || _currentSection != "Hosts" || !_cardGridMode) return;
+            var avail = MainWorkspaceGrid.ActualWidth > 0 ? MainWorkspaceGrid.ActualWidth : 1032;
+            var cols = Math.Clamp((int)Math.Floor((avail + 10) / 315.0), 1, 4);
+            if (cols != _lastHostGridCols)
+            {
+                _lastHostGridCols = cols;
+                RenderSection();
+            }
+        };
 
         try { _ = NativeBridge.AbiVersion(); } catch { }
 
@@ -241,15 +253,20 @@ public sealed partial class MainWindow : Window
             return;
         }
         args.Cancel = true;
-        var dlg = new ContentDialog
+        var closeBody = new TextBlock
         {
-            Title = "Close TermBase?",
-            Content = $"You have {_openTabs.Count} active tab(s) and {_activeTunnels.Count} running tunnel(s). Closing will disconnect sessions and run post-disconnect teardown hooks.",
-            PrimaryButtonText = "Disconnect & Quit",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
+            Text = $"You have {_openTabs.Count} active tab(s) and {_activeTunnels.Count} running tunnel(s). Closing will disconnect sessions and run post-disconnect teardown hooks.",
+            Foreground = PureNeutralTokens.Brush(CurrentPalette.Muted),
+            FontSize = 12.5,
+            TextWrapping = TextWrapping.Wrap,
         };
-        if (await ShowDialogSafeAsync(dlg) == ContentDialogResult.Primary)
+        if (await ShowOverlayModalAsync(
+            title: "Close Active Remote Sessions?",
+            content: closeBody,
+            primaryText: "Disconnect & Close",
+            closeText: "Cancel",
+            width: 460,
+            primaryDestructive: true) == ContentDialogResult.Primary)
         {
             _closingConfirmed = true;
             TeardownAllRuntimeResources();
@@ -308,20 +325,27 @@ public sealed partial class MainWindow : Window
         SidebarAccountCard.Background = PureNeutralTokens.Brush(p.Canvas);
         SidebarAccountCard.BorderBrush = PureNeutralTokens.Brush(p.Border);
         SidebarAccountTitle.Foreground = PureNeutralTokens.Brush(p.Text);
+        SignedOutTitleText.Foreground = PureNeutralTokens.Brush(p.Text);
+        SignedOutSubText.Foreground = PureNeutralTokens.Brush(p.Muted);
         SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.Muted);
+        VaultSwitcherBtn.Background = PureNeutralTokens.Brush(p.Canvas);
+        VaultSwitcherBtn.BorderBrush = PureNeutralTokens.Brush(p.Border);
+        VaultSwitcherTitle.Foreground = PureNeutralTokens.Brush(p.Text);
+        VaultSwitcherSubtitle.Foreground = PureNeutralTokens.Brush(p.Muted);
         MainWorkspaceGrid.Background = PureNeutralTokens.Brush(p.Canvas);
         SectionToolbarBorder.Background = PureNeutralTokens.Brush(p.Toolbar);
         SectionToolbarBorder.BorderBrush = PureNeutralTokens.Brush(p.Border);
         SearchBox.Background = PureNeutralTokens.Brush(p.Canvas);
         SearchBox.Foreground = PureNeutralTokens.Brush(p.Text);
         SearchBox.BorderBrush = PureNeutralTokens.Brush(p.Border);
+        SyncViewModeSegmentChrome();
         ThemeToggleIcon.Glyph = _isDarkTheme ? "\uE706" : "\uE708"; // Sun / Moon
         AiToolbarBtn.Background = PureNeutralTokens.Brush(p.AiButtonBg);
         AiToolbarBtn.BorderBrush = PureNeutralTokens.Brush(p.AiButtonBorder);
         AiToolbarBtn.Foreground = PureNeutralTokens.Brush(p.AiButtonFg);
         McpToolbarBtn.Background = PureNeutralTokens.Brush(p.Toolbar);
         McpToolbarBtn.BorderBrush = PureNeutralTokens.Brush(p.Border);
-        McpToolbarBtn.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
+        McpToolbarBtn.Foreground = PureNeutralTokens.Brush(p.Text);
         PaletteToolbarBtn.Background = PureNeutralTokens.Brush(p.Toolbar);
         PaletteToolbarBtn.BorderBrush = PureNeutralTokens.Brush(p.Border);
         PaletteToolbarBtn.Foreground = PureNeutralTokens.Brush(p.Text);
@@ -431,7 +455,26 @@ public sealed partial class MainWindow : Window
             var env = GetStr(h, "environment", "default");
             var isConnected = _openTabs.Any(t => t.HostId == hid);
 
-            var row = new Grid { ColumnSpacing = 6, Padding = new Thickness(6, 4, 4, 4), CornerRadius = new CornerRadius(5), Background = PureNeutralTokens.Brush("00000000") };
+            var isSelected = _selectedHostId == hid;
+            var protoCode = proto switch
+            {
+                "rdp" => "RD",
+                "mosh" => "MS",
+                "telnet" => "TL",
+                "serial" => "SR",
+                "local_pty" => "PT",
+                "aws_ssm" => "SM",
+                "kubectl_exec" => "K8",
+                _ => "SH",
+            };
+
+            var row = new Grid
+            {
+                ColumnSpacing = 6,
+                Padding = new Thickness(7, 5, 5, 5),
+                CornerRadius = new CornerRadius(6),
+                Background = PureNeutralTokens.Brush(isSelected ? p.ActiveTab : "00000000"),
+            };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -444,23 +487,76 @@ public sealed partial class MainWindow : Window
                 Background = PureNeutralTokens.Brush(isConnected ? p.BrandEmerald : PureNeutralTokens.EnvAccentHex(env, p)),
                 VerticalAlignment = VerticalAlignment.Center,
             });
-            var nameTxt = new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 11.5, TextWrapping = TextWrapping.WrapWholeWords, VerticalAlignment = VerticalAlignment.Center };
+            var nameTxt = new TextBlock
+            {
+                Text = lbl,
+                Foreground = PureNeutralTokens.Brush(isSelected ? p.Text : p.Muted),
+                FontSize = 11.5,
+                FontWeight = isSelected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+                TextWrapping = TextWrapping.WrapWholeWords,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
             Grid.SetColumn(nameTxt, 1);
             row.Children.Add(nameTxt);
 
-            var connBtn = new Button
+            if (isSelected)
             {
-                Content = isConnected ? "↗" : "▶",
-                Background = PureNeutralTokens.Brush("00000000"),
-                BorderThickness = new Thickness(0),
-                Foreground = PureNeutralTokens.Brush(isConnected ? p.BrandEmerald : p.Muted),
-                FontSize = 10,
-                Padding = new Thickness(4, 1, 4, 1),
-                Height = 20,
+                var rowBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+                Button MiniBtn(string glyph, string tip, string fg, string? bg = null)
+                {
+                    var b = new Button
+                    {
+                        Content = new FontIcon { Glyph = glyph, FontSize = 10, Foreground = PureNeutralTokens.Brush(fg) },
+                        Background = PureNeutralTokens.Brush(bg ?? "00000000"),
+                        BorderThickness = new Thickness(0),
+                        Width = 20,
+                        Height = 20,
+                        Padding = new Thickness(0),
+                        CornerRadius = new CornerRadius(4),
+                    };
+                    ToolTipService.SetToolTip(b, tip);
+                    return b;
+                }
+                var bDet = MiniBtn("\uE946", "Details", p.Muted);
+                bDet.Click += async (_, _) => await ShowHostDetailsDialogAsync(captured);
+                var bEd = MiniBtn("\uE70F", "Edit", p.Muted);
+                bEd.Click += async (_, _) => await ShowHostEditorDialogAsync(captured);
+                var bDel = MiniBtn("\uE74D", "Delete", "#E5484D");
+                bDel.Click += (_, _) => DeleteHostById(hid);
+                var bConn = MiniBtn(isConnected ? "\uE769" : "\uE768", isConnected ? "Focus" : "Connect", env == "production" ? "#FFFFFF" : p.PrimaryButtonFg, env == "production" ? "#E5484D" : p.BrandEmerald);
+                bConn.Click += (_, _) => OpenHostTab(captured);
+                rowBtns.Children.Add(bDet);
+                rowBtns.Children.Add(bEd);
+                rowBtns.Children.Add(bDel);
+                rowBtns.Children.Add(bConn);
+                Grid.SetColumn(rowBtns, 2);
+                row.Children.Add(rowBtns);
+            }
+            else
+            {
+                var codeLbl = new TextBlock
+                {
+                    Text = protoCode,
+                    Foreground = PureNeutralTokens.Brush(p.Subtle),
+                    FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+                    FontSize = 10,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(2, 0, 2, 0),
+                };
+                Grid.SetColumn(codeLbl, 2);
+                row.Children.Add(codeLbl);
+            }
+
+            row.Tapped += (_, _) =>
+            {
+                _selectedHostId = hid;
+                _currentSection = "Hosts";
+                _activeTabId = null;
+                RebuildSidebarHostList();
+                RenderActiveWorkspace();
             };
-            connBtn.Click += (_, _) => OpenHostTab(captured);
-            Grid.SetColumn(connBtn, 2);
-            row.Children.Add(connBtn);
+            row.DoubleTapped += (_, _) => OpenHostTab(captured);
 
             var fly = new MenuFlyout();
             var mConn = new MenuFlyoutItem { Text = isConnected ? "Focus Session" : "Connect" };
@@ -1103,25 +1199,37 @@ public sealed partial class MainWindow : Window
         catch { }
     }
 
+    private static string UserInitialsFrom(string nameOrEmail)
+    {
+        var s = (nameOrEmail ?? "").Trim();
+        if (string.IsNullOrEmpty(s)) return "TB";
+        var atIdx = s.IndexOf('@');
+        if (atIdx > 0) s = s[..atIdx];
+        var parts = s.Split(new[] { ' ', '.', '_', '-' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2)
+            return $"{char.ToUpperInvariant(parts[0][0])}{char.ToUpperInvariant(parts[1][0])}";
+        return s.Length >= 2 ? s[..2].ToUpperInvariant() : s.ToUpperInvariant();
+    }
+
     private void RefreshAccountCardChrome()
     {
         var p = CurrentPalette;
         var signedIn = !string.IsNullOrWhiteSpace(_accessToken);
-        SignedOutButtonsGrid.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
-        SignedInButtonsGrid.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
-        SidebarAccountMenuBtn.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
-        SidebarSyncNowBtn.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
+        SignedOutAccountPanel.Visibility = signedIn ? Visibility.Collapsed : Visibility.Visible;
+        SignedInAccountRow.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
         if (signedIn)
         {
-            SidebarAccountTitle.Text = string.IsNullOrEmpty(_cachedAccountEmail) ? "Signed In" : _cachedAccountEmail;
+            var email = string.IsNullOrEmpty(_cachedAccountEmail) ? "Signed In" : _cachedAccountEmail;
+            var displayName = email.Contains('@') ? email[..email.IndexOf('@')] : email;
+            SidebarAvatarInitials.Text = UserInitialsFrom(email);
+            SidebarAccountTitle.Text = displayName;
+            var expiredOrError = _syncState is "expired" or "error";
+            SidebarOnlineDot.Background = PureNeutralTokens.Brush(expiredOrError ? "#D97706" : p.BrandEmerald);
+            SidebarSyncNowBtn.Foreground = PureNeutralTokens.Brush(expiredOrError ? "#D97706" : p.BrandEmerald);
             switch (_syncState)
             {
                 case "syncing":
                     SyncBadgeText.Text = "Syncing vaults…";
-                    SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
-                    break;
-                case "synced":
-                    SyncBadgeText.Text = string.IsNullOrWhiteSpace(_lastSyncSummary) ? "Synced · Encrypted" : _lastSyncSummary;
                     SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
                     break;
                 case "expired":
@@ -1133,16 +1241,40 @@ public sealed partial class MainWindow : Window
                     SyncBadgeText.Foreground = PureNeutralTokens.Brush("#D97706");
                     break;
                 default:
-                    SyncBadgeText.Text = "Encrypted · Connecting…";
+                    SyncBadgeText.Text = email;
                     SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.Muted);
                     break;
             }
+
+            // Build macOS-parity Account "..." MenuFlyout
+            var acctMenu = new MenuFlyout();
+            var mSettings = new MenuFlyoutItem { Text = "Account & Server Settings…", Icon = new FontIcon { Glyph = "\uE713" } };
+            mSettings.Click += async (_, _) => await ShowAccountModalAsync();
+            var mSync = new MenuFlyoutItem { Text = "Sync Vaults & Organizations", Icon = new FontIcon { Glyph = "\uE895" } };
+            mSync.Click += async (_, _) => await TriggerManualSyncAsync();
+            var mPortal = new MenuFlyoutItem { Text = "Open Web Account Portal ↗", Icon = new FontIcon { Glyph = "\uE774" } };
+            mPortal.Click += async (_, _) =>
+            {
+                var portalUrl = string.Equals(_serverOrigin.TrimEnd('/'), "https://api.termbase.app", StringComparison.OrdinalIgnoreCase)
+                    ? "https://account.termbase.app"
+                    : _serverOrigin;
+                if (Uri.TryCreate(portalUrl, UriKind.Absolute, out var u))
+                    await Windows.System.Launcher.LaunchUriAsync(u);
+            };
+            var mSignOut = new MenuFlyoutItem { Text = "Sign Out", Icon = new FontIcon { Glyph = "\uF3B1", Foreground = PureNeutralTokens.Brush("#E5484D") }, Foreground = PureNeutralTokens.Brush("#E5484D") };
+            mSignOut.Click += (_, _) => SignOutAccount();
+
+            acctMenu.Items.Add(mSettings);
+            acctMenu.Items.Add(mSync);
+            acctMenu.Items.Add(mPortal);
+            acctMenu.Items.Add(new MenuFlyoutSeparator());
+            acctMenu.Items.Add(mSignOut);
+            SidebarAccountMenuBtn.Flyout = acctMenu;
         }
         else
         {
-            SidebarAccountTitle.Text = "Not signed in";
-            SyncBadgeText.Text = "Local Vault";
-            SyncBadgeText.Foreground = PureNeutralTokens.Brush(p.Muted);
+            SignedOutTitleText.Text = "Not signed in";
+            SignedOutSubText.Text = "Local Vault";
         }
     }
 
@@ -1175,87 +1307,129 @@ public sealed partial class MainWindow : Window
         ShowToast("Signed out");
     }
 
+    private void SelectVaultScope(string tag)
+    {
+        if (tag == "connect-server")
+        {
+            _ = ShowConnectServerDialogAsync();
+            return;
+        }
+        if (tag.StartsWith("signin:", StringComparison.Ordinal))
+        {
+            var sid = tag["signin:".Length..];
+            _ = SignInLinkedServerAsync(sid);
+            return;
+        }
+        if (tag == "manage")
+        {
+            _currentSection = "Org & Team Vaults";
+            _activeTabId = null;
+            RebuildTopTabStrip();
+            RebuildSidebarNavigation();
+            RenderActiveWorkspace();
+            return;
+        }
+        if (tag == "account")
+        {
+            _ = ShowAccountModalAsync();
+            return;
+        }
+        _activeVaultScope = tag;
+        _activeGroupId = null;
+        RebuildVaultSelector();
+        RebuildSidebarNavigation();
+        RebuildSidebarHostList();
+        RenderActiveWorkspace();
+    }
+
     private void RebuildVaultSelector()
     {
-        if (VaultScopeSelector is null) return;
-        _suppressVaultSelectorEvent = true;
-        try
+        if (VaultSwitcherBtn is null) return;
+        var p = CurrentPalette;
+
+        // 1. Update Vault Switcher Card title, subtitle & icon (1:1 macOS sidebarVaultSwitcher)
+        VaultSwitcherTitle.Text = DisplayNameForVaultScope(_activeVaultScope);
+        VaultSwitcherSubtitle.Text = _orgs.Count == 0
+            ? "Owner · Vault Scope"
+            : $"{_orgs.Count} org · {_teams.Count} team";
+        VaultSwitcherIcon.Glyph = _activeVaultScope == "all"
+            ? "\uF0E2"
+            : ((_activeVaultScope.StartsWith("org:", StringComparison.Ordinal) || _activeVaultScope.Contains("::org:", StringComparison.Ordinal))
+                ? "\uE731"
+                : ((_activeVaultScope.StartsWith("team:", StringComparison.Ordinal) || _activeVaultScope.Contains("::team:", StringComparison.Ordinal))
+                    ? "\uE716"
+                    : "\uE72E"));
+
+        // 2. Build macOS-parity grouped Vault Switcher MenuFlyout
+        var fly = new MenuFlyout();
+
+        void AddVaultRow(string title, string tag, string glyph)
         {
-            var p = CurrentPalette;
-            VaultScopeSelector.Items.Clear();
-            VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "All Vaults", Tag = "all" });
-
-            // Group 1: Primary Server (owns Personal Vault, AI & OTA)
-            VaultScopeSelector.Items.Add(new ComboBoxItem
+            var selected = string.Equals(_activeVaultScope, tag, StringComparison.Ordinal);
+            var mi = new MenuFlyoutItem
             {
-                Content = $"— {PrimaryServerDisplayName} (Primary) —",
-                Tag = "hdr:primary",
-                IsEnabled = false,
-                Foreground = PureNeutralTokens.Brush(p.Subtle),
-                FontSize = 10.5,
-            });
-            VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "Personal Vault", Tag = "personal" });
-            foreach (var o in _orgs.Where(x => string.IsNullOrEmpty(x.ServerId)))
-            {
-                VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"{o.Name} ({o.Role})", Tag = o.VaultScope });
-                foreach (var t in _teams.Where(x => string.IsNullOrEmpty(x.ServerId) && x.OrgId == o.Id))
-                    VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"  ↳ {t.Name}", Tag = t.VaultScope });
-            }
-
-            // Group 2..N: Account-Synced Self-Hosted Servers
-            foreach (var srv in _linkedServers)
-            {
-                var st = srv.Reachable ? (srv.SignedIn ? "Online" : "Sign in") : srv.ReachabilityLabel;
-                VaultScopeSelector.Items.Add(new ComboBoxItem
-                {
-                    Content = $"— {srv.Label} ({st}) —",
-                    Tag = $"hdr:{srv.Id}",
-                    IsEnabled = false,
-                    Foreground = PureNeutralTokens.Brush(srv.Reachable && srv.SignedIn ? p.BrandEmerald : "#D97706"),
-                    FontSize = 10.5,
-                });
-                if (!srv.Reachable)
-                {
-                    VaultScopeSelector.Items.Add(new ComboBoxItem
-                    {
-                        Content = "  Private / VPN required",
-                        Tag = $"hdr:priv:{srv.Id}",
-                        IsEnabled = false,
-                        Foreground = PureNeutralTokens.Brush("#D97706"),
-                        FontSize = 10.5,
-                    });
-                }
-                else if (!srv.SignedIn)
-                {
-                    VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"  Sign in to {srv.Label}…", Tag = $"signin:{srv.Id}" });
-                }
-
-                if (srv.IncludePersonalVault && srv.SignedIn)
-                {
-                    VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"Personal Vault ({srv.Label})", Tag = srv.ScopedVaultId("personal") });
-                }
-                foreach (var o in _orgs.Where(x => x.ServerId == srv.Id))
-                {
-                    VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"{o.Name} ({o.Role})", Tag = o.VaultScope });
-                    foreach (var t in _teams.Where(x => x.ServerId == srv.Id && x.OrgId == o.Id))
-                        VaultScopeSelector.Items.Add(new ComboBoxItem { Content = $"  ↳ {t.Name}", Tag = t.VaultScope });
-                }
-            }
-
-            VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "+ Connect Self-Hosted Server…", Tag = "connect-server" });
-            VaultScopeSelector.Items.Add(new ComboBoxItem { Content = "Manage Orgs & Teams…", Tag = "manage" });
-            var match = 2; // Personal Vault default
-            for (var i = 0; i < VaultScopeSelector.Items.Count; i++)
-            {
-                if (VaultScopeSelector.Items[i] is ComboBoxItem ci && ci.IsEnabled && (ci.Tag as string) == _activeVaultScope)
-                {
-                    match = i;
-                    break;
-                }
-            }
-            VaultScopeSelector.SelectedIndex = match;
+                Text = selected ? $"✓  {title}" : title,
+                Icon = new FontIcon { Glyph = glyph, Foreground = PureNeutralTokens.Brush(selected ? p.BrandEmerald : p.Muted) },
+                Foreground = PureNeutralTokens.Brush(selected ? p.BrandEmerald : p.Text),
+            };
+            mi.Click += (_, _) => SelectVaultScope(tag);
+            fly.Items.Add(mi);
         }
-        finally { _suppressVaultSelectorEvent = false; }
+
+        void AddHeaderRow(string label, string? fgHex = null)
+        {
+            fly.Items.Add(new MenuFlyoutItem
+            {
+                Text = label,
+                IsEnabled = false,
+                Foreground = PureNeutralTokens.Brush(fgHex ?? p.Subtle),
+                FontSize = 11,
+            });
+        }
+
+        AddVaultRow("All Vaults", "all", "\uF0E2");
+        fly.Items.Add(new MenuFlyoutSeparator());
+        AddHeaderRow($"{PrimaryServerDisplayName.ToUpperInvariant()} · PRIMARY", p.BrandEmerald);
+        AddVaultRow("Personal Vault", "personal", "\uE77B");
+
+        foreach (var o in _orgs.Where(x => string.IsNullOrEmpty(x.ServerId)))
+        {
+            AddVaultRow($"{o.Name} ({o.Role})", o.VaultScope, "\uE731");
+            foreach (var t in _teams.Where(x => string.IsNullOrEmpty(x.ServerId) && x.OrgId == o.Id))
+                AddVaultRow($"  ↳ {t.Name}", t.VaultScope, "\uE716");
+        }
+
+        foreach (var srv in _linkedServers)
+        {
+            fly.Items.Add(new MenuFlyoutSeparator());
+            var st = srv.Reachable ? (srv.SignedIn ? "ONLINE" : "SIGN IN") : "PRIVATE";
+            AddHeaderRow($"{srv.Label.ToUpperInvariant()} · {st}", srv.Reachable && srv.SignedIn ? p.BrandEmerald : "#D97706");
+            if (!srv.Reachable)
+            {
+                AddHeaderRow($"  {srv.ReachabilityLabel} · VPN or LAN may be required", "#D97706");
+            }
+            else if (!srv.SignedIn)
+            {
+                AddVaultRow($"Sign in to {srv.Label}…", $"signin:{srv.Id}", "\uE8D7");
+            }
+
+            if (srv.IncludePersonalVault && srv.SignedIn)
+                AddVaultRow($"Personal Vault ({srv.Label})", srv.ScopedVaultId("personal"), "\uE77B");
+
+            foreach (var o in _orgs.Where(x => x.ServerId == srv.Id))
+            {
+                AddVaultRow($"{o.Name} ({o.Role})", o.VaultScope, "\uE731");
+                foreach (var t in _teams.Where(x => x.ServerId == srv.Id && x.OrgId == o.Id))
+                    AddVaultRow($"  ↳ {t.Name}", t.VaultScope, "\uE716");
+            }
+        }
+
+        fly.Items.Add(new MenuFlyoutSeparator());
+        AddVaultRow("Connect Self-Hosted Server…", "connect-server", "\uE968");
+        AddVaultRow("Manage Orgs & Teams…", "manage", "\uE713");
+        AddVaultRow(string.IsNullOrWhiteSpace(_accessToken) ? "Sign In for Team Vaults…" : "Account & Sync…", "account", "\uE77B");
+
+        VaultSwitcherBtn.Flyout = fly;
     }
 
     private string DisplayNameForVaultScope(string scope)
@@ -2620,7 +2794,8 @@ public sealed partial class MainWindow : Window
         if (_cardGridMode)
         {
             var availHostW = MainWorkspaceGrid.ActualWidth > 0 ? MainWorkspaceGrid.ActualWidth : 1032;
-            var hostCols = Math.Clamp((int)Math.Floor((availHostW + 10) / 340.0), 1, 4);
+            var hostCols = Math.Clamp((int)Math.Floor((availHostW + 10) / 315.0), 1, 4);
+            _lastHostGridCols = hostCols;
             var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
             for (var c = 0; c < hostCols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var hostRows = (visibleHosts.Count + hostCols - 1) / hostCols;
@@ -2652,18 +2827,29 @@ public sealed partial class MainWindow : Window
         var user = GetStr(h, "username");
         var env = GetStr(h, "environment", "default").ToLowerInvariant();
         var isConnected = _openTabs.Any(t => t.HostId == hid);
+        var isSelected = _selectedHostId == hid;
         var envAccent = PureNeutralTokens.EnvAccentHex(env, p);
 
         var card = new Border
         {
-            Background = PureNeutralTokens.Brush(p.Panel),
-            BorderBrush = PureNeutralTokens.Brush(isConnected ? p.BrandEmerald : p.Border),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, compact ? 7 : 11, 10, compact ? 7 : 11),
+            Background = PureNeutralTokens.Brush(isSelected ? p.ActiveTab : p.Panel),
+            BorderBrush = PureNeutralTokens.Brush(isSelected ? p.BrandEmerald : (isConnected ? p.BrandEmerald : p.Border)),
+            BorderThickness = new Thickness(isSelected ? 1.5 : 1),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(14, compact ? 8 : 13, 14, compact ? 8 : 13),
             Margin = compact ? new Thickness(0, 0, 0, 5) : new Thickness(0),
             CanDrag = true,
         };
+        card.Tapped += (_, _) =>
+        {
+            if (_selectedHostId != hid)
+            {
+                _selectedHostId = hid;
+                RebuildSidebarHostList();
+                RenderSection();
+            }
+        };
+        card.DoubleTapped += (_, _) => OpenHostTab(captured);
         card.DragStarting += (_, args) => { args.Data.SetText($"termbase-host:{hid}"); args.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Copy; };
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
@@ -2821,6 +3007,12 @@ public sealed partial class MainWindow : Window
             bottom.Children.Add(actions);
 
             sp.Children.Add(top);
+            sp.Children.Add(new Border
+            {
+                Height = 1,
+                Background = PureNeutralTokens.Brush(p.Border),
+                Opacity = 0.65,
+            });
             sp.Children.Add(bottom);
             card.Child = sp;
         }
@@ -3696,31 +3888,29 @@ public sealed partial class MainWindow : Window
         var urlBox = new TextBox { Header = "Self-Hosted Server URL", PlaceholderText = "https://termbase.company.internal" };
         var labelBox = new TextBox { Header = "Display Name (optional)", PlaceholderText = "Dhivehi Insurance Vault" };
         var incPersonalBox = new CheckBox { Content = "Also sync this server's Personal Vault (off by default — Primary owns Personal Vault)", IsChecked = false };
-        var dlg = new ContentDialog
+        var connectBody = new StackPanel
         {
-            Title = "Connect Self-Hosted Server",
-            Content = new StackPanel
+            Spacing = 10,
+            Children =
             {
-                Spacing = 8,
-                MinWidth = 420,
-                Children =
+                new TextBlock
                 {
-                    new TextBlock
-                    {
-                        Text = "Saved to your primary account so every macOS, Windows, and Linux device checks it automatically. OAuth tokens stay strictly on each device.",
-                        TextWrapping = TextWrapping.Wrap,
-                        FontSize = 12,
-                        Foreground = PureNeutralTokens.Brush(CurrentPalette.Muted),
-                    },
-                    urlBox,
-                    labelBox,
-                    incPersonalBox,
+                    Text = "Saved to your primary account so every macOS, Windows, and Linux device checks it automatically. OAuth tokens stay strictly on each device.",
+                    TextWrapping = TextWrapping.Wrap,
+                    FontSize = 12,
+                    Foreground = PureNeutralTokens.Brush(CurrentPalette.Muted),
                 },
+                urlBox,
+                labelBox,
+                incPersonalBox,
             },
-            PrimaryButtonText = "Save & Check",
-            CloseButtonText = "Cancel",
         };
-        if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(urlBox.Text)) return;
+        if (await ShowOverlayModalAsync(
+            title: "Connect Self-Hosted Server",
+            content: connectBody,
+            primaryText: "Save & Check",
+            closeText: "Cancel",
+            width: 500) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(urlBox.Text)) return;
 
         var rawUrl = urlBox.Text.Trim();
         var rawLabel = labelBox.Text?.Trim() ?? "";
@@ -3787,14 +3977,12 @@ public sealed partial class MainWindow : Window
     private async Task ShowLinkedServerTokenDialogAsync(LinkedServerRecord srv)
     {
         var tokenBox = new PasswordBox { Header = $"Desktop Access Token ({srv.Label})", PlaceholderText = "Paste bearer token from self-hosted web portal…" };
-        var dlg = new ContentDialog
-        {
-            Title = $"Sign In to {srv.Label}",
-            Content = new StackPanel { Spacing = 8, MinWidth = 400, Children = { tokenBox } },
-            PrimaryButtonText = "Connect Token",
-            CloseButtonText = "Cancel",
-        };
-        if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(tokenBox.Password)) return;
+        if (await ShowOverlayModalAsync(
+            title: $"Sign In to {srv.Label}",
+            content: new StackPanel { Spacing = 8, Children = { tokenBox } },
+            primaryText: "Connect Token",
+            closeText: "Cancel",
+            width: 460) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(tokenBox.Password)) return;
         SetVaultSecret("cloud", $"linked:{srv.Id}:access-token", tokenBox.Password.Trim());
         DeleteVaultSecret("cloud", $"linked:{srv.Id}:refresh-token");
         ShowToast($"Token saved for {srv.Label} — syncing…");
@@ -3879,12 +4067,16 @@ public sealed partial class MainWindow : Window
         {
             if (!slugEditedManually) slugBox.Text = SlugifyCloudName(nameBox.Text);
         };
-        var bodyPanel = new StackPanel { Spacing = 8, MinWidth = 380 };
+        var bodyPanel = new StackPanel { Spacing = 10 };
         if (serverCombo is not null) bodyPanel.Children.Add(serverCombo);
         bodyPanel.Children.Add(nameBox);
         bodyPanel.Children.Add(slugBox);
-        var dlg = new ContentDialog { Title = "New Organization", Content = bodyPanel, PrimaryButtonText = "Create", CloseButtonText = "Cancel" };
-        if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
+        if (await ShowOverlayModalAsync(
+            title: "New Organization",
+            content: bodyPanel,
+            primaryText: "Create Organization",
+            closeText: "Cancel",
+            width: 460) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
 
         var targetServerId = (serverCombo?.SelectedItem as ComboBoxItem)?.Tag as string;
         if (string.IsNullOrWhiteSpace(targetServerId)) targetServerId = null;
@@ -3957,8 +4149,12 @@ public sealed partial class MainWindow : Window
         {
             if (!slugEditedManually) slugBox.Text = SlugifyCloudName(nameBox.Text);
         };
-        var dlg = new ContentDialog { Title = "New Team", Content = new StackPanel { Spacing = 8, MinWidth = 380, Children = { orgCombo, nameBox, slugBox } }, PrimaryButtonText = "Create", CloseButtonText = "Cancel" };
-        if (await ShowDialogSafeAsync(dlg) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
+        if (await ShowOverlayModalAsync(
+            title: "New Team",
+            content: new StackPanel { Spacing = 10, Children = { orgCombo, nameBox, slugBox } },
+            primaryText: "Create Team",
+            closeText: "Cancel",
+            width: 460) != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
 
         var selectedOrg = (orgCombo.SelectedItem as ComboBoxItem)?.Tag as CloudOrgRecord ?? _orgs[0];
         var teamName = nameBox.Text.Trim();
@@ -4035,49 +4231,32 @@ public sealed partial class MainWindow : Window
         OpenSoftwareUpdatesModal();
     }
 
-    private void OnToggleViewModeClick(object sender, RoutedEventArgs e)
+    private void SyncViewModeSegmentChrome()
     {
-        _cardGridMode = !_cardGridMode;
-        ViewModeToggleIcon.Glyph = _cardGridMode ? "\uF0E2" : "\uE8FD";
+        if (ViewModeSegmentBorder is null) return;
+        var p = CurrentPalette;
+        ViewModeSegmentBorder.Background = PureNeutralTokens.Brush(p.Canvas);
+        ViewModeSegmentBorder.BorderBrush = PureNeutralTokens.Brush(p.Border);
+        GridModeBtn.Background = PureNeutralTokens.Brush(_cardGridMode ? p.ActiveTab : "00000000");
+        GridModeBtn.Foreground = PureNeutralTokens.Brush(_cardGridMode ? p.BrandEmerald : p.Muted);
+        ListModeBtn.Background = PureNeutralTokens.Brush(!_cardGridMode ? p.ActiveTab : "00000000");
+        ListModeBtn.Foreground = PureNeutralTokens.Brush(!_cardGridMode ? p.BrandEmerald : p.Muted);
+    }
+
+    private void OnGridViewClick(object sender, RoutedEventArgs e)
+    {
+        if (_cardGridMode) return;
+        _cardGridMode = true;
+        SyncViewModeSegmentChrome();
         RenderSection();
     }
 
-    private void OnVaultScopeChanged(object sender, SelectionChangedEventArgs e)
+    private void OnListViewClick(object sender, RoutedEventArgs e)
     {
-        if (!_uiReady || _suppressVaultSelectorEvent) return;
-        if (VaultScopeSelector.SelectedItem is not ComboBoxItem ci || ci.Tag is not string tag) return;
-        if (tag.StartsWith("hdr:", StringComparison.Ordinal))
-        {
-            RebuildVaultSelector();
-            return;
-        }
-        if (tag == "connect-server")
-        {
-            RebuildVaultSelector();
-            _ = ShowConnectServerDialogAsync();
-            return;
-        }
-        if (tag.StartsWith("signin:", StringComparison.Ordinal))
-        {
-            var sid = tag["signin:".Length..];
-            RebuildVaultSelector();
-            _ = SignInLinkedServerAsync(sid);
-            return;
-        }
-        if (tag == "manage")
-        {
-            _currentSection = "Org & Team Vaults";
-            _activeTabId = null;
-            RebuildTopTabStrip();
-            RebuildSidebarNavigation();
-            RenderActiveWorkspace();
-            return;
-        }
-        _activeVaultScope = tag;
-        _activeGroupId = null;
-        RebuildSidebarNavigation();
-        RebuildSidebarHostList();
-        RenderActiveWorkspace();
+        if (!_cardGridMode) return;
+        _cardGridMode = false;
+        SyncViewModeSegmentChrome();
+        RenderSection();
     }
 
     private async void OnPrimaryAddClick(object sender, RoutedEventArgs e)

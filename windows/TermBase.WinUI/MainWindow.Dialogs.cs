@@ -21,8 +21,6 @@ namespace TermBase.WinUI;
 
 public sealed partial class MainWindow
 {
-    private bool _dialogActive;
-
     private static FrameworkElement BuildTermBaseAppMark(double size)
     {
         var corner = Math.Round(size * 0.26, 1);
@@ -73,21 +71,207 @@ public sealed partial class MainWindow
         _ => "\uE756",
     };
 
-    private async Task<ContentDialogResult> ShowDialogSafeAsync(ContentDialog dialog)
+    private Task<ContentDialogResult> ShowOverlayModalAsync(
+        string title,
+        UIElement content,
+        string? primaryText = null,
+        string? secondaryText = null,
+        string? closeText = "Cancel",
+        double width = 500,
+        double maxHeight = 640,
+        string? subtitle = null,
+        bool primaryDestructive = false,
+        string? headerBannerBgHex = null,
+        string? headerIconGlyph = null,
+        string? headerIconFgHex = null)
     {
-        if (RootGrid.XamlRoot is null || _dialogActive) return ContentDialogResult.None;
-        CloseFloatingOverlay();
-        _dialogActive = true;
-        dialog.XamlRoot = RootGrid.XamlRoot;
-        dialog.RequestedTheme = _isDarkTheme ? ElementTheme.Dark : ElementTheme.Light;
-        try
+        var p = CurrentPalette;
+        var tcs = new TaskCompletionSource<ContentDialogResult>();
+
+        var card = new Border
         {
-            return await dialog.ShowAsync();
-        }
-        finally
+            Width = width,
+            MaxHeight = maxHeight,
+            Background = PureNeutralTokens.Brush(p.Panel),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Shadow = new ThemeShadow(),
+        };
+
+        var shell = new Grid();
+        shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        shell.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        shell.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var hasBanner = !string.IsNullOrEmpty(headerBannerBgHex);
+        var hdrGrid = new Grid { Padding = new Thickness(18, 14, 14, 14), ColumnSpacing = 10 };
+        if (hasBanner)
+            hdrGrid.Background = PureNeutralTokens.Brush(headerBannerBgHex!);
+        hdrGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hdrGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var hdrLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        if (!string.IsNullOrEmpty(headerIconGlyph))
         {
-            _dialogActive = false;
+            hdrLeft.Children.Add(new FontIcon
+            {
+                Glyph = headerIconGlyph,
+                FontSize = 16,
+                Foreground = PureNeutralTokens.Brush(headerIconFgHex ?? (hasBanner ? "#FFFFFF" : p.BrandEmerald)),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
         }
+        var titleStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new TextBlock
+        {
+            Text = title,
+            Foreground = PureNeutralTokens.Brush(hasBanner ? "#FFFFFF" : p.Text),
+            FontSize = 15,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.WrapWholeWords,
+        });
+        if (!string.IsNullOrEmpty(subtitle))
+        {
+            titleStack.Children.Add(new TextBlock
+            {
+                Text = subtitle,
+                Foreground = PureNeutralTokens.Brush(hasBanner ? "#E5E5E5" : p.Muted),
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.WrapWholeWords,
+            });
+        }
+        hdrLeft.Children.Add(titleStack);
+
+        var closeX = new Button
+        {
+            Content = new FontIcon
+            {
+                Glyph = "\uE711",
+                FontSize = 10.5,
+                Foreground = PureNeutralTokens.Brush(hasBanner ? "#FFFFFF" : p.Muted),
+            },
+            Background = PureNeutralTokens.Brush(hasBanner ? "#33000000" : p.Zebra),
+            BorderBrush = PureNeutralTokens.Brush(hasBanner ? "#44FFFFFF" : p.Border),
+            BorderThickness = new Thickness(1),
+            Width = 26,
+            Height = 26,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(13),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(closeX, "Close (Esc)");
+        closeX.Click += (_, _) =>
+        {
+            tcs.TrySetResult(ContentDialogResult.None);
+            CloseFloatingOverlay();
+        };
+
+        Grid.SetColumn(hdrLeft, 0);
+        Grid.SetColumn(closeX, 1);
+        hdrGrid.Children.Add(hdrLeft);
+        hdrGrid.Children.Add(closeX);
+        Grid.SetRow(hdrGrid, 0);
+        shell.Children.Add(hdrGrid);
+
+        var topDiv = new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border) };
+        Grid.SetRow(topDiv, 1);
+        shell.Children.Add(topDiv);
+
+        var bodyScroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(18, 14, 18, 14),
+            Content = content,
+        };
+        Grid.SetRow(bodyScroll, 2);
+        shell.Children.Add(bodyScroll);
+
+        var botDiv = new Border { Height = 1, Background = PureNeutralTokens.Brush(p.Border) };
+        Grid.SetRow(botDiv, 3);
+        shell.Children.Add(botDiv);
+
+        var footerBar = new Border
+        {
+            Background = PureNeutralTokens.Brush(p.Rail),
+            Padding = new Thickness(18, 11, 18, 11),
+            CornerRadius = new CornerRadius(0, 0, 11, 11),
+        };
+        var footerBtns = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+        };
+        if (!string.IsNullOrEmpty(closeText))
+        {
+            var cBtn = new Button
+            {
+                Content = closeText,
+                Background = PureNeutralTokens.Brush(p.Panel),
+                BorderBrush = PureNeutralTokens.Brush(p.Border),
+                BorderThickness = new Thickness(1),
+                Foreground = PureNeutralTokens.Brush(p.Text),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(14, 6, 14, 6),
+                FontSize = 12,
+            };
+            cBtn.Click += (_, _) =>
+            {
+                tcs.TrySetResult(ContentDialogResult.None);
+                CloseFloatingOverlay();
+            };
+            footerBtns.Children.Add(cBtn);
+        }
+        if (!string.IsNullOrEmpty(secondaryText))
+        {
+            var sBtn = new Button
+            {
+                Content = secondaryText,
+                Background = PureNeutralTokens.Brush(p.Panel),
+                BorderBrush = PureNeutralTokens.Brush(p.Border),
+                BorderThickness = new Thickness(1),
+                Foreground = PureNeutralTokens.Brush(p.Text),
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(14, 6, 14, 6),
+                FontSize = 12,
+            };
+            sBtn.Click += (_, _) =>
+            {
+                tcs.TrySetResult(ContentDialogResult.Secondary);
+                CloseFloatingOverlay();
+            };
+            footerBtns.Children.Add(sBtn);
+        }
+        if (!string.IsNullOrEmpty(primaryText))
+        {
+            var pBtn = new Button
+            {
+                Content = primaryText,
+                Background = PureNeutralTokens.Brush(primaryDestructive ? "#E5484D" : p.BrandEmerald),
+                BorderThickness = new Thickness(0),
+                Foreground = PureNeutralTokens.Brush(primaryDestructive ? "#FFFFFF" : p.PrimaryButtonFg),
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(16, 6, 16, 6),
+                FontSize = 12,
+            };
+            pBtn.Click += (_, _) =>
+            {
+                tcs.TrySetResult(ContentDialogResult.Primary);
+                CloseFloatingOverlay();
+            };
+            footerBtns.Children.Add(pBtn);
+        }
+        footerBar.Child = footerBtns;
+        Grid.SetRow(footerBar, 4);
+        shell.Children.Add(footerBar);
+
+        card.Child = shell;
+        ShowFloatingOverlay(card, () => tcs.TrySetResult(ContentDialogResult.None));
+        return tcs.Task;
     }
 
     // ─── 1. Floating Spotlight Command Palette (Ctrl+K — 1:1 macOS parity, ZERO ContentDialog "Esc" footer!) ───
@@ -971,13 +1155,6 @@ public sealed partial class MainWindow
         string generatedCommand = "";
         string? commandToRunAfterClose = null;
 
-        var dialog = new ContentDialog
-        {
-            Title = "Inline AI Shell Composer",
-            Content = panel,
-            CloseButtonText = "Close",
-        };
-
         genBtn.Click += async (_, _) =>
         {
             var prompt = promptBox.Text?.Trim();
@@ -1043,7 +1220,7 @@ public sealed partial class MainWindow
         {
             if (string.IsNullOrEmpty(generatedCommand)) return;
             commandToRunAfterClose = generatedCommand;
-            dialog.Hide();
+            CloseFloatingOverlay();
         };
 
         panel.Children.Add(providerCombo);
@@ -1054,7 +1231,14 @@ public sealed partial class MainWindow
         panel.Children.Add(statusLbl);
         panel.Children.Add(resultCard);
 
-        await ShowDialogSafeAsync(dialog);
+        await ShowOverlayModalAsync(
+            title: "Inline AI Shell Composer",
+            subtitle: "Generate safe shell commands from natural language",
+            content: panel,
+            closeText: "Done",
+            width: 580,
+            headerIconGlyph: "\uE945",
+            headerIconFgHex: "#A78BFA");
 
         if (!string.IsNullOrEmpty(commandToRunAfterClose))
         {
@@ -1111,15 +1295,17 @@ public sealed partial class MainWindow
             },
         });
 
-        var dialog = new ContentDialog
-        {
-            Title = "Confirm Destructive Command",
-            Content = panel,
-            PrimaryButtonText = challenge.RequiresBiometric ? "Verify with Windows Hello & Run" : "Confirm & Run",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        if (await ShowDialogSafeAsync(dialog) != ContentDialogResult.Primary)
+        if (await ShowOverlayModalAsync(
+            title: "Production Safe Mode Intercepted Command",
+            subtitle: $"{PureNeutralTokens.EnvBadgeLabel(envTier)} · Matched Rule: {challenge.RuleName}",
+            content: panel,
+            primaryText: challenge.RequiresBiometric ? "Verify with Windows Hello & Run" : "Confirm & Run",
+            closeText: "Cancel",
+            width: 500,
+            primaryDestructive: true,
+            headerBannerBgHex: "#7A0909",
+            headerIconGlyph: "\uEA18",
+            headerIconFgHex: "#FFFFFF") != ContentDialogResult.Primary)
             return false;
 
         if (challenge.RequiresBiometric)
@@ -1179,15 +1365,13 @@ public sealed partial class MainWindow
         panel.Children.Add(userBox);
         panel.Children.Add(tagsBox);
 
-        var dialog = new ContentDialog
-        {
-            Title = isEdit ? "Edit Folder / Group" : "New Folder / Group",
-            Content = panel,
-            PrimaryButtonText = isEdit ? "Save Changes" : "Create Folder",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        if (await ShowDialogSafeAsync(dialog) != ContentDialogResult.Primary) return;
+        if (await ShowOverlayModalAsync(
+            title: isEdit ? "Edit Folder / Group" : "New Folder / Group",
+            content: panel,
+            primaryText: isEdit ? "Save Changes" : "Create Folder",
+            closeText: "Cancel",
+            width: 480,
+            headerIconGlyph: "\uE8B7") != ContentDialogResult.Primary) return;
 
         var gName = nameBox.Text?.Trim();
         if (string.IsNullOrEmpty(gName)) return;
@@ -1988,16 +2172,16 @@ public sealed partial class MainWindow
         var notes = GetStr(h, "notes");
         if (!string.IsNullOrEmpty(notes)) panel.Children.Add(MakeDetailRow("Notes", notes, p));
 
-        var dialog = new ContentDialog
-        {
-            Title = lbl,
-            Content = panel,
-            PrimaryButtonText = "Connect",
-            SecondaryButtonText = "Edit",
-            CloseButtonText = "Done",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        var res = await ShowDialogSafeAsync(dialog);
+        var res = await ShowOverlayModalAsync(
+            title: lbl,
+            subtitle: $"{proto.ToUpperInvariant()} · {user}@{addr}:{port}",
+            content: panel,
+            primaryText: "Connect",
+            secondaryText: "Edit",
+            closeText: "Done",
+            width: 540,
+            primaryDestructive: env.Equals("production", StringComparison.OrdinalIgnoreCase),
+            headerIconGlyph: ProtocolGlyph(proto));
         if (res == ContentDialogResult.Primary) OpenHostTab(h);
         else if (res == ContentDialogResult.Secondary) await ShowHostEditorDialogAsync(h);
     }
@@ -2061,14 +2245,14 @@ public sealed partial class MainWindow
             Child = new StackPanel { Spacing = 6, Children = { secretBox, revBtns } },
         });
 
-        var dialog = new ContentDialog
-        {
-            Title = label,
-            Content = panel,
-            PrimaryButtonText = "Edit",
-            CloseButtonText = "Done",
-        };
-        if (await ShowDialogSafeAsync(dialog) == ContentDialogResult.Primary)
+        if (await ShowOverlayModalAsync(
+            title: label,
+            subtitle: $"{kind.ToUpperInvariant()} · Keychain Identity",
+            content: panel,
+            primaryText: "Edit",
+            closeText: "Done",
+            width: 540,
+            headerIconGlyph: "\uE8D7") == ContentDialogResult.Primary)
         {
             await ShowKeychainEditorDialogAsync(item);
         }
@@ -2180,15 +2364,13 @@ public sealed partial class MainWindow
         panel.Children.Add(secretBox);
         panel.Children.Add(fpLabel);
 
-        var dialog = new ContentDialog
-        {
-            Title = isEdit ? "Edit Keychain Identity" : "New Keychain Identity",
-            Content = panel,
-            PrimaryButtonText = "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        if (await ShowDialogSafeAsync(dialog) != ContentDialogResult.Primary) return;
+        if (await ShowOverlayModalAsync(
+            title: isEdit ? "Edit Keychain Identity" : "New Keychain Identity",
+            content: panel,
+            primaryText: "Save",
+            closeText: "Cancel",
+            width: 560,
+            headerIconGlyph: "\uE8D7") != ContentDialogResult.Primary) return;
 
         var lbl = labelBox.Text?.Trim();
         if (string.IsNullOrEmpty(lbl)) return;
@@ -2271,15 +2453,13 @@ public sealed partial class MainWindow
         panel.Children.Add(targetHostBox);
         panel.Children.Add(targetPortBox);
 
-        var dialog = new ContentDialog
-        {
-            Title = isEdit ? "Edit Port Forward Rule" : "New Port Forward Rule",
-            Content = panel,
-            PrimaryButtonText = "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        if (await ShowDialogSafeAsync(dialog) != ContentDialogResult.Primary) return;
+        if (await ShowOverlayModalAsync(
+            title: isEdit ? "Edit Port Forward Rule" : "New Port Forward Rule",
+            content: panel,
+            primaryText: "Save",
+            closeText: "Cancel",
+            width: 520,
+            headerIconGlyph: "\uE968") != ContentDialogResult.Primary) return;
 
         var lbl = string.IsNullOrWhiteSpace(labelBox.Text) ? "Tunnel Rule" : labelBox.Text.Trim();
         var dir = (dirCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "local";
@@ -2337,15 +2517,13 @@ public sealed partial class MainWindow
         panel.Children.Add(bodyBox);
         panel.Children.Add(tagsBox);
 
-        var dialog = new ContentDialog
-        {
-            Title = isEdit ? "Edit Snippet" : "New Snippet",
-            Content = panel,
-            PrimaryButtonText = "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        if (await ShowDialogSafeAsync(dialog) != ContentDialogResult.Primary) return;
+        if (await ShowOverlayModalAsync(
+            title: isEdit ? "Edit Snippet" : "New Snippet",
+            content: panel,
+            primaryText: "Save",
+            closeText: "Cancel",
+            width: 520,
+            headerIconGlyph: "\uE943") != ContentDialogResult.Primary) return;
         if (string.IsNullOrWhiteSpace(nameBox.Text) || string.IsNullOrWhiteSpace(bodyBox.Text)) return;
 
         var vaultObj = LoadOrCreateVaultObject();
@@ -2408,15 +2586,13 @@ public sealed partial class MainWindow
         panel.Children.Add(p1Combo);
         panel.Children.Add(p2Combo);
 
-        var dialog = new ContentDialog
-        {
-            Title = isEdit ? "Edit Split Workspace" : "New Split Workspace",
-            Content = panel,
-            PrimaryButtonText = "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        if (await ShowDialogSafeAsync(dialog) != ContentDialogResult.Primary) return;
+        if (await ShowOverlayModalAsync(
+            title: isEdit ? "Edit Split Workspace" : "New Split Workspace",
+            content: panel,
+            primaryText: "Save",
+            closeText: "Cancel",
+            width: 500,
+            headerIconGlyph: "\uF0E2") != ContentDialogResult.Primary) return;
         if (string.IsNullOrWhiteSpace(nameBox.Text)) return;
 
         var h1 = (p1Combo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
@@ -2593,15 +2769,15 @@ public sealed partial class MainWindow
         panel.Children.Add(previewStatus);
         panel.Children.Add(new ScrollViewer { MaxHeight = 160, Content = previewPanel });
 
-        var dialog = new ContentDialog
-        {
-            Title = "Import Connections (OpenSSH, PuTTY, MobaXterm, Termius, Tabby, RDP…)",
-            Content = new ScrollViewer { Content = panel, MaxHeight = 520 },
-            PrimaryButtonText = "Import Selected",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        if (await ShowDialogSafeAsync(dialog) != ContentDialogResult.Primary) return;
+        if (await ShowOverlayModalAsync(
+            title: "Import Connections",
+            subtitle: "OpenSSH, PuTTY, MobaXterm, Termius, Tabby, RDP, CSV & JSON",
+            content: panel,
+            primaryText: "Import Selected",
+            closeText: "Cancel",
+            width: 660,
+            maxHeight: 640,
+            headerIconGlyph: "\uE896") != ContentDialogResult.Primary) return;
 
         // If user clicked Import directly without clicking Preview, parse automatically
         if (parsedHostChecks.Count == 0 && (!string.IsNullOrWhiteSpace(payloadBox.Text) || (!string.IsNullOrWhiteSpace(filePathBox.Text) && File.Exists(filePathBox.Text.Trim()))))
@@ -3112,7 +3288,7 @@ public sealed partial class MainWindow
     }
 
     // ─── AI Agents & Local MCP Server Setup Modal (Zero Keychain Access) ───────
-    private async Task ShowMcpServerDialogAsync()
+    private Task ShowMcpServerDialogAsync()
     {
         var p = CurrentPalette;
         var bundledCli = Path.Combine(AppContext.BaseDirectory, "cli", "termbase.exe");

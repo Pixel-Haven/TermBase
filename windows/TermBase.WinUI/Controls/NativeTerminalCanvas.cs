@@ -173,6 +173,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
 
     private readonly LiveTerminalBackend _backend;
     private readonly Image _surface;
+    private readonly Border _hitSurface;
     private readonly ContentControl _focusHost;
     private readonly DispatcherTimer _timer;
     private readonly byte[] _readBuf = new byte[16384];
@@ -190,6 +191,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     private bool _isFocused;
     private bool _reportedClosed;
     private bool _disposed;
+    private long _lastPointerInteractMs;
     private (int row, int col)? _selStart;
     private (int row, int col)? _selEnd;
     private bool _selecting;
@@ -205,28 +207,52 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         _backend = backend;
         _palette = palette;
 
+        IsTabStop = false;
+        AllowFocusOnInteraction = true;
+
         _surface = new Image
         {
             Stretch = Stretch.None,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
+        };
+        _hitSurface = new Border
+        {
+            Background = PureNeutralTokens.Brush(palette.Canvas),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Child = _surface,
         };
         _focusHost = new ContentControl
         {
             IsTabStop = true,
+            AllowFocusOnInteraction = true,
+            UseSystemFocusVisuals = false,
+            XYFocusKeyboardNavigation = XYFocusKeyboardNavigationMode.Disabled,
+            TabFocusNavigation = KeyboardNavigationMode.Once,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch,
             Background = PureNeutralTokens.Brush(palette.Canvas),
-            Content = _surface,
+            Content = _hitSurface,
         };
 
         _focusHost.SizeChanged += OnSurfaceSizeChanged;
         _focusHost.GotFocus += (_, _) => { _isFocused = true; _forceRedraw = true; };
         _focusHost.LostFocus += (_, _) => { _isFocused = false; _forceRedraw = true; };
+        _focusHost.LosingFocus += (_, args) =>
+        {
+            // Prevent WinUI 3's pointer-click focus unwind from clearing focus right after clicking the terminal.
+            if (!_disposed && (_selecting || Environment.TickCount64 - _lastPointerInteractMs < 250) && args.NewFocusedElement is null)
+            {
+                args.TryCancel();
+            }
+        };
         _focusHost.PointerPressed += OnPointerPressed;
         _focusHost.PointerMoved += OnPointerMoved;
         _focusHost.PointerReleased += OnPointerReleased;
-        _focusHost.KeyDown += OnKeyDown;
+        _focusHost.PointerCanceled += OnPointerCanceled;
+        _focusHost.PreviewKeyDown += OnKeyDown;
         _focusHost.CharacterReceived += OnCharacterReceived;
 
         Content = _focusHost;
@@ -237,7 +263,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         {
             if (!_disposed && !_reportedClosed) _timer.Start();
             SyncResizeIfNeeded();
-            _focusHost.Focus(FocusState.Programmatic);
+            FocusTerminal();
         };
         Unloaded += (_, _) => _timer.Stop();
     }
@@ -245,13 +271,20 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     public void UpdateTheme(ThemePalette palette)
     {
         _palette = palette;
-        _focusHost.Background = PureNeutralTokens.Brush(palette.Canvas);
+        var bg = PureNeutralTokens.Brush(palette.Canvas);
+        _hitSurface.Background = bg;
+        _focusHost.Background = bg;
         _forceRedraw = true;
     }
 
     public void FocusTerminal()
     {
+        if (_disposed) return;
         _focusHost.Focus(FocusState.Programmatic);
+        DispatcherQueue?.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!_disposed) _focusHost.Focus(FocusState.Programmatic);
+        });
     }
 
     private void OnSurfaceSizeChanged(object sender, SizeChangedEventArgs e)
@@ -283,7 +316,10 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        _focusHost.Focus(FocusState.Pointer);
+        e.Handled = true;
+        _lastPointerInteractMs = Environment.TickCount64;
+        _focusHost.CapturePointer(e.Pointer);
+        FocusTerminal();
         var pt = e.GetCurrentPoint(_focusHost).Position;
         var col = Math.Max(0, (int)((pt.X - PadX) / CellW));
         var row = Math.Max(0, (int)((pt.Y - PadY) / CellH));
@@ -296,6 +332,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (!_selecting) return;
+        e.Handled = true;
         var pt = e.GetCurrentPoint(_focusHost).Position;
         var col = Math.Max(0, (int)((pt.X - PadX) / CellW));
         var row = Math.Max(0, (int)((pt.Y - PadY) / CellH));
@@ -305,7 +342,17 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
 
     private void OnPointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        e.Handled = true;
+        _lastPointerInteractMs = Environment.TickCount64;
         _selecting = false;
+        try { _focusHost.ReleasePointerCapture(e.Pointer); } catch { }
+        FocusTerminal();
+    }
+
+    private void OnPointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        _selecting = false;
+        try { _focusHost.ReleasePointerCapture(e.Pointer); } catch { }
     }
 
     private async void OnKeyDown(object sender, KeyRoutedEventArgs e)

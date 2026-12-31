@@ -101,28 +101,43 @@ headerbar, .tb-tab-strip {{
     color: #F5F5F5;
     padding: 4px 12px;
 }}
+.tb-proto-badge {{
+    background-color: {brand};
+    color: #0D0D0D;
+    border-radius: 8px;
+    font-family: monospace;
+    font-size: 12px;
+    font-weight: 800;
+}}
+.tb-host-title {{
+    font-size: 13.5px;
+    font-weight: 700;
+}}
 .tb-badge-prod {{
-    background-color: {prod_banner};
-    color: #F5F5F5;
-    border-radius: 4px;
-    padding: 2px 6px;
-    font-size: 10px;
+    background-color: alpha({prod_border}, 0.16);
+    color: {prod_border};
+    border: 1px solid alpha({prod_border}, 0.45);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 9.5px;
     font-weight: 700;
 }}
 .tb-badge-stg {{
-    background-color: {stg_banner};
-    color: #F5F5F5;
-    border-radius: 4px;
-    padding: 2px 6px;
-    font-size: 10px;
+    background-color: alpha({stg_border}, 0.16);
+    color: {stg_border};
+    border: 1px solid alpha({stg_border}, 0.45);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 9.5px;
     font-weight: 700;
 }}
 .tb-badge-local {{
-    background-color: {local_banner};
-    color: #F5F5F5;
-    border-radius: 4px;
-    padding: 2px 6px;
-    font-size: 10px;
+    background-color: alpha({brand}, 0.16);
+    color: {brand};
+    border: 1px solid alpha({brand}, 0.45);
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 9.5px;
     font-weight: 700;
 }}
 .tb-accent {{

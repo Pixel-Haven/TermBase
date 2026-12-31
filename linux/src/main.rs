@@ -1184,23 +1184,32 @@ fn launch_gtk_app() -> ExitCode {
                     }
                     card.add_controller(drag_src);
 
-                    let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                    let top_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                    top_row.set_valign(gtk4::Align::Start);
+                    let proto_code = match host.protocol {
+                        Protocol::Ssh => "SH",
+                        Protocol::Rdp => "RD",
+                        Protocol::Mosh => "MS",
+                        Protocol::Telnet => "TL",
+                        Protocol::Serial => "SR",
+                        Protocol::LocalPty => "PT",
+                        Protocol::AwsSsm => "SM",
+                        Protocol::KubectlExec => "K8",
+                    };
+                    let proto_badge = gtk4::Label::new(Some(proto_code));
+                    proto_badge.set_width_request(34);
+                    proto_badge.set_height_request(34);
+                    proto_badge.set_valign(gtk4::Align::Start);
+                    proto_badge.add_css_class("tb-proto-badge");
+
+                    let title_col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                    title_col.set_hexpand(true);
                     let title = gtk4::Label::new(Some(&host.label));
                     title.set_hexpand(true);
                     title.set_xalign(0.0);
                     title.set_wrap(true);
                     title.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-                    let badge = gtk4::Label::new(Some(
-                        &format!("{:?}", host.environment).to_uppercase(),
-                    ));
-                    badge.set_valign(gtk4::Align::Start);
-                    badge.add_css_class(match host.environment {
-                        EnvironmentTier::Production => "tb-badge-prod",
-                        EnvironmentTier::Staging => "tb-badge-stg",
-                        _ => "tb-badge-local",
-                    });
-                    top_row.append(&title);
-                    top_row.append(&badge);
+                    title.add_css_class("tb-host-title");
 
                     let port_part = host.port.map_or_else(String::new, |p| format!(":{p}"));
                     let addr_lbl = gtk4::Label::new(Some(&format!(
@@ -1212,9 +1221,33 @@ fn launch_gtk_app() -> ExitCode {
                     addr_lbl.set_wrap(true);
                     addr_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
                     addr_lbl.add_css_class("tb-muted");
+                    addr_lbl.add_css_class("monospace");
+                    title_col.append(&title);
+                    title_col.append(&addr_lbl);
 
-                    let bottom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-                    let proto_lbl = gtk4::Label::new(Some(&format!("{:?}", host.protocol)));
+                    let badge = gtk4::Label::new(Some(&format!(
+                        "● {}",
+                        format!("{:?}", host.environment).to_uppercase()
+                    )));
+                    badge.set_valign(gtk4::Align::Start);
+                    badge.add_css_class(match host.environment {
+                        EnvironmentTier::Production => "tb-badge-prod",
+                        EnvironmentTier::Staging => "tb-badge-stg",
+                        _ => "tb-badge-local",
+                    });
+                    top_row.append(&proto_badge);
+                    top_row.append(&title_col);
+                    top_row.append(&badge);
+
+                    let card_div = gtk4::Separator::new(gtk4::Orientation::Horizontal);
+
+                    let bottom_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+                    let proto_upper = format!("{:?}", host.protocol).to_uppercase();
+                    let route_str = host
+                        .jump_chain
+                        .first()
+                        .map_or("Direct", String::as_str);
+                    let proto_lbl = gtk4::Label::new(Some(&format!("{proto_upper} · {route_str}")));
                     proto_lbl.set_hexpand(true);
                     proto_lbl.set_xalign(0.0);
                     proto_lbl.add_css_class("tb-muted");
@@ -1226,30 +1259,100 @@ fn launch_gtk_app() -> ExitCode {
                         let win_r = Rc::clone(&win_slot);
                         let h_det = host.clone();
                         let st_det = Rc::clone(&state);
+                        let ed_det = Rc::clone(&edit_host_slot);
                         details_btn.connect_clicked(move |_| {
                             if let Some(w) = win_r.borrow().as_ref() {
                                 let has_pw = st_det.borrow().host_password(&h_det.id).is_some();
                                 let has_key = st_det.borrow().host_key_pem(&h_det.id).is_some();
                                 let auth_str = if has_key {
-                                    "SSH Private Key (TermBase AES-256-GCM Vault)"
+                                    "SSH Private Key (AES-256-GCM Vault)"
                                 } else if has_pw {
-                                    "Password (TermBase AES-256-GCM Vault)"
+                                    "Password (AES-256-GCM Vault)"
                                 } else {
                                     "None / SSH Agent"
                                 };
                                 let vault_disp = st_det.borrow().vault_display_name(&h_det.vault_id);
-                                let body = format!(
-                                    "Protocol: {:?}\nAddress: {}:{}\nUsername: {}\nEnvironment: {:?}\nVault: {}\nCredentials: {}",
-                                    h_det.protocol,
-                                    h_det.address,
-                                    h_det.port.unwrap_or(0),
-                                    h_det.username.as_deref().unwrap_or("—"),
-                                    h_det.environment,
-                                    vault_disp,
-                                    auth_str
-                                );
-                                let dlg = adw::AlertDialog::new(Some(&h_det.label), Some(&body));
-                                dlg.add_response("close", "Close");
+                                let dlg = adw::Dialog::builder().content_width(520).build();
+                                let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+                                root.set_margin_top(18);
+                                root.set_margin_bottom(18);
+                                root.set_margin_start(20);
+                                root.set_margin_end(20);
+
+                                let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                                let ht = gtk4::Label::new(Some(&h_det.label));
+                                ht.set_hexpand(true);
+                                ht.set_xalign(0.0);
+                                ht.add_css_class("title-3");
+                                let cx = gtk4::Button::from_icon_name("window-close-symbolic");
+                                cx.add_css_class("flat");
+                                cx.add_css_class("circular");
+                                {
+                                    let dc = dlg.clone();
+                                    cx.connect_clicked(move |_| {
+                                        let _ = dc.close();
+                                    });
+                                }
+                                hdr.append(&ht);
+                                hdr.append(&cx);
+                                root.append(&hdr);
+
+                                let card_d = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                                card_d.add_css_class("tb-card");
+                                let rows: [(&str, String); 6] = [
+                                    ("Protocol", format!("{:?}", h_det.protocol).to_uppercase()),
+                                    ("Address", format!("{}:{}", h_det.address, h_det.port.unwrap_or(0))),
+                                    ("Username", h_det.username.as_deref().unwrap_or("—").to_owned()),
+                                    ("Environment", format!("{:?}", h_det.environment).to_uppercase()),
+                                    ("Vault Scope", vault_disp),
+                                    ("Credentials", auth_str.to_owned()),
+                                ];
+                                for (k, v) in rows {
+                                    let r = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                                    let kl = gtk4::Label::new(Some(k));
+                                    kl.add_css_class("tb-muted");
+                                    kl.set_xalign(0.0);
+                                    kl.set_width_request(120);
+                                    let vl = gtk4::Label::new(Some(&v));
+                                    vl.set_xalign(0.0);
+                                    vl.set_hexpand(true);
+                                    vl.set_selectable(true);
+                                    vl.set_wrap(true);
+                                    vl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                                    r.append(&kl);
+                                    r.append(&vl);
+                                    card_d.append(&r);
+                                }
+                                root.append(&card_d);
+
+                                let ftr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                                ftr.set_halign(gtk4::Align::End);
+                                let done_b = gtk4::Button::with_label("Done");
+                                done_b.add_css_class("tb-btn-neutral");
+                                {
+                                    let dc = dlg.clone();
+                                    done_b.connect_clicked(move |_| {
+                                        let _ = dc.close();
+                                    });
+                                }
+                                let edit_b = gtk4::Button::with_label("Edit Connection");
+                                edit_b.add_css_class("tb-btn-primary");
+                                {
+                                    let dc = dlg.clone();
+                                    let ecb = Rc::clone(&ed_det);
+                                    let hc = h_det.clone();
+                                    edit_b.connect_clicked(move |_| {
+                                        let _ = dc.close();
+                                        if let Some(cb) = ecb.borrow().as_ref() {
+                                            cb(Some(hc.clone()), hc.protocol);
+                                        }
+                                    });
+                                }
+                                ftr.append(&done_b);
+                                ftr.append(&edit_b);
+                                root.append(&ftr);
+
+                                dlg.set_child(Some(&root));
                                 dlg.present(Some(w));
                             }
                         });
@@ -1512,7 +1615,7 @@ fn launch_gtk_app() -> ExitCode {
                     bottom_row.append(&connect_btn);
 
                     card.append(&top_row);
-                    card.append(&addr_lbl);
+                    card.append(&card_div);
                     card.append(&bottom_row);
                     host_flow.insert(&card, -1);
                 }
@@ -2939,7 +3042,7 @@ fn launch_gtk_app() -> ExitCode {
                         .and_then(|h| h.rdp.as_ref())
                         .is_none_or(|r| r.enable_nla),
                 );
-                if let Some(ref dom) = existing.as_ref().and_then(|h| h.rdp.as_ref()).and_then(|r| r.domain.as_ref()) {
+                if let Some(dom) = existing.as_ref().and_then(|h| h.rdp.as_ref()).and_then(|r| r.domain.as_ref()) {
                     rdp_domain_e.set_text(dom);
                 }
 
@@ -3548,15 +3651,122 @@ fn launch_gtk_app() -> ExitCode {
                         let w_c = win_k.clone();
                         let it = item.clone();
                         let vdisp_c = vault_disp.clone();
+                        let ed_c = Rc::clone(&edit_k);
                         details_btn.connect_clicked(move |_| {
-                            let sec = st_c.borrow().keychain_secret(&it.id).unwrap_or_else(|| "(empty)".to_owned());
-                            let body = format!(
-                                "Type: {:?}\nDefault User: {}\nVault: {vdisp_c}\n\nStored Secret:\n{sec}",
-                                it.kind,
-                                it.default_username.as_deref().unwrap_or("any user")
-                            );
-                            let dlg = adw::AlertDialog::new(Some(&it.label), Some(&body));
-                            dlg.add_response("close", "Close");
+                            let sec = st_c.borrow().keychain_secret(&it.id).unwrap_or_default();
+                            let dlg = adw::Dialog::builder().content_width(520).build();
+                            let root = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+                            root.set_margin_top(18);
+                            root.set_margin_bottom(18);
+                            root.set_margin_start(20);
+                            root.set_margin_end(20);
+
+                            let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            let ht = gtk4::Label::new(Some(&it.label));
+                            ht.set_hexpand(true);
+                            ht.set_xalign(0.0);
+                            ht.add_css_class("title-3");
+                            let cx = gtk4::Button::from_icon_name("window-close-symbolic");
+                            cx.add_css_class("flat");
+                            cx.add_css_class("circular");
+                            {
+                                let dc = dlg.clone();
+                                cx.connect_clicked(move |_| {
+                                    let _ = dc.close();
+                                });
+                            }
+                            hdr.append(&ht);
+                            hdr.append(&cx);
+                            root.append(&hdr);
+
+                            let meta = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+                            meta.add_css_class("tb-card");
+                            for (k, v) in [
+                                ("Type", format!("{:?}", it.kind).to_uppercase()),
+                                ("Default User", it.default_username.as_deref().unwrap_or("any user").to_owned()),
+                                ("Vault Scope", vdisp_c.clone()),
+                            ] {
+                                let r = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                                let kl = gtk4::Label::new(Some(k));
+                                kl.add_css_class("tb-muted");
+                                kl.set_xalign(0.0);
+                                kl.set_width_request(110);
+                                let vl = gtk4::Label::new(Some(&v));
+                                vl.set_xalign(0.0);
+                                vl.set_hexpand(true);
+                                r.append(&kl);
+                                r.append(&vl);
+                                meta.append(&r);
+                            }
+                            root.append(&meta);
+
+                            let sec_card = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                            sec_card.add_css_class("tb-card");
+                            let sec_lbl = gtk4::Label::new(Some(if sec.is_empty() { "(empty)" } else { "••••••••••••••••" }));
+                            sec_lbl.set_xalign(0.0);
+                            sec_lbl.set_selectable(true);
+                            sec_lbl.set_wrap(true);
+                            sec_lbl.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                            sec_lbl.add_css_class("monospace");
+                            let sec_btns = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            let rev_b = gtk4::Button::with_label("Reveal Secret");
+                            rev_b.add_css_class("tb-btn-neutral");
+                            let revealed = Rc::new(Cell::new(false));
+                            {
+                                let r_flag = Rc::clone(&revealed);
+                                let sl = sec_lbl.clone();
+                                let rb = rev_b.clone();
+                                let sv = sec.clone();
+                                rev_b.connect_clicked(move |_| {
+                                    let next = !r_flag.get();
+                                    r_flag.set(next);
+                                    sl.set_text(if next { &sv } else { "••••••••••••••••" });
+                                    rb.set_label(if next { "Hide Secret" } else { "Reveal Secret" });
+                                });
+                            }
+                            let cp_b = gtk4::Button::with_label("Copy Secret");
+                            cp_b.add_css_class("tb-btn-neutral");
+                            {
+                                let w_cp = w_c.clone();
+                                let sv = sec.clone();
+                                cp_b.connect_clicked(move |_| {
+                                    if !sv.is_empty() {
+                                        w_cp.clipboard().set_text(&sv);
+                                    }
+                                });
+                            }
+                            sec_btns.append(&rev_b);
+                            sec_btns.append(&cp_b);
+                            sec_card.append(&sec_lbl);
+                            sec_card.append(&sec_btns);
+                            root.append(&sec_card);
+
+                            let ftr = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                            ftr.set_halign(gtk4::Align::End);
+                            let done_b = gtk4::Button::with_label("Done");
+                            done_b.add_css_class("tb-btn-neutral");
+                            {
+                                let dc = dlg.clone();
+                                done_b.connect_clicked(move |_| {
+                                    let _ = dc.close();
+                                });
+                            }
+                            let edit_b = gtk4::Button::with_label("Edit");
+                            edit_b.add_css_class("tb-btn-primary");
+                            {
+                                let dc = dlg.clone();
+                                let ecb = Rc::clone(&ed_c);
+                                let it_e = it.clone();
+                                edit_b.connect_clicked(move |_| {
+                                    let _ = dc.close();
+                                    ecb(Some(it_e.clone()));
+                                });
+                            }
+                            ftr.append(&done_b);
+                            ftr.append(&edit_b);
+                            root.append(&ftr);
+
+                            dlg.set_child(Some(&root));
                             dlg.present(Some(&w_c));
                         });
                     }
@@ -8045,12 +8255,50 @@ fn launch_gtk_app() -> ExitCode {
                     })
                     .unwrap_or_else(|| "termbase".to_owned());
 
-                let dlg = adw::AlertDialog::new(
-                    Some("AI Agents & MCP Server"),
-                    Some("Zero Keychain Access: Keychain entries, private keys, passwords, and OAuth tokens are NEVER exposed to MCP clients. SSH/SFTP commands authenticate locally inside TermBase and enforce Production Safe Mode."),
-                );
-                let box_m = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-                box_m.set_width_request(520);
+                let dlg = adw::Dialog::builder().content_width(640).build();
+                let box_m = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+                box_m.set_margin_top(18);
+                box_m.set_margin_bottom(18);
+                box_m.set_margin_start(20);
+                box_m.set_margin_end(20);
+
+                let hdr_m = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                let hdr_tcol = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                hdr_tcol.set_hexpand(true);
+                let hdr_t = gtk4::Label::new(Some("AI Agents & MCP Server"));
+                hdr_t.set_xalign(0.0);
+                hdr_t.add_css_class("title-3");
+                let hdr_sub = gtk4::Label::new(Some("Let any MCP-compatible AI agent use your TermBase vaults, hosts, SSH, and SFTP."));
+                hdr_sub.set_xalign(0.0);
+                hdr_sub.add_css_class("tb-muted");
+                hdr_tcol.append(&hdr_t);
+                hdr_tcol.append(&hdr_sub);
+                let close_x_m = gtk4::Button::from_icon_name("window-close-symbolic");
+                close_x_m.add_css_class("flat");
+                close_x_m.add_css_class("circular");
+                {
+                    let dc = dlg.clone();
+                    close_x_m.connect_clicked(move |_| {
+                        let _ = dc.close();
+                    });
+                }
+                hdr_m.append(&hdr_tcol);
+                hdr_m.append(&close_x_m);
+                box_m.append(&hdr_m);
+
+                let sec_banner = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+                sec_banner.add_css_class("tb-card");
+                let sec_t = gtk4::Label::new(Some("Zero Keychain Access — Enforced in Rust Core"));
+                sec_t.set_xalign(0.0);
+                sec_t.add_css_class("heading");
+                let sec_d = gtk4::Label::new(Some("Keychain entries, SSH private keys, passwords, passphrases, and OAuth tokens are NEVER exposed to MCP clients. SSH/SFTP commands authenticate locally inside TermBase and enforce Production Safe Mode."));
+                sec_d.set_xalign(0.0);
+                sec_d.set_wrap(true);
+                sec_d.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                sec_d.add_css_class("tb-muted");
+                sec_banner.append(&sec_t);
+                sec_banner.append(&sec_d);
+                box_m.append(&sec_banner);
 
                 let client_dd = gtk4::DropDown::from_strings(&[
                     "Claude Code",
@@ -8159,21 +8407,35 @@ fn launch_gtk_app() -> ExitCode {
                 box_m.append(&hint_lbl);
                 box_m.append(&cfg_sc);
                 box_m.append(&tools_lbl);
-                dlg.set_extra_child(Some(&box_m));
-                dlg.add_response("close", "Done");
-                dlg.add_response("copy", "Copy Config");
-                dlg.set_response_appearance("copy", adw::ResponseAppearance::Suggested);
-                let tv_c = cfg_tv.clone();
-                let toast_c = Rc::clone(&toast_m);
-                let win_c = win_m.clone();
-                dlg.connect_response(None, move |_, resp| {
-                    if resp == "copy" {
+
+                let ftr_m = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                ftr_m.set_halign(gtk4::Align::End);
+                let done_m = gtk4::Button::with_label("Done");
+                done_m.add_css_class("tb-btn-neutral");
+                {
+                    let dc = dlg.clone();
+                    done_m.connect_clicked(move |_| {
+                        let _ = dc.close();
+                    });
+                }
+                let copy_m = gtk4::Button::with_label("Copy Setup Config");
+                copy_m.add_css_class("tb-btn-primary");
+                {
+                    let tv_c = cfg_tv.clone();
+                    let toast_c = Rc::clone(&toast_m);
+                    let win_c = win_m.clone();
+                    copy_m.connect_clicked(move |_| {
                         let buf = tv_c.buffer();
                         let txt = buf.text(&buf.start_iter(), &buf.end_iter(), false);
                         win_c.clipboard().set_text(txt.as_str());
                         toast_c("Copied MCP config to clipboard");
-                    }
-                });
+                    });
+                }
+                ftr_m.append(&done_m);
+                ftr_m.append(&copy_m);
+                box_m.append(&ftr_m);
+
+                dlg.set_child(Some(&box_m));
                 dlg.present(Some(&win_m));
             })
         };

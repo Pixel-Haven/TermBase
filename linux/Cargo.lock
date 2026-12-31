@@ -4069,6 +4069,7 @@ dependencies = [
  "tb-cloud-api",
  "tb-core",
  "tb-import",
+ "tb-keys",
  "tb-pty",
  "tb-rdp",
  "tb-safemode",

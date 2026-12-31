@@ -825,6 +825,7 @@ fn launch_gtk_app() -> ExitCode {
         let render_tunnels: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_snippets: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let render_workspaces: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
+        let cloud_sync_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
 
         // Populate Termius-style Groups + Host Cards Grid helper
         let render_hosts: Rc<RefCell<Option<HostRenderFn>>> = Rc::new(RefCell::new(None));
@@ -3026,6 +3027,7 @@ fn launch_gtk_app() -> ExitCode {
             let st_k = Rc::clone(&state);
             let win_k = window.clone();
             let rk_slot = Rc::clone(&render_keychain);
+            let sync_k = Rc::clone(&cloud_sync_slot);
             Rc::new(move |existing: Option<tb_core::KeychainItem>| {
                 let is_edit = existing.is_some();
                 let dlg = adw::AlertDialog::new(
@@ -3137,6 +3139,7 @@ fn launch_gtk_app() -> ExitCode {
                 dlg.set_response_appearance("save", adw::ResponseAppearance::Suggested);
                 let st_c = Rc::clone(&st_k);
                 let rk_c = Rc::clone(&rk_slot);
+                let sync_c = Rc::clone(&sync_k);
                 dlg.connect_response(None, move |_, resp| {
                     if resp != "save" {
                         return;
@@ -3181,6 +3184,9 @@ fn launch_gtk_app() -> ExitCode {
                     if let Some(f) = rk_c.borrow().as_ref() {
                         f();
                     }
+                    if let Some(sync_fn) = sync_c.borrow().as_ref() {
+                        sync_fn();
+                    }
                 });
                 dlg.present(Some(&win_k));
             })
@@ -3192,6 +3198,7 @@ fn launch_gtk_app() -> ExitCode {
             let win_k = window.clone();
             let self_k = Rc::clone(&render_keychain);
             let edit_k = Rc::clone(&open_keychain_editor);
+            let sync_k = Rc::clone(&cloud_sync_slot);
             Rc::new(move || {
                 while let Some(c) = box_k.first_child() {
                     box_k.remove(&c);
@@ -3269,11 +3276,15 @@ fn launch_gtk_app() -> ExitCode {
                     {
                         let st_c = Rc::clone(&st_k);
                         let rk = Rc::clone(&self_k);
+                        let sync_c = Rc::clone(&sync_k);
                         let kid = item.id.clone();
                         copy_btn.connect_clicked(move |_| {
                             let _ = st_c.borrow_mut().duplicate_keychain_item(&kid);
                             if let Some(f) = rk.borrow().as_ref() {
                                 f();
+                            }
+                            if let Some(sync_fn) = sync_c.borrow().as_ref() {
+                                sync_fn();
                             }
                         });
                     }
@@ -3284,11 +3295,15 @@ fn launch_gtk_app() -> ExitCode {
                     {
                         let st_c = Rc::clone(&st_k);
                         let rk = Rc::clone(&self_k);
+                        let sync_c = Rc::clone(&sync_k);
                         let kid = item.id.clone();
                         trash_btn.connect_clicked(move |_| {
                             let _ = st_c.borrow_mut().delete_keychain_item(&kid);
                             if let Some(f) = rk.borrow().as_ref() {
                                 f();
+                            }
+                            if let Some(sync_fn) = sync_c.borrow().as_ref() {
+                                sync_fn();
                             }
                         });
                     }
@@ -5401,7 +5416,6 @@ fn launch_gtk_app() -> ExitCode {
         }
 
         // Render dynamic Connected Servers, Pending Invitations, Orgs & Nested Teams + multi-server sync
-        let cloud_sync_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
         let orgs_rerender_slot: Rc<RefCell<Option<RefreshFn>>> = Rc::new(RefCell::new(None));
 
         let start_linked_server_pkce: LinkedPkceFn = {
@@ -6986,7 +7000,7 @@ fn launch_gtk_app() -> ExitCode {
         {
             let st_bg = Rc::clone(&state);
             let run_sync = Rc::clone(&trigger_cloud_sync);
-            gtk4::glib::timeout_add_seconds_local(60, move || {
+            gtk4::glib::timeout_add_seconds_local(45, move || {
                 let should_sync = {
                     let s = st_bg.borrow();
                     s.access_token.is_some() && !s.sync_session_expired

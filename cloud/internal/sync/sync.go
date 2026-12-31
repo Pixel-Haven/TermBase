@@ -342,6 +342,85 @@ func (e *Engine) ListScopes(ctx context.Context, accountID string) (ScopesRespon
 	return resp, etag, nil
 }
 
+// ScopeRecipient represents an active registered device authorized to receive a Vault Key wrap
+// for a given Personal, Organization, or Team sync scope (public keys only — zero secrets).
+type ScopeRecipient struct {
+	AccountID       string `json:"account_id"`
+	DeviceID        string `json:"device_id"`
+	KeyDeviceID     string `json:"key_device_id"`
+	Platform        string `json:"platform"`
+	Name            string `json:"name"`
+	DSKPublicKeyB64 string `json:"dsk_public_key_b64"`
+	DEKPublicKeyB64 string `json:"dek_public_key_b64"`
+}
+
+// ListScopeRecipients returns all non-revoked registered devices belonging to accounts authorized
+// for wireScope (caller must already be authorized for wireScope).
+func (e *Engine) ListScopeRecipients(ctx context.Context, accountID, wireScope string) ([]ScopeRecipient, error) {
+	rs, err := e.resolveScope(ctx, accountID, wireScope)
+	if err != nil {
+		return nil, err
+	}
+
+	var query string
+	var arg string
+	switch rs.ScopeType {
+	case "personal":
+		query = `
+			SELECT account_id::text, id::text, key_device_id::text, platform, name, dsk_public_key_b64, dek_public_key_b64
+			FROM devices
+			WHERE account_id = $1::uuid AND revoked_at IS NULL
+			ORDER BY last_seen_at DESC
+		`
+		arg = accountID
+	case "org":
+		orgID := strings.TrimPrefix(wireScope, "org:")
+		query = `
+			SELECT d.account_id::text, d.id::text, d.key_device_id::text, d.platform, d.name, d.dsk_public_key_b64, d.dek_public_key_b64
+			FROM devices d
+			JOIN org_members m ON m.account_id = d.account_id
+			WHERE m.organization_id = $1::uuid AND d.revoked_at IS NULL
+			ORDER BY d.last_seen_at DESC
+		`
+		arg = orgID
+	case "team":
+		teamID := strings.TrimPrefix(wireScope, "team:")
+		query = `
+			SELECT DISTINCT d.account_id::text, d.id::text, d.key_device_id::text, d.platform, d.name, d.dsk_public_key_b64, d.dek_public_key_b64
+			FROM devices d
+			WHERE d.revoked_at IS NULL
+			  AND (
+				d.account_id IN (SELECT account_id FROM team_members WHERE team_id = $1::uuid)
+				OR d.account_id IN (
+					SELECT m.account_id FROM org_members m
+					JOIN teams t ON t.organization_id = m.organization_id
+					WHERE t.id = $1::uuid AND m.role IN ('owner', 'admin')
+				)
+			  )
+			ORDER BY d.account_id::text, d.key_device_id::text
+		`
+		arg = teamID
+	default:
+		return nil, ErrForbiddenScope
+	}
+
+	rows, err := e.pool.Query(ctx, query, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ScopeRecipient, 0)
+	for rows.Next() {
+		var r ScopeRecipient
+		if err := rows.Scan(&r.AccountID, &r.DeviceID, &r.KeyDeviceID, &r.Platform, &r.Name, &r.DSKPublicKeyB64, &r.DEKPublicKeyB64); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // PullChanges returns a consistent paged snapshot (empty cursor) or monotonic revision delta.
 func (e *Engine) PullChanges(ctx context.Context, accountID, wireScope, cursor string, limit int) (ChangesPageResponse, error) {
 	if limit <= 0 || limit > MaxBatchItems {

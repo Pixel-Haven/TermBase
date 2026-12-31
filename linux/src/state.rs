@@ -1945,29 +1945,58 @@ impl LinuxWorkbenchState {
             }
         }
 
-        // Register or refresh this Linux installation via POST /v2/devices
+        // Register or refresh this Linux installation via POST /v2/devices,
+        // upgrading legacy identities to persistent X25519 DEK seeds for Suite tb1 E2EE.
         let dev_account = format!("device-identity:{origin}");
-        let dev_val: Option<serde_json::Value> =
+        let existing_dev: Option<serde_json::Value> =
             load_local_secret(vault_path, "cloud", &dev_account)
                 .ok()
                 .flatten()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .or_else(|| {
-                    let generated = CloudApiClient::generate_device_identity().ok()?;
-                    let _ = save_local_secret(
-                        vault_path,
-                        "cloud",
-                        &dev_account,
-                        &generated.to_string(),
-                    );
-                    Some(generated)
+                .and_then(|s| serde_json::from_str(&s).ok());
+        let dev_val: Option<serde_json::Value> =
+            CloudApiClient::ensure_device_identity_with_dek(existing_dev.as_ref())
+                .ok()
+                .map(|(identity, upgraded)| {
+                    if upgraded || existing_dev.is_none() {
+                        let _ = save_local_secret(
+                            vault_path,
+                            "cloud",
+                            &dev_account,
+                            &identity.to_string(),
+                        );
+                    }
+                    identity
                 });
         let mut dsk_seed_b64: Option<String> = None;
+        let mut my_key_device_id = String::new();
+        let mut my_signing_pub = String::new();
+        let mut my_enc_seed = String::new();
+        let mut my_enc_pub = String::new();
         if let Some(ref dv) = dev_val {
             dsk_seed_b64 = dv
                 .get("dsk_seed_b64")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned);
+            my_key_device_id = dv
+                .get("key_device_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            my_signing_pub = dv
+                .get("dsk_public_key_b64")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            my_enc_seed = dv
+                .get("dek_seed_b64")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            my_enc_pub = dv
+                .get("dek_public_key_b64")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_owned();
             let reg_body = serde_json::json!({
                 "machine_id_hash": dv.get("machine_id_hash").and_then(serde_json::Value::as_str).unwrap_or(""),
                 "install_id": dv.get("install_id").and_then(serde_json::Value::as_str).unwrap_or(""),
@@ -1975,9 +2004,9 @@ impl LinuxWorkbenchState {
                 "name": std::env::var("HOSTNAME").unwrap_or_else(|_| "TermBase Linux".to_owned()),
                 "app_version": CORE_VERSION,
                 "os_version": "Linux",
-                "key_device_id": dv.get("key_device_id").and_then(serde_json::Value::as_str).unwrap_or(""),
-                "dsk_public_key_b64": dv.get("dsk_public_key_b64").and_then(serde_json::Value::as_str).unwrap_or(""),
-                "dek_public_key_b64": dv.get("dek_public_key_b64").and_then(serde_json::Value::as_str).unwrap_or(""),
+                "key_device_id": my_key_device_id,
+                "dsk_public_key_b64": my_signing_pub,
+                "dek_public_key_b64": my_enc_pub,
             });
             let _ = client.register_device(token, &reg_body).await;
         }
@@ -2031,6 +2060,8 @@ impl LinuxWorkbenchState {
         let mut pushed_count = 0usize;
         for sc in scopes.iter().filter(|s| !s.stopped) {
             let mut server_versions = std::collections::HashMap::<String, i64>::new();
+            let mut scope_wraps: Vec<(String, i64, i64, serde_json::Value)> = Vec::new();
+            let mut scope_kc_envelopes: Vec<(String, String, serde_json::Value)> = Vec::new();
             let mut cursor: Option<String> = None;
             for _ in 0..20 {
                 let Ok(page) = client
@@ -2053,6 +2084,10 @@ impl LinuxWorkbenchState {
                             .get("version")
                             .and_then(serde_json::Value::as_i64)
                             .unwrap_or(0);
+                        let rev = rec
+                            .get("revision")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(0);
                         server_versions.insert(format!("{kind}|{rid}"), ver);
                         if rec
                             .get("deleted")
@@ -2064,6 +2099,15 @@ impl LinuxWorkbenchState {
                         if let Some(fields) =
                             rec.get("fields").and_then(serde_json::Value::as_object)
                         {
+                            if kind == "vault_key_wrap" {
+                                scope_wraps.push((
+                                    rid.to_owned(),
+                                    rev,
+                                    ver,
+                                    serde_json::Value::Object(fields.clone()),
+                                ));
+                                continue;
+                            }
                             let mut full = fields.clone();
                             full.insert("id".to_owned(), serde_json::json!(rid));
                             full.insert("vault_id".to_owned(), serde_json::json!(sc.scope));
@@ -2082,6 +2126,20 @@ impl LinuxWorkbenchState {
                                     }
                                 }
                                 "keychain_item" => {
+                                    if let Some(env_val) = fields.get("secret_envelope")
+                                        && env_val.is_object()
+                                    {
+                                        let kind_str = fields
+                                            .get("kind")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("password")
+                                            .to_owned();
+                                        scope_kc_envelopes.push((
+                                            rid.to_owned(),
+                                            kind_str,
+                                            env_val.clone(),
+                                        ));
+                                    }
                                     if let Ok(k) = serde_json::from_value::<KeychainItem>(obj) {
                                         pulled_keychain.push(k);
                                         pulled_count += 1;
@@ -2124,11 +2182,238 @@ impl LinuxWorkbenchState {
                 }
                 cursor = next_cur;
             }
-            if sc.role.eq_ignore_ascii_case("readonly") {
+
+            // Resolve Suite tb1 Vault Key (VK) for this scope & decrypt pulled Keychain secret_envelopes
+            let mut scope_recipients: Vec<(String, String)> = Vec::new();
+            let mut authorized_dsk_pubs = std::collections::HashSet::<String>::new();
+            if !my_signing_pub.is_empty() {
+                authorized_dsk_pubs.insert(my_signing_pub.clone());
+            }
+            if let Ok(recips_val) = client.list_scope_recipients(token, &sc.wire_scope).await
+                && let Some(r_arr) = recips_val
+                    .get("recipients")
+                    .or_else(|| recips_val.get("devices"))
+                    .and_then(serde_json::Value::as_array)
+            {
+                for r_row in r_arr {
+                    if let Some(dsk) = r_row
+                        .get("dsk_public_key_b64")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        authorized_dsk_pubs.insert(dsk.to_owned());
+                    }
+                    if let (Some(kdid), Some(dek)) = (
+                        r_row
+                            .get("key_device_id")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|s| !s.is_empty()),
+                        r_row
+                            .get("dek_public_key_b64")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|s| !s.is_empty()),
+                    ) {
+                        scope_recipients.push((kdid.to_owned(), dek.to_owned()));
+                    }
+                }
+            }
+
+            let vk_account = format!("vault-key:{origin}:{}", sc.wire_scope);
+            let mut active_vk: Option<zeroize::Zeroizing<[u8; 32]>> = None;
+            let mut active_kv: u32 = 1;
+            if let Ok(Some(saved_vk)) = load_local_secret(vault_path, "cloud", &vk_account)
+                && let Ok(vk_obj) = serde_json::from_str::<serde_json::Value>(&saved_vk)
+                && let Some(vk_str) = vk_obj.get("vk_b64").and_then(serde_json::Value::as_str)
+                && let Ok(vk_bytes) = tb_keys::decode_key_32_b64(vk_str)
+            {
+                active_vk = Some(vk_bytes);
+                let parsed_kv = vk_obj
+                    .get("kv")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(1);
+                active_kv = parsed_kv;
+            }
+
+            // Earliest revision wrap for this device wins canonically so all devices converge on one VK
+            scope_wraps.sort_by_key(|w| w.1);
+            if !my_enc_seed.is_empty()
+                && !my_key_device_id.is_empty()
+                && let Ok(my_enc_seed_bytes) = tb_keys::decode_key_32_b64(&my_enc_seed)
+            {
+                for (_, _, _, w_fields) in &scope_wraps {
+                    let recip_device_id = w_fields
+                        .get("recipient_key_device_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let recip_enc_pub = w_fields
+                        .get("recipient_dek_public_key_b64")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let sender_signing_pub = w_fields
+                        .get("sender_dsk_public_key_b64")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    if recip_device_id != my_key_device_id
+                        || recip_enc_pub != my_enc_pub
+                        || !authorized_dsk_pubs.contains(sender_signing_pub)
+                    {
+                        continue;
+                    }
+                    let Some(wrap_val) = w_fields.get("wrap") else {
+                        continue;
+                    };
+                    let Ok(wrap) =
+                        serde_json::from_value::<tb_keys::VaultKeyWrap>(wrap_val.clone())
+                    else {
+                        continue;
+                    };
+                    let Ok(sender_dsk_bytes) = tb_keys::decode_key_32_b64(sender_signing_pub)
+                    else {
+                        continue;
+                    };
+                    if let Ok(unwrapped) = tb_keys::unwrap_vault_key_for_member(
+                        &wrap,
+                        &my_enc_seed_bytes,
+                        &sender_dsk_bytes,
+                        &sc.wire_scope,
+                        origin,
+                    ) {
+                        let next_kv = wrap.kv.max(1);
+                        let changed_vk =
+                            active_vk.as_deref() != Some(&*unwrapped) || active_kv != next_kv;
+                        if changed_vk {
+                            let encoded = serde_json::json!({
+                                "vk_b64": tb_keys::encode_key_32_b64(&unwrapped),
+                                "kv": next_kv,
+                            });
+                            let _ = save_local_secret(
+                                vault_path,
+                                "cloud",
+                                &vk_account,
+                                &encoded.to_string(),
+                            );
+                            active_vk = Some(unwrapped);
+                            active_kv = next_kv;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            let can_write = !sc.role.eq_ignore_ascii_case("readonly");
+            if active_vk.is_none()
+                && scope_wraps.is_empty()
+                && can_write
+                && let Ok(gen_vk) = tb_keys::generate_random_key_32()
+            {
+                let encoded = serde_json::json!({
+                    "vk_b64": tb_keys::encode_key_32_b64(&gen_vk),
+                    "kv": 1u32,
+                });
+                let _ = save_local_secret(vault_path, "cloud", &vk_account, &encoded.to_string());
+                active_vk = Some(gen_vk);
+                active_kv = 1;
+            }
+
+            if let Some(ref vk) = active_vk {
+                for (kid, kind_str, env_val) in &scope_kc_envelopes {
+                    if let Ok(env) =
+                        serde_json::from_value::<tb_keys::SecretEnvelope>(env_val.clone())
+                        && let Ok(secret) = tb_keys::open_keychain_secret_envelope(
+                            vk,
+                            origin,
+                            &sc.wire_scope,
+                            kid,
+                            kind_str,
+                            &env,
+                        )
+                        && !secret.is_empty()
+                    {
+                        let _ = save_local_secret(
+                            vault_path,
+                            "host-secrets",
+                            &format!("key:{kid}"),
+                            &secret,
+                        );
+                    }
+                }
+            }
+
+            if !can_write {
                 continue;
             }
             if let Some(ref seed) = dsk_seed_b64 {
                 let mut changes = Vec::new();
+
+                // Wrap VK for this device and every authorized active recipient missing an up-to-date wrap
+                if let Some(ref vk) = active_vk
+                    && !my_signing_pub.is_empty()
+                    && let Ok(dsk_seed_bytes) = tb_keys::decode_key_32_b64(seed)
+                {
+                    let mut wrap_targets: Vec<(String, String)> = Vec::new();
+                    let mut seen_targets = std::collections::HashSet::<String>::new();
+                    if !my_key_device_id.is_empty() && !my_enc_pub.is_empty() {
+                        wrap_targets.push((my_key_device_id.clone(), my_enc_pub.clone()));
+                        seen_targets.insert(my_key_device_id.clone());
+                    }
+                    for (kdid, dek) in &scope_recipients {
+                        if seen_targets.insert(kdid.clone()) {
+                            wrap_targets.push((kdid.clone(), dek.clone()));
+                        }
+                    }
+                    let mut wraps_by_id = std::collections::HashMap::<String, (i64, String)>::new();
+                    for (w_id, _, w_ver, w_fields) in &scope_wraps {
+                        let stored_enc_pub = w_fields
+                            .get("recipient_dek_public_key_b64")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        wraps_by_id.insert(w_id.clone(), (*w_ver, stored_enc_pub));
+                    }
+                    for (tgt_kdid, tgt_dek) in wrap_targets {
+                        let wrap_rec_id = format!("vkw:{tgt_kdid}:kv{active_kv}");
+                        if let Some((_, stored_enc_pub)) = wraps_by_id.get(&wrap_rec_id)
+                            && stored_enc_pub == &tgt_dek
+                        {
+                            continue;
+                        }
+                        if let Ok(recip_dek_bytes) = tb_keys::decode_key_32_b64(&tgt_dek)
+                            && let Ok(wrap) = tb_keys::wrap_vault_key_for_member(
+                                vk,
+                                active_kv,
+                                &recip_dek_bytes,
+                                &dsk_seed_bytes,
+                                &sc.wire_scope,
+                                origin,
+                            )
+                            && let Ok(wrap_json) = serde_json::to_value(&wrap)
+                        {
+                            let base_ver = wraps_by_id
+                                .get(&wrap_rec_id)
+                                .map(|(v, _)| *v)
+                                .or_else(|| {
+                                    server_versions
+                                        .get(&format!("vault_key_wrap|{wrap_rec_id}"))
+                                        .copied()
+                                })
+                                .unwrap_or(0);
+                            changes.push(serde_json::json!({
+                                "kind": "vault_key_wrap",
+                                "record_id": wrap_rec_id,
+                                "base_version": base_ver,
+                                "op": "merge_patch",
+                                "patch": {
+                                    "recipient_key_device_id": tgt_kdid,
+                                    "recipient_dek_public_key_b64": tgt_dek,
+                                    "sender_dsk_public_key_b64": my_signing_pub,
+                                    "wrap": wrap_json,
+                                },
+                            }));
+                        }
+                    }
+                }
                 for g in local_doc.groups.iter().filter(|g| {
                     (if g.vault_id.is_empty() {
                         "personal"
@@ -2195,6 +2480,32 @@ impl LinuxWorkbenchState {
                         map.remove("id");
                         map.remove("local_secret_handle");
                         map.insert("vault_id".to_owned(), serde_json::json!(sc.wire_scope));
+                        if let Some(ref vk) = active_vk
+                            && let Ok(Some(local_sec)) = load_local_secret(
+                                vault_path,
+                                "host-secrets",
+                                &format!("key:{}", k.id),
+                            )
+                            && !local_sec.is_empty()
+                        {
+                            let kind_str = if k.kind == KeyKind::Password {
+                                "password"
+                            } else {
+                                "ssh_key"
+                            };
+                            if let Ok(env) = tb_keys::seal_keychain_secret_envelope(
+                                vk,
+                                active_kv,
+                                origin,
+                                &sc.wire_scope,
+                                &k.id,
+                                kind_str,
+                                &local_sec,
+                            ) && let Ok(env_val) = serde_json::to_value(&env)
+                            {
+                                map.insert("secret_envelope".to_owned(), env_val);
+                            }
+                        }
                         let base_ver = server_versions
                             .get(&format!("keychain_item|{}", k.id))
                             .copied()

@@ -232,6 +232,27 @@ public static partial class NativeBridge
     [LibraryImport(LibName, EntryPoint = "tb_cloud_generate_device_keys_json")]
     public static partial nint CloudGenerateDeviceKeysJson();
 
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_ensure_device_identity_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudEnsureDeviceIdentityJson(string? existingJson);
+
+    [LibraryImport(LibName, EntryPoint = "tb_cloud_list_scope_recipients_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CloudListScopeRecipientsJson(string apiOrigin, string bearer, string scope);
+
+    [LibraryImport(LibName, EntryPoint = "tb_crypto_generate_vault_key_json")]
+    public static partial nint CryptoGenerateVaultKeyJson();
+
+    [LibraryImport(LibName, EntryPoint = "tb_crypto_wrap_vault_key_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CryptoWrapVaultKeyJson(string vkB64, uint kv, string recipientDekPubB64, string senderDskSeedB64, string scope, string origin);
+
+    [LibraryImport(LibName, EntryPoint = "tb_crypto_unwrap_vault_key_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CryptoUnwrapVaultKeyJson(string wrapJson, string recipientDekSeedB64, string senderDskPubB64, string scope, string origin);
+
+    [LibraryImport(LibName, EntryPoint = "tb_crypto_seal_keychain_secret_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CryptoSealKeychainSecretJson(string vkB64, uint kv, string origin, string scope, string recordId, string kind, string secret);
+
+    [LibraryImport(LibName, EntryPoint = "tb_crypto_open_keychain_secret_json", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint CryptoOpenKeychainSecretJson(string vkB64, string origin, string scope, string recordId, string kind, string envelopeJson);
+
     [LibraryImport(LibName, EntryPoint = "tb_cloud_register_device_json", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint CloudRegisterDeviceJson(string apiOrigin, string bearer, string payloadJson);
 

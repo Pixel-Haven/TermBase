@@ -1621,7 +1621,7 @@ public sealed partial class MainWindow
         var user = GetStr(item, "default_username", GetStr(item, "username"));
         var pubKey = GetStr(item, "public_key_openssh");
         var fp = GetStr(item, "public_key_fingerprint");
-        var secret = GetVaultSecret("host-secrets", $"keychain:{kid}:secret") ?? "";
+        var secret = GetKeychainSecret(kid) ?? "";
 
         var panel = new StackPanel { Spacing = 8, MinWidth = 480 };
         panel.Children.Add(MakeDetailRow("Type", kind.ToUpperInvariant(), p));
@@ -1687,7 +1687,7 @@ public sealed partial class MainWindow
     {
         var isEdit = existing is not null;
         var kid = isEdit ? GetStr(existing!.Value, "id") : Guid.NewGuid().ToString();
-        var existingSecret = isEdit ? (GetVaultSecret("host-secrets", $"keychain:{kid}:secret") ?? "") : "";
+        var existingSecret = isEdit ? (GetKeychainSecret(kid) ?? "") : "";
         var generatedPub = isEdit ? GetStr(existing!.Value, "public_key_openssh") : "";
         var generatedFp = isEdit ? GetStr(existing!.Value, "public_key_fingerprint") : "";
 

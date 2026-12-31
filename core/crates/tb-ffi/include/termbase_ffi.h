@@ -91,6 +91,13 @@ char *tb_cloud_accept_invitation_json(const char *api_origin_utf8, const char *b
 char *tb_cloud_decline_invitation_json(const char *api_origin_utf8, const char *bearer_utf8, const char *kind_utf8, const char *invitation_id_utf8);
 char *tb_cloud_list_sync_scopes_json(const char *api_origin_utf8, const char *bearer_utf8);
 char *tb_cloud_generate_device_keys_json(void);
+char *tb_cloud_ensure_device_identity_json(const char *existing_json_utf8);
+char *tb_cloud_list_scope_recipients_json(const char *api_origin_utf8, const char *bearer_utf8, const char *scope_utf8);
+char *tb_crypto_generate_vault_key_json(void);
+char *tb_crypto_wrap_vault_key_json(const char *vk_b64_utf8, uint32_t kv, const char *recipient_dek_pub_b64_utf8, const char *sender_dsk_seed_b64_utf8, const char *scope_utf8, const char *origin_utf8);
+char *tb_crypto_unwrap_vault_key_json(const char *wrap_json_utf8, const char *recipient_dek_seed_b64_utf8, const char *sender_dsk_pub_b64_utf8, const char *scope_utf8, const char *origin_utf8);
+char *tb_crypto_seal_keychain_secret_json(const char *vk_b64_utf8, uint32_t kv, const char *origin_utf8, const char *scope_utf8, const char *record_id_utf8, const char *kind_utf8, const char *secret_utf8);
+char *tb_crypto_open_keychain_secret_json(const char *vk_b64_utf8, const char *origin_utf8, const char *scope_utf8, const char *record_id_utf8, const char *kind_utf8, const char *envelope_json_utf8);
 char *tb_cloud_register_device_json(const char *api_origin_utf8, const char *bearer_utf8, const char *payload_json_utf8);
 char *tb_cloud_create_org_json(const char *api_origin_utf8, const char *bearer_utf8, const char *name_utf8, const char *slug_utf8);
 char *tb_cloud_create_team_json(const char *api_origin_utf8, const char *bearer_utf8, const char *org_id_utf8, const char *name_utf8, const char *slug_utf8, const char *parent_team_id_utf8);

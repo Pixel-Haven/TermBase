@@ -1136,6 +1136,24 @@ func NewServerHandler(d *Dependencies) http.Handler {
 		writeJSON(w, http.StatusOK, resp)
 	})
 
+	mux.HandleFunc("GET /v2/sync/scopes/{scope}/recipients", func(w http.ResponseWriter, r *http.Request) {
+		claims, _, err := authenticate(r)
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusUnauthorized, Code: "unauthorized", Detail: err.Error(), Instance: r.URL.Path})
+			return
+		}
+		list, err := d.Sync.ListScopeRecipients(r.Context(), claims.Sub, r.PathValue("scope"))
+		if errors.Is(err, tbsync.ErrForbiddenScope) {
+			problem.Write(w, problem.Details{Status: http.StatusForbidden, Code: "forbidden_scope", Detail: "not authorized for sync scope", Instance: r.URL.Path})
+			return
+		}
+		if err != nil {
+			problem.Write(w, problem.Details{Status: http.StatusInternalServerError, Code: "sync_error", Detail: "failed to list scope recipients", Instance: r.URL.Path})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"recipients": list})
+	})
+
 	mux.HandleFunc("GET /v2/sync/scopes/{scope}/changes", func(w http.ResponseWriter, r *http.Request) {
 		claims, _, err := authenticate(r)
 		if err != nil {

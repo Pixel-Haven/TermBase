@@ -126,7 +126,7 @@ public sealed partial class MainWindow : Window
         _tunnelPollTimer.Tick += OnTunnelPollTick;
         _tunnelPollTimer.Start();
 
-        _cloudSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+        _cloudSyncTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(45) };
         _cloudSyncTimer.Tick += (_, _) =>
         {
             if (!string.IsNullOrWhiteSpace(_accessToken) && !_syncInFlight && _syncState != "expired")
@@ -520,6 +520,13 @@ public sealed partial class MainWindow : Window
         try { _ = NativeBridge.ConsumeString(NativeBridge.SecretDeleteJson(null, ns, account)); } catch { }
     }
 
+    private static string? GetKeychainSecret(string kid)
+    {
+        var primary = GetVaultSecret("host-secrets", $"keychain:{kid}:secret");
+        if (!string.IsNullOrEmpty(primary)) return primary;
+        return GetVaultSecret("host-secrets", $"key:{kid}");
+    }
+
     private string? ResolveHostPassword(string hostId)
     {
         var direct = GetVaultSecret("host-secrets", $"host:{hostId}:password");
@@ -532,7 +539,7 @@ public sealed partial class MainWindow : Window
             {
                 var kc = _keychainItems.FirstOrDefault(k => GetStr(k, "id") == kcId);
                 if (kc.ValueKind == JsonValueKind.Object && GetStr(kc, "kind", "password") == "password")
-                    return GetVaultSecret("host-secrets", $"keychain:{kcId}:secret");
+                    return GetKeychainSecret(kcId);
             }
         }
         return null;
@@ -550,7 +557,7 @@ public sealed partial class MainWindow : Window
             {
                 var kc = _keychainItems.FirstOrDefault(k => GetStr(k, "id") == kcId);
                 if (kc.ValueKind == JsonValueKind.Object && GetStr(kc, "kind", "password") != "password")
-                    return GetVaultSecret("host-secrets", $"keychain:{kcId}:secret");
+                    return GetKeychainSecret(kcId);
             }
         }
         return null;
@@ -715,9 +722,9 @@ public sealed partial class MainWindow : Window
         RebuildSidebarNavigation();
         RebuildSidebarHostList();
         RenderActiveWorkspace();
-        if (triggerCloudSync && !string.IsNullOrWhiteSpace(_accessToken) && !_syncInFlight)
+        if (triggerCloudSync && !string.IsNullOrWhiteSpace(_accessToken))
         {
-            _ = RefreshCloudWorkspaceAsync();
+            _ = RefreshCloudWorkspaceAsync(waitIfInFlight: true);
         }
     }
 
@@ -1210,40 +1217,52 @@ public sealed partial class MainWindow : Window
                     catch { }
                 }
 
-                // Device registration (origin-keyed)
+                // Device registration (origin-keyed, ensuring persistent X25519 DEK seed for Suite tb1 E2EE)
                 var devKeyAccount = $"device-identity:{srvOrigin}";
-                var devJson = GetVaultSecret("cloud", devKeyAccount);
-                if (string.IsNullOrWhiteSpace(devJson))
-                {
-                    devJson = NativeBridge.ConsumeString(NativeBridge.CloudGenerateDeviceKeysJson());
-                    if (!string.IsNullOrWhiteSpace(devJson)) SetVaultSecret("cloud", devKeyAccount, devJson);
-                }
+                var existingDevJson = GetVaultSecret("cloud", devKeyAccount);
+                var ensuredRaw = NativeBridge.ConsumeString(NativeBridge.CloudEnsureDeviceIdentityJson(existingDevJson));
                 string? dskSeedB64 = null;
-                if (!string.IsNullOrWhiteSpace(devJson))
+                var myKeyDeviceId = "";
+                var myDskPub = "";
+                var myDekSeed = "";
+                var myDekPub = "";
+                if (!string.IsNullOrWhiteSpace(ensuredRaw))
                 {
                     try
                     {
-                        using var ddoc = JsonDocument.Parse(devJson);
-                        var dr = ddoc.RootElement;
-                        dskSeedB64 = GetStr(dr, "dsk_seed_b64");
-                        var reg = new JsonObject
+                        using var edoc = JsonDocument.Parse(ensuredRaw);
+                        var er = edoc.RootElement;
+                        if (er.TryGetProperty("identity", out var dr) && dr.ValueKind == JsonValueKind.Object)
                         {
-                            ["machine_id_hash"] = GetStr(dr, "machine_id_hash"),
-                            ["install_id"] = GetStr(dr, "install_id"),
-                            ["platform"] = "windows",
-                            ["name"] = Environment.MachineName,
-                            ["app_version"] = AppVersion,
-                            ["os_version"] = $"Windows {Environment.OSVersion.Version}",
-                            ["key_device_id"] = GetStr(dr, "key_device_id"),
-                            ["dsk_public_key_b64"] = GetStr(dr, "dsk_public_key_b64", GetStr(dr, "dsk_pub_b64")),
-                            ["dek_public_key_b64"] = GetStr(dr, "dek_public_key_b64", GetStr(dr, "dek_pub_b64")),
-                        };
-                        _ = NativeBridge.ConsumeString(NativeBridge.CloudRegisterDeviceJson(srvOrigin, srvToken, reg.ToJsonString()));
+                            var upgraded = er.TryGetProperty("upgraded", out var upEl) && upEl.ValueKind == JsonValueKind.True;
+                            if (upgraded || string.IsNullOrWhiteSpace(existingDevJson))
+                            {
+                                SetVaultSecret("cloud", devKeyAccount, dr.GetRawText());
+                            }
+                            dskSeedB64 = GetStr(dr, "dsk_seed_b64");
+                            myKeyDeviceId = GetStr(dr, "key_device_id");
+                            myDskPub = GetStr(dr, "dsk_public_key_b64", GetStr(dr, "dsk_pub_b64"));
+                            myDekSeed = GetStr(dr, "dek_seed_b64");
+                            myDekPub = GetStr(dr, "dek_public_key_b64", GetStr(dr, "dek_pub_b64"));
+                            var reg = new JsonObject
+                            {
+                                ["machine_id_hash"] = GetStr(dr, "machine_id_hash"),
+                                ["install_id"] = GetStr(dr, "install_id"),
+                                ["platform"] = "windows",
+                                ["name"] = Environment.MachineName,
+                                ["app_version"] = AppVersion,
+                                ["os_version"] = $"Windows {Environment.OSVersion.Version}",
+                                ["key_device_id"] = myKeyDeviceId,
+                                ["dsk_public_key_b64"] = myDskPub,
+                                ["dek_public_key_b64"] = myDekPub,
+                            };
+                            _ = NativeBridge.ConsumeString(NativeBridge.CloudRegisterDeviceJson(srvOrigin, srvToken, reg.ToJsonString()));
+                        }
                     }
                     catch { }
                 }
 
-                // Sync scopes pull + push (mapping wireScope <-> localScope cleanly)
+                // Sync scopes pull + Suite tb1 E2EE Vault Key resolution + push (mapping wireScope <-> localScope cleanly)
                 var scopesRaw = NativeBridge.ConsumeString(NativeBridge.CloudListSyncScopesJson(srvOrigin, srvToken));
                 if (string.IsNullOrWhiteSpace(scopesRaw)) return;
                 try
@@ -1265,6 +1284,8 @@ public sealed partial class MainWindow : Window
                         if (stopped) continue;
 
                         var serverVersions = new Dictionary<string, long>(StringComparer.Ordinal);
+                        var scopeWraps = new List<(string RecId, long Rev, long Ver, string FieldsRaw)>();
+                        var scopeKeychainEnvelopes = new List<(string Id, string Kind, string EnvelopeRaw)>();
                         string? cursor = null;
                         for (var pageIdx = 0; pageIdx < 20; pageIdx++)
                         {
@@ -1282,6 +1303,7 @@ public sealed partial class MainWindow : Window
                                         var rid = GetStr(rec, "record_id");
                                         if (string.IsNullOrEmpty(kind) || string.IsNullOrEmpty(rid)) continue;
                                         var ver = rec.TryGetProperty("version", out var vEl) && vEl.TryGetInt64(out var vl) ? vl : 0;
+                                        var rev = rec.TryGetProperty("revision", out var revEl) && revEl.TryGetInt64(out var revL) ? revL : 0;
                                         serverVersions[$"{kind}|{rid}"] = ver;
                                         var deleted = rec.TryGetProperty("deleted", out var delEl) && delEl.ValueKind == JsonValueKind.True;
                                         if (deleted)
@@ -1295,6 +1317,11 @@ public sealed partial class MainWindow : Window
                                             continue;
                                         }
                                         if (!rec.TryGetProperty("fields", out var fieldsEl) || fieldsEl.ValueKind != JsonValueKind.Object) continue;
+                                        if (kind == "vault_key_wrap")
+                                        {
+                                            scopeWraps.Add((rid, rev, ver, fieldsEl.GetRawText()));
+                                            continue;
+                                        }
                                         if (JsonNode.Parse(fieldsEl.GetRawText()) is not JsonObject obj) continue;
                                         obj["id"] = rid;
                                         obj["vault_id"] = localScope;
@@ -1310,6 +1337,11 @@ public sealed partial class MainWindow : Window
                                         }
                                         else if (kind == "keychain_item")
                                         {
+                                            if (fieldsEl.TryGetProperty("secret_envelope", out var seEl) && seEl.ValueKind == JsonValueKind.Object)
+                                            {
+                                                scopeKeychainEnvelopes.Add((rid, GetStr(fieldsEl, "kind", "password"), seEl.GetRawText()));
+                                            }
+                                            obj.Remove("secret_envelope");
                                             pulledKeychain.Add(obj);
                                             pulledCount++;
                                         }
@@ -1340,10 +1372,213 @@ public sealed partial class MainWindow : Window
                             catch { break; }
                         }
 
-                        if (string.Equals(role, "readonly", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(dskSeedB64))
+                        // Resolve Suite tb1 Vault Key (VK) for this scope & decrypt pulled Keychain secret_envelopes
+                        var scopeRecipients = new List<(string KeyDeviceId, string DskPub, string DekPub)>();
+                        var authorizedDskPubs = new HashSet<string>(StringComparer.Ordinal);
+                        if (!string.IsNullOrEmpty(myDskPub)) authorizedDskPubs.Add(myDskPub);
+                        var recipsRaw = NativeBridge.ConsumeString(NativeBridge.CloudListScopeRecipientsJson(srvOrigin, srvToken, wireScope));
+                        if (!string.IsNullOrWhiteSpace(recipsRaw))
+                        {
+                            try
+                            {
+                                using var recipsDoc = JsonDocument.Parse(recipsRaw);
+                                var rRoot = recipsDoc.RootElement;
+                                if ((rRoot.TryGetProperty("recipients", out var rArr) || rRoot.TryGetProperty("devices", out rArr)) && rArr.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var recipEl in rArr.EnumerateArray())
+                                    {
+                                        var rkdid = GetStr(recipEl, "key_device_id");
+                                        var rdsk = GetStr(recipEl, "dsk_public_key_b64");
+                                        var rdek = GetStr(recipEl, "dek_public_key_b64");
+                                        if (!string.IsNullOrEmpty(rdsk)) authorizedDskPubs.Add(rdsk);
+                                        if (!string.IsNullOrEmpty(rkdid) && !string.IsNullOrEmpty(rdek))
+                                            scopeRecipients.Add((rkdid, rdsk, rdek));
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+
+                        var vkAccount = $"vault-key:{srvOrigin}:{wireScope}";
+                        string? activeVkB64 = null;
+                        uint activeKeyVer = 1;
+                        var savedVkRaw = GetVaultSecret("cloud", vkAccount);
+                        if (!string.IsNullOrWhiteSpace(savedVkRaw))
+                        {
+                            try
+                            {
+                                using var vkDoc = JsonDocument.Parse(savedVkRaw);
+                                var vkEl = vkDoc.RootElement;
+                                var loadedVk = GetStr(vkEl, "vk_b64");
+                                if (!string.IsNullOrEmpty(loadedVk))
+                                {
+                                    activeVkB64 = loadedVk;
+                                    if (vkEl.TryGetProperty("kv", out var kvEl) && kvEl.TryGetUInt32(out var parsedKv) && parsedKv > 0)
+                                        activeKeyVer = parsedKv;
+                                }
+                            }
+                            catch { }
+                        }
+
+                        // Earliest revision wrap for this device wins canonically so all devices converge on one VK
+                        scopeWraps.Sort((wa, wb) => wa.Rev.CompareTo(wb.Rev));
+                        if (!string.IsNullOrEmpty(myDekSeed) && !string.IsNullOrEmpty(myKeyDeviceId))
+                        {
+                            foreach (var wrapRec in scopeWraps)
+                            {
+                                try
+                                {
+                                    using var wfDoc = JsonDocument.Parse(wrapRec.FieldsRaw);
+                                    var wf = wfDoc.RootElement;
+                                    var rDev = GetStr(wf, "recipient_key_device_id");
+                                    var rDek = GetStr(wf, "recipient_dek_public_key_b64");
+                                    var sDsk = GetStr(wf, "sender_dsk_public_key_b64");
+                                    if (rDev != myKeyDeviceId || rDek != myDekPub || !authorizedDskPubs.Contains(sDsk)) continue;
+                                    if (!wf.TryGetProperty("wrap", out var wObj) || wObj.ValueKind != JsonValueKind.Object) continue;
+                                    var unwrapRaw = NativeBridge.ConsumeString(NativeBridge.CryptoUnwrapVaultKeyJson(
+                                        wObj.GetRawText(), myDekSeed, sDsk, wireScope, srvOrigin));
+                                    if (string.IsNullOrWhiteSpace(unwrapRaw)) continue;
+                                    using var uwDoc = JsonDocument.Parse(unwrapRaw);
+                                    var uw = uwDoc.RootElement;
+                                    if (!uw.TryGetProperty("ok", out var uwOk) || uwOk.ValueKind != JsonValueKind.True) continue;
+                                    var nextVk = GetStr(uw, "vk_b64");
+                                    var nextKv = uw.TryGetProperty("kv", out var uwKv) && uwKv.TryGetUInt32(out var parsedUwKv) && parsedUwKv > 0 ? parsedUwKv : 1u;
+                                    if (!string.IsNullOrEmpty(nextVk))
+                                    {
+                                        if (activeVkB64 != nextVk || activeKeyVer != nextKv)
+                                        {
+                                            activeVkB64 = nextVk;
+                                            activeKeyVer = nextKv;
+                                            var vkPersist = new JsonObject { ["vk_b64"] = nextVk, ["kv"] = nextKv };
+                                            SetVaultSecret("cloud", vkAccount, vkPersist.ToJsonString());
+                                        }
+                                        break;
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+
+                        var canWrite = !string.Equals(role, "readonly", StringComparison.OrdinalIgnoreCase);
+                        if (string.IsNullOrEmpty(activeVkB64) && scopeWraps.Count == 0 && canWrite)
+                        {
+                            var genVkRaw = NativeBridge.ConsumeString(NativeBridge.CryptoGenerateVaultKeyJson());
+                            if (!string.IsNullOrWhiteSpace(genVkRaw))
+                            {
+                                try
+                                {
+                                    using var genDoc = JsonDocument.Parse(genVkRaw);
+                                    var gr = genDoc.RootElement;
+                                    if (gr.TryGetProperty("ok", out var gOk) && gOk.ValueKind == JsonValueKind.True)
+                                    {
+                                        var genVk = GetStr(gr, "vk_b64");
+                                        var genKv = gr.TryGetProperty("kv", out var gKv) && gKv.TryGetUInt32(out var parsedGenKv) && parsedGenKv > 0 ? parsedGenKv : 1u;
+                                        if (!string.IsNullOrEmpty(genVk))
+                                        {
+                                            activeVkB64 = genVk;
+                                            activeKeyVer = genKv;
+                                            var vkPersist = new JsonObject { ["vk_b64"] = genVk, ["kv"] = genKv };
+                                            SetVaultSecret("cloud", vkAccount, vkPersist.ToJsonString());
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+
+                        if (!string.IsNullOrEmpty(activeVkB64))
+                        {
+                            foreach (var kcEnv in scopeKeychainEnvelopes)
+                            {
+                                var openRaw = NativeBridge.ConsumeString(NativeBridge.CryptoOpenKeychainSecretJson(
+                                    activeVkB64, srvOrigin, wireScope, kcEnv.Id, kcEnv.Kind, kcEnv.EnvelopeRaw));
+                                if (string.IsNullOrWhiteSpace(openRaw)) continue;
+                                try
+                                {
+                                    using var openDoc = JsonDocument.Parse(openRaw);
+                                    var orEl = openDoc.RootElement;
+                                    if (orEl.TryGetProperty("ok", out var oOk) && oOk.ValueKind == JsonValueKind.True)
+                                    {
+                                        var decryptedSec = GetStr(orEl, "secret");
+                                        if (!string.IsNullOrEmpty(decryptedSec))
+                                        {
+                                            SetVaultSecret("host-secrets", $"keychain:{kcEnv.Id}:secret", decryptedSec);
+                                        }
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+
+                        if (!canWrite || string.IsNullOrWhiteSpace(dskSeedB64))
                             continue;
 
                         var changes = new JsonArray();
+
+                        // Wrap VK for this device and every authorized active recipient missing an up-to-date wrap
+                        if (!string.IsNullOrEmpty(activeVkB64) && !string.IsNullOrEmpty(myDskPub))
+                        {
+                            var wrapTargets = new List<(string KeyDeviceId, string DekPub)>();
+                            var seenTargetDevs = new HashSet<string>(StringComparer.Ordinal);
+                            if (!string.IsNullOrEmpty(myKeyDeviceId) && !string.IsNullOrEmpty(myDekPub))
+                            {
+                                wrapTargets.Add((myKeyDeviceId, myDekPub));
+                                seenTargetDevs.Add(myKeyDeviceId);
+                            }
+                            foreach (var sr in scopeRecipients)
+                            {
+                                if (!seenTargetDevs.Contains(sr.KeyDeviceId))
+                                {
+                                    wrapTargets.Add((sr.KeyDeviceId, sr.DekPub));
+                                    seenTargetDevs.Add(sr.KeyDeviceId);
+                                }
+                            }
+                            var wrapsById = new Dictionary<string, (long Ver, string DekPub)>(StringComparer.Ordinal);
+                            foreach (var wrapRec in scopeWraps)
+                            {
+                                try
+                                {
+                                    using var wfDoc = JsonDocument.Parse(wrapRec.FieldsRaw);
+                                    wrapsById[wrapRec.RecId] = (wrapRec.Ver, GetStr(wfDoc.RootElement, "recipient_dek_public_key_b64"));
+                                }
+                                catch { }
+                            }
+                            foreach (var wrapTarget in wrapTargets)
+                            {
+                                var wrapRecId = $"vkw:{wrapTarget.KeyDeviceId}:kv{activeKeyVer}";
+                                if (wrapsById.TryGetValue(wrapRecId, out var existingWrap) && existingWrap.DekPub == wrapTarget.DekPub)
+                                    continue;
+                                var wrappedRaw = NativeBridge.ConsumeString(NativeBridge.CryptoWrapVaultKeyJson(
+                                    activeVkB64, activeKeyVer, wrapTarget.DekPub, dskSeedB64, wireScope, srvOrigin));
+                                if (string.IsNullOrWhiteSpace(wrappedRaw)) continue;
+                                try
+                                {
+                                    if (JsonNode.Parse(wrappedRaw) is JsonObject wResp
+                                        && wResp["ok"]?.GetValue<bool>() == true
+                                        && wResp["wrap"] is JsonObject wrapNode)
+                                    {
+                                        var wrapBaseVer = wrapsById.TryGetValue(wrapRecId, out var ew)
+                                            ? ew.Ver
+                                            : (serverVersions.TryGetValue($"vault_key_wrap|{wrapRecId}", out var svVer) ? svVer : 0L);
+                                        changes.Add(new JsonObject
+                                        {
+                                            ["kind"] = "vault_key_wrap",
+                                            ["record_id"] = wrapRecId,
+                                            ["base_version"] = wrapBaseVer,
+                                            ["op"] = "merge_patch",
+                                            ["patch"] = new JsonObject
+                                            {
+                                                ["recipient_key_device_id"] = wrapTarget.KeyDeviceId,
+                                                ["recipient_dek_public_key_b64"] = wrapTarget.DekPub,
+                                                ["sender_dsk_public_key_b64"] = myDskPub,
+                                                ["wrap"] = wrapNode.DeepClone(),
+                                            },
+                                        });
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
                         foreach (var gn in localGroups)
                         {
                             if (gn is not JsonObject g) continue;
@@ -1400,7 +1635,31 @@ public sealed partial class MainWindow : Window
                             if (patch is null) continue;
                             patch.Remove("id");
                             patch.Remove("local_secret_handle");
+                            patch.Remove("secret_envelope");
                             patch["vault_id"] = wireScope;
+                            if (!string.IsNullOrEmpty(activeVkB64))
+                            {
+                                var localKcSec = GetKeychainSecret(kid);
+                                if (!string.IsNullOrEmpty(localKcSec))
+                                {
+                                    var kcKindStr = k["kind"]?.GetValue<string>() ?? "password";
+                                    var sealedRaw = NativeBridge.ConsumeString(NativeBridge.CryptoSealKeychainSecretJson(
+                                        activeVkB64, activeKeyVer, srvOrigin, wireScope, kid, kcKindStr, localKcSec));
+                                    if (!string.IsNullOrWhiteSpace(sealedRaw))
+                                    {
+                                        try
+                                        {
+                                            if (JsonNode.Parse(sealedRaw) is JsonObject sealResp
+                                                && sealResp["ok"]?.GetValue<bool>() == true
+                                                && sealResp["secret_envelope"] is JsonObject envNode)
+                                            {
+                                                patch["secret_envelope"] = envNode.DeepClone();
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                }
+                            }
                             serverVersions.TryGetValue($"keychain_item|{kid}", out var baseVer);
                             changes.Add(new JsonObject
                             {
@@ -2474,6 +2733,7 @@ public sealed partial class MainWindow : Window
                     if (v["keychain_items"] is JsonArray a)
                         for (var i = a.Count - 1; i >= 0; i--) if (a[i]?["id"]?.GetValue<string>() == kid) a.RemoveAt(i);
                     DeleteVaultSecret("host-secrets", $"keychain:{kid}:secret");
+                    DeleteVaultSecret("host-secrets", $"key:{kid}");
                     SaveVaultAndReload(v);
                 }));
             MainContentPanel.Children.Add(card);

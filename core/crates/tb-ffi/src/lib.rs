@@ -1144,6 +1144,223 @@ pub unsafe extern "C" fn tb_cloud_decline_invitation_json(
     }
 }
 
+/// Ensures an existing (or null) device identity JSON has a persistent X25519 `dek_seed_b64`.
+///
+/// # Safety
+/// `existing_json_utf8` may be null or a valid NUL-terminated UTF-8 JSON object string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_ensure_device_identity_json(
+    existing_json_utf8: *const c_char,
+) -> *mut c_char {
+    let existing = c_str_to_rust(existing_json_utf8)
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    match CloudApiClient::ensure_device_identity_with_dek(existing.as_ref()) {
+        Ok((identity, upgraded)) => rust_to_c_string(
+            json!({ "ok": true, "identity": identity, "upgraded": upgraded }).to_string(),
+        ),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Lists active registered devices (`key_device_id`, `dsk_public_key_b64`, `dek_public_key_b64`)
+/// authorized for `scope` via `GET /v2/sync/scopes/{scope}/recipients` (with `/v2/devices` fallback).
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_cloud_list_scope_recipients_json(
+    api_origin_utf8: *const c_char,
+    bearer_utf8: *const c_char,
+    scope_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(origin), Some(tok), Some(scope)) = (
+        c_str_to_rust(api_origin_utf8),
+        c_str_to_rust(bearer_utf8),
+        c_str_to_rust(scope_utf8),
+    ) else {
+        return err_json("origin, bearer token, and scope required");
+    };
+    let Some(rt) = shared_runtime() else {
+        return err_json("tokio runtime unavailable");
+    };
+    let res = rt.block_on(async {
+        let client = CloudApiClient::new(&origin)?;
+        client.list_scope_recipients(&tok, &scope).await
+    });
+    match res {
+        Ok(v) => rust_to_c_string(v.to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Generates a fresh CSPRNG 256-bit Suite `tb1` Vault Key (`vk_b64`, `kv = 1`).
+#[unsafe(no_mangle)]
+pub extern "C" fn tb_crypto_generate_vault_key_json() -> *mut c_char {
+    match tb_keys::generate_random_key_32() {
+        Ok(vk) => rust_to_c_string(
+            json!({ "ok": true, "vk_b64": tb_keys::encode_key_32_b64(&vk), "kv": 1u32 })
+                .to_string(),
+        ),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Wraps a 256-bit Vault Key (`vk_b64`) to a recipient device's X25519 `dek_public_key_b64`,
+/// signing the wrap with the sender's Ed25519 `dsk_seed_b64`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_crypto_wrap_vault_key_json(
+    vk_b64_utf8: *const c_char,
+    kv: u32,
+    recipient_dek_pub_b64_utf8: *const c_char,
+    sender_dsk_seed_b64_utf8: *const c_char,
+    scope_utf8: *const c_char,
+    origin_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(vk_b64), Some(recip_b64), Some(dsk_b64), Some(scope), Some(origin)) = (
+        c_str_to_rust(vk_b64_utf8),
+        c_str_to_rust(recipient_dek_pub_b64_utf8),
+        c_str_to_rust(sender_dsk_seed_b64_utf8),
+        c_str_to_rust(scope_utf8),
+        c_str_to_rust(origin_utf8),
+    ) else {
+        return err_json("missing vault key wrap parameters");
+    };
+    let res = (|| -> tb_core::Result<tb_keys::VaultKeyWrap> {
+        let vk = tb_keys::decode_key_32_b64(&vk_b64)?;
+        let recip_pub = tb_keys::decode_key_32_b64(&recip_b64)?;
+        let dsk_seed = tb_keys::decode_key_32_b64(&dsk_b64)?;
+        tb_keys::wrap_vault_key_for_member(&vk, kv.max(1), &recip_pub, &dsk_seed, &scope, &origin)
+    })();
+    match res {
+        Ok(wrap) => rust_to_c_string(json!({ "ok": true, "wrap": wrap }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Verifies the Ed25519 sender signature and unwraps a Suite `tb1` Vault Key wrap using
+/// this device's persistent X25519 `dek_seed_b64`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_crypto_unwrap_vault_key_json(
+    wrap_json_utf8: *const c_char,
+    recipient_dek_seed_b64_utf8: *const c_char,
+    sender_dsk_pub_b64_utf8: *const c_char,
+    scope_utf8: *const c_char,
+    origin_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(wrap_json), Some(dek_seed_b64), Some(sender_pub_b64), Some(scope), Some(origin)) = (
+        c_str_to_rust(wrap_json_utf8),
+        c_str_to_rust(recipient_dek_seed_b64_utf8),
+        c_str_to_rust(sender_dsk_pub_b64_utf8),
+        c_str_to_rust(scope_utf8),
+        c_str_to_rust(origin_utf8),
+    ) else {
+        return err_json("missing vault key unwrap parameters");
+    };
+    let res = (|| -> tb_core::Result<(u32, String)> {
+        let wrap: tb_keys::VaultKeyWrap = serde_json::from_str(&wrap_json).map_err(|e| {
+            tb_core::TermBaseError::new(tb_core::ErrorCode::InvalidInput, e.to_string())
+        })?;
+        let dek_seed = tb_keys::decode_key_32_b64(&dek_seed_b64)?;
+        let sender_pub = tb_keys::decode_key_32_b64(&sender_pub_b64)?;
+        let vk =
+            tb_keys::unwrap_vault_key_for_member(&wrap, &dek_seed, &sender_pub, &scope, &origin)?;
+        Ok((wrap.kv, tb_keys::encode_key_32_b64(&vk)))
+    })();
+    match res {
+        Ok((kv, vk_b64)) => {
+            rust_to_c_string(json!({ "ok": true, "kv": kv, "vk_b64": vk_b64 }).to_string())
+        }
+        Err(e) => err_json(e),
+    }
+}
+
+/// Seals a Keychain password or SSH private key into a Suite `tb1` AES-256-GCM `secret_envelope`.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_crypto_seal_keychain_secret_json(
+    vk_b64_utf8: *const c_char,
+    kv: u32,
+    origin_utf8: *const c_char,
+    scope_utf8: *const c_char,
+    record_id_utf8: *const c_char,
+    kind_utf8: *const c_char,
+    secret_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(vk_b64), Some(origin), Some(scope), Some(record_id), Some(kind), Some(secret)) = (
+        c_str_to_rust(vk_b64_utf8),
+        c_str_to_rust(origin_utf8),
+        c_str_to_rust(scope_utf8),
+        c_str_to_rust(record_id_utf8),
+        c_str_to_rust(kind_utf8),
+        c_str_to_rust(secret_utf8),
+    ) else {
+        return err_json("missing seal parameters");
+    };
+    let res = (|| -> tb_core::Result<tb_keys::SecretEnvelope> {
+        let vk = tb_keys::decode_key_32_b64(&vk_b64)?;
+        tb_keys::seal_keychain_secret_envelope(
+            &vk,
+            kv.max(1),
+            &origin,
+            &scope,
+            &record_id,
+            &kind,
+            &secret,
+        )
+    })();
+    match res {
+        Ok(env) => rust_to_c_string(json!({ "ok": true, "secret_envelope": env }).to_string()),
+        Err(e) => err_json(e),
+    }
+}
+
+/// Decrypts a Suite `tb1` Keychain `secret_envelope` using the scope's 256-bit Vault Key.
+///
+/// # Safety
+/// All non-null pointers must be valid NUL-terminated UTF-8 C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tb_crypto_open_keychain_secret_json(
+    vk_b64_utf8: *const c_char,
+    origin_utf8: *const c_char,
+    scope_utf8: *const c_char,
+    record_id_utf8: *const c_char,
+    kind_utf8: *const c_char,
+    envelope_json_utf8: *const c_char,
+) -> *mut c_char {
+    let (Some(vk_b64), Some(origin), Some(scope), Some(record_id), Some(kind), Some(env_json)) = (
+        c_str_to_rust(vk_b64_utf8),
+        c_str_to_rust(origin_utf8),
+        c_str_to_rust(scope_utf8),
+        c_str_to_rust(record_id_utf8),
+        c_str_to_rust(kind_utf8),
+        c_str_to_rust(envelope_json_utf8),
+    ) else {
+        return err_json("missing open parameters");
+    };
+    let res = (|| -> tb_core::Result<zeroize::Zeroizing<String>> {
+        let vk = tb_keys::decode_key_32_b64(&vk_b64)?;
+        let env: tb_keys::SecretEnvelope = serde_json::from_str(&env_json).map_err(|e| {
+            tb_core::TermBaseError::new(tb_core::ErrorCode::InvalidInput, e.to_string())
+        })?;
+        tb_keys::open_keychain_secret_envelope(&vk, &origin, &scope, &record_id, &kind, &env)
+    })();
+    match res {
+        Ok(secret) => {
+            rust_to_c_string(json!({ "ok": true, "secret": secret.as_str() }).to_string())
+        }
+        Err(e) => err_json(e),
+    }
+}
+
 /// Creates a remote directory over real SFTP (`tb-sftp`).
 ///
 /// # Safety

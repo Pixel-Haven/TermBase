@@ -1225,4 +1225,156 @@ public enum NativeCloud {
         guard let dict = parseJSONDict(raw), (dict["ok"] as? Bool) != false else { return nil }
         return dict
     }
+
+    public static func ensureDeviceIdentity(existingJSON: String?) -> (identity: [String: String], upgraded: Bool)? {
+        let raw: String? = if let existingJSON, !existingJSON.isEmpty {
+            existingJSON.withCString { cE in
+                consumeCString(tb_cloud_ensure_device_identity_json(cE))
+            }
+        } else {
+            consumeCString(tb_cloud_ensure_device_identity_json(nil))
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) == true,
+              let idObj = dict["identity"] as? [String: Any]
+        else { return nil }
+        var strMap: [String: String] = [:]
+        for (k, v) in idObj {
+            if let s = v as? String { strMap[k] = s }
+        }
+        return (strMap, (dict["upgraded"] as? Bool) ?? false)
+    }
+
+    public static func listScopeRecipients(origin: String, token: String, scope: String) -> [[String: Any]] {
+        let raw = origin.withCString { cO in
+            token.withCString { cT in
+                scope.withCString { cS in
+                    consumeCString(tb_cloud_list_scope_recipients_json(cO, cT, cS))
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              let arr = dict["recipients"] as? [[String: Any]]
+        else { return [] }
+        return arr
+    }
+
+    public static func generateVaultKey() -> (vkB64: String, kv: UInt32)? {
+        let raw = consumeCString(tb_crypto_generate_vault_key_json())
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) == true,
+              let vk = dict["vk_b64"] as? String
+        else { return nil }
+        let kv = (dict["kv"] as? NSNumber)?.uint32Value ?? 1
+        return (vk, kv)
+    }
+
+    public static func wrapVaultKey(
+        vkB64: String,
+        kv: UInt32,
+        recipientDekPubB64: String,
+        senderDskSeedB64: String,
+        scope: String,
+        origin: String
+    ) -> [String: Any]? {
+        let raw = vkB64.withCString { cVk in
+            recipientDekPubB64.withCString { cRec in
+                senderDskSeedB64.withCString { cDsk in
+                    scope.withCString { cSc in
+                        origin.withCString { cOrig in
+                            consumeCString(tb_crypto_wrap_vault_key_json(cVk, kv, cRec, cDsk, cSc, cOrig))
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) == true,
+              let wrap = dict["wrap"] as? [String: Any]
+        else { return nil }
+        return wrap
+    }
+
+    public static func unwrapVaultKey(
+        wrapJSON: String,
+        recipientDekSeedB64: String,
+        senderDskPubB64: String,
+        scope: String,
+        origin: String
+    ) -> (vkB64: String, kv: UInt32)? {
+        let raw = wrapJSON.withCString { cW in
+            recipientDekSeedB64.withCString { cDek in
+                senderDskPubB64.withCString { cPub in
+                    scope.withCString { cSc in
+                        origin.withCString { cOrig in
+                            consumeCString(tb_crypto_unwrap_vault_key_json(cW, cDek, cPub, cSc, cOrig))
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) == true,
+              let vk = dict["vk_b64"] as? String
+        else { return nil }
+        let kv = (dict["kv"] as? NSNumber)?.uint32Value ?? 1
+        return (vk, kv)
+    }
+
+    public static func sealKeychainSecret(
+        vkB64: String,
+        kv: UInt32,
+        origin: String,
+        scope: String,
+        recordId: String,
+        kind: String,
+        secret: String
+    ) -> [String: Any]? {
+        let raw = vkB64.withCString { cVk in
+            origin.withCString { cO in
+                scope.withCString { cSc in
+                    recordId.withCString { cId in
+                        kind.withCString { cK in
+                            secret.withCString { cSec in
+                                consumeCString(tb_crypto_seal_keychain_secret_json(cVk, kv, cO, cSc, cId, cK, cSec))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) == true,
+              let env = dict["secret_envelope"] as? [String: Any]
+        else { return nil }
+        return env
+    }
+
+    public static func openKeychainSecret(
+        vkB64: String,
+        origin: String,
+        scope: String,
+        recordId: String,
+        kind: String,
+        envelopeJSON: String
+    ) -> String? {
+        let raw = vkB64.withCString { cVk in
+            origin.withCString { cO in
+                scope.withCString { cSc in
+                    recordId.withCString { cId in
+                        kind.withCString { cK in
+                            envelopeJSON.withCString { cEnv in
+                                consumeCString(tb_crypto_open_keychain_secret_json(cVk, cO, cSc, cId, cK, cEnv))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard let dict = parseJSONDict(raw),
+              (dict["ok"] as? Bool) == true,
+              let sec = dict["secret"] as? String
+        else { return nil }
+        return sec
+    }
 }

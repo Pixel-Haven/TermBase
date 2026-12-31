@@ -1819,6 +1819,86 @@
         }
       }
     },
+    "/v2/sync/scopes/{scope}/recipients": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SyncScopePath"
+        }
+      ],
+      "get": {
+        "operationId": "listSyncScopeRecipients",
+        "tags": [
+          "Sync"
+        ],
+        "summary": "List active authorized device public keys (DSK/DEK) for E2EE Vault Key wrapping",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authorized device public keys for the scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "recipients"
+                  ],
+                  "properties": {
+                    "recipients": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "account_id",
+                          "device_id",
+                          "key_device_id",
+                          "platform",
+                          "name",
+                          "dsk_public_key_b64",
+                          "dek_public_key_b64"
+                        ],
+                        "properties": {
+                          "account_id": {
+                            "type": "string"
+                          },
+                          "device_id": {
+                            "type": "string"
+                          },
+                          "key_device_id": {
+                            "type": "string"
+                          },
+                          "platform": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "dsk_public_key_b64": {
+                            "type": "string"
+                          },
+                          "dek_public_key_b64": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedProblem"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenProblem"
+          }
+        }
+      }
+    },
     "/v2/sync/scopes/{scope}/changes": {
       "parameters": [
         {

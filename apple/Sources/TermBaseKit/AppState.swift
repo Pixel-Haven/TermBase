@@ -143,6 +143,7 @@ public final class TermBaseAppState {
     private var lastRegisteredAccountId: String?
     private var isApplyingCloudSync: Bool = false
     private var pendingAutoSyncTask: Task<Void, Never>?
+    private var periodicSyncTask: Task<Void, Never>?
 
     public var isSignedIn: Bool {
         if let tok = accessToken, !tok.isEmpty { return true }
@@ -214,6 +215,21 @@ public final class TermBaseAppState {
             )
             self.syncStatusText = "Signed in (tb1)"
             self.restoreCachedCloudProfile()
+        }
+        if !self.isCustomTestVault {
+            self.startPeriodicCloudSyncLoop()
+        }
+    }
+
+    private func startPeriodicCloudSyncLoop() {
+        periodicSyncTask?.cancel()
+        periodicSyncTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(45))
+                guard !Task.isCancelled, let self else { break }
+                guard self.isSignedIn, !self.syncSessionExpired, !self.cloudLoading else { continue }
+                self.refreshCloudAccount(interactive: false)
+            }
         }
     }
 
@@ -1681,31 +1697,27 @@ public final class TermBaseAppState {
         token: String,
         vaultPath: String,
         appVersion: String
-    ) -> String? {
+    ) -> [String: String]? {
         let accountKey = "device-identity:\(origin)"
-        var identity: [String: String]?
-        if let raw = NativeSecretVault.get(account: accountKey, namespace: "cloud", vaultPath: vaultPath),
-           let data = raw.data(using: .utf8),
-           let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
-           dict["dsk_seed_b64"] != nil,
-           dict["install_id"] != nil
-        {
-            identity = dict
-        } else if let generated = NativeCloud.generateDeviceKeys() {
-            identity = generated
-            if let data = try? JSONSerialization.data(withJSONObject: generated),
+        let existingRaw = NativeSecretVault.get(account: accountKey, namespace: "cloud", vaultPath: vaultPath)
+        guard let ensured = NativeCloud.ensureDeviceIdentity(existingJSON: existingRaw) else {
+            return nil
+        }
+        let idMap = ensured.identity
+        if ensured.upgraded || existingRaw == nil {
+            if let data = try? JSONSerialization.data(withJSONObject: idMap),
                let encoded = String(data: data, encoding: .utf8)
             {
                 NativeSecretVault.set(encoded, account: accountKey, namespace: "cloud", vaultPath: vaultPath)
             }
         }
-        guard let idMap = identity,
-              let installId = idMap["install_id"],
+        guard let installId = idMap["install_id"],
               let keyDeviceId = idMap["key_device_id"],
               let machineHash = idMap["machine_id_hash"],
               let dskPub = idMap["dsk_public_key_b64"],
               let dekPub = idMap["dek_public_key_b64"],
-              let dskSeed = idMap["dsk_seed_b64"]
+              idMap["dsk_seed_b64"] != nil,
+              idMap["dek_seed_b64"] != nil
         else { return nil }
 
         let body: [String: Any] = [
@@ -1724,7 +1736,7 @@ public final class TermBaseAppState {
         {
             _ = NativeCloud.registerDevice(origin: origin, token: token, payloadJSON: payloadJSON)
         }
-        return dskSeed
+        return idMap
     }
 
     public func signInWithDesktopToken(_ rawToken: String) {
@@ -1781,7 +1793,7 @@ public final class TermBaseAppState {
                         scopes: [CloudSyncScopeInfo](),
                         teamsAll: [CloudTeamSummary](),
                         linkedServers: [LinkedServerInfo](),
-                        dskSeedsByServer: [String: String]()
+                        deviceIdentitiesByServer: [String: [String: String]]()
                     )
                 }
 
@@ -1793,14 +1805,14 @@ public final class TermBaseAppState {
                     let tList = NativeCloud.listTeams(origin: origin, token: activeToken, orgId: org.id)
                     teamsAll.append(contentsOf: tList)
                 }
-                var dskSeedsByServer: [String: String] = [:]
-                if let primarySeed = Self.ensureDeviceIdentityAndRegister(
+                var deviceIdentitiesByServer: [String: [String: String]] = [:]
+                if let primaryIdentity = Self.ensureDeviceIdentityAndRegister(
                     origin: origin,
                     token: activeToken,
                     vaultPath: vPath,
                     appVersion: appVer
                 ) {
-                    dskSeedsByServer[""] = primarySeed
+                    deviceIdentitiesByServer[""] = primaryIdentity
                 }
 
                 // Fetch account-synced self-hosted servers, probe reachability, and reconcile their orgs, teams & invitations!
@@ -1867,13 +1879,13 @@ public final class TermBaseAppState {
                     }
                     allScopes.append(contentsOf: lsScopes)
 
-                    if let lsSeed = Self.ensureDeviceIdentityAndRegister(
+                    if let lsIdentity = Self.ensureDeviceIdentityAndRegister(
                         origin: ls.origin,
                         token: lsToken,
                         vaultPath: vPath,
                         appVersion: appVer
                     ) {
-                        dskSeedsByServer[ls.id] = lsSeed
+                        deviceIdentitiesByServer[ls.id] = lsIdentity
                     }
                 }
 
@@ -1888,7 +1900,7 @@ public final class TermBaseAppState {
                     scopes: allScopes,
                     teamsAll: teamsAll,
                     linkedServers: resolvedLinked,
-                    dskSeedsByServer: dskSeedsByServer
+                    deviceIdentitiesByServer: deviceIdentitiesByServer
                 )
             }.value
             self.cloudLoading = false
@@ -1945,7 +1957,7 @@ public final class TermBaseAppState {
                 self.syncStatusText = linkedCount > 0
                     ? "E2EE Synced · \(self.orgs.count) org(s) · \(linkedCount + 1) servers"
                     : "E2EE Synced · \(self.orgs.count) org(s)"
-                self.syncAllVaults(preloadedDskSeeds: payload.dskSeedsByServer, interactive: interactive)
+                self.syncAllVaults(preloadedIdentities: payload.deviceIdentitiesByServer, interactive: interactive)
             } else if payload.authExpired {
                 self.syncSessionExpired = true
                 self.syncStatusText = "Session expired · Sign in"
@@ -1965,7 +1977,7 @@ public final class TermBaseAppState {
         }
     }
 
-    public func syncAllVaults(preloadedDskSeeds: [String: String] = [:], interactive: Bool = false) {
+    public func syncAllVaults(preloadedIdentities: [String: [String: String]] = [:], interactive: Bool = false) {
         guard let primaryToken = accessToken, !primaryToken.isEmpty else { return }
         let primaryOrigin = serverOrigin
         let vPath = vaultPath
@@ -1998,7 +2010,7 @@ public final class TermBaseAppState {
                 pushedCount: Int,
                 pulledCount: Int
             ) in
-                var seedCache = preloadedDskSeeds
+                var identityCache = preloadedIdentities
                 var versions = versionsSnapshot
                 var pulledGroups: [SavedGroup] = []
                 var pulledHosts: [SavedHost] = []
@@ -2027,15 +2039,22 @@ public final class TermBaseAppState {
                         continue
                     }
                     let wireScope = sc.effectiveWireScope
-                    let dskSeed = seedCache[sid] ?? Self.ensureDeviceIdentityAndRegister(
+                    let devIdentity = identityCache[sid] ?? Self.ensureDeviceIdentityAndRegister(
                         origin: scOrigin,
                         token: scToken,
                         vaultPath: vPath,
                         appVersion: appVer
                     )
-                    if let dskSeed { seedCache[sid] = dskSeed }
+                    if let devIdentity { identityCache[sid] = devIdentity }
+                    let myKeyDeviceId = devIdentity?["key_device_id"] ?? ""
+                    let myDskSeed = devIdentity?["dsk_seed_b64"] ?? ""
+                    let myDskPub = devIdentity?["dsk_public_key_b64"] ?? ""
+                    let myDekSeed = devIdentity?["dek_seed_b64"] ?? ""
+                    let myDekPub = devIdentity?["dek_public_key_b64"] ?? ""
 
                     // 1. Pull records for this scope (paginating all pages via cursor / next_cursor)
+                    var scopeWraps: [(recId: String, rev: Int64, ver: Int64, fields: [String: Any])] = []
+                    var scopeKeychainEnvelopes: [(id: String, kind: String, envelope: [String: Any])] = []
                     var cursor: String? = nil
                     for _ in 0 ..< 20 {
                         guard let page = NativeCloud.syncPull(origin: scOrigin, token: scToken, scope: wireScope, cursor: cursor) else { break }
@@ -2045,6 +2064,7 @@ public final class TermBaseAppState {
                                       let recId = rec["record_id"] as? String
                                 else { continue }
                                 let ver = (rec["version"] as? NSNumber)?.int64Value ?? 0
+                                let rev = (rec["revision"] as? NSNumber)?.int64Value ?? 0
                                 let deleted = (rec["deleted"] as? Bool) ?? false
                                 versions["\(sc.scope)|\(kind)|\(recId)"] = ver
                                 if deleted {
@@ -2057,6 +2077,10 @@ public final class TermBaseAppState {
                                     continue
                                 }
                                 guard var fields = rec["fields"] as? [String: Any] else { continue }
+                                if kind == "vault_key_wrap" {
+                                    scopeWraps.append((recId: recId, rev: rev, ver: ver, fields: fields))
+                                    continue
+                                }
                                 fields["id"] = recId
                                 fields["vault_id"] = sc.scope
                                 if kind == "group", let grp = SavedGroup.fromRustDict(fields) {
@@ -2068,6 +2092,9 @@ public final class TermBaseAppState {
                                 } else if kind == "keychain_item", let kc = KeychainEntry.fromRustDict(fields) {
                                     pulledKeychain.append(kc)
                                     pulledCount += 1
+                                    if let env = fields["secret_envelope"] as? [String: Any] {
+                                        scopeKeychainEnvelopes.append((id: recId, kind: kc.kind, envelope: env))
+                                    }
                                 } else if kind == "tunnel_rule", let tun = PortForwardRule.fromRustDict(fields, hosts: hostsSnapshot + pulledHosts) {
                                     pulledTunnels.append(tun)
                                     pulledCount += 1
@@ -2086,11 +2113,143 @@ public final class TermBaseAppState {
                         cursor = nextCur
                     }
 
-                    // 2. Push local records belonging to this writable scope
+                    // 1b. Resolve Suite tb1 Vault Key (VK) for this scope & decrypt pulled Keychain secret_envelopes
+                    let recipients = NativeCloud.listScopeRecipients(origin: scOrigin, token: scToken, scope: wireScope)
+                    var authorizedDskPubs = Set(recipients.compactMap { $0["dsk_public_key_b64"] as? String })
+                    if !myDskPub.isEmpty { authorizedDskPubs.insert(myDskPub) }
+
+                    let vkAccount = "vault-key:\(scOrigin):\(wireScope)"
+                    var activeVkB64: String? = nil
+                    var activeKv: UInt32 = 1
+                    if let rawVk = NativeSecretVault.get(account: vkAccount, namespace: "cloud", vaultPath: vPath),
+                       let data = rawVk.data(using: .utf8),
+                       let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                       let vkStr = obj["vk_b64"] as? String, !vkStr.isEmpty
+                    {
+                        activeVkB64 = vkStr
+                        activeKv = (obj["kv"] as? NSNumber)?.uint32Value ?? 1
+                    }
+
+                    // Earliest revision wrap for this device wins canonically so all devices converge on one VK
+                    let sortedWraps = scopeWraps.sorted { $0.rev < $1.rev }
+                    if !myDekSeed.isEmpty && !myKeyDeviceId.isEmpty {
+                        for w in sortedWraps {
+                            let rDev = (w.fields["recipient_key_device_id"] as? String) ?? ""
+                            let rDek = (w.fields["recipient_dek_public_key_b64"] as? String) ?? ""
+                            let sDsk = (w.fields["sender_dsk_public_key_b64"] as? String) ?? ""
+                            guard rDev == myKeyDeviceId,
+                                  rDek == myDekPub,
+                                  authorizedDskPubs.contains(sDsk),
+                                  let wrapDict = w.fields["wrap"] as? [String: Any],
+                                  let wData = try? JSONSerialization.data(withJSONObject: wrapDict),
+                                  let wJSON = String(data: wData, encoding: .utf8),
+                                  let unwrapped = NativeCloud.unwrapVaultKey(
+                                      wrapJSON: wJSON,
+                                      recipientDekSeedB64: myDekSeed,
+                                      senderDskPubB64: sDsk,
+                                      scope: wireScope,
+                                      origin: scOrigin
+                                  )
+                            else { continue }
+                            if activeVkB64 != unwrapped.vkB64 || activeKv != unwrapped.kv {
+                                activeVkB64 = unwrapped.vkB64
+                                activeKv = unwrapped.kv
+                                if let vkData = try? JSONSerialization.data(withJSONObject: ["vk_b64": unwrapped.vkB64, "kv": unwrapped.kv]),
+                                   let vkEncoded = String(data: vkData, encoding: .utf8)
+                                {
+                                    NativeSecretVault.set(vkEncoded, account: vkAccount, namespace: "cloud", vaultPath: vPath)
+                                }
+                            }
+                            break
+                        }
+                    }
+
                     let canWrite = sc.role.lowercased() != "readonly"
-                    guard canWrite, let seed = dskSeed, !seed.isEmpty else { continue }
+                    if activeVkB64 == nil && scopeWraps.isEmpty && canWrite,
+                       let gen = NativeCloud.generateVaultKey()
+                    {
+                        activeVkB64 = gen.vkB64
+                        activeKv = gen.kv
+                        if let vkData = try? JSONSerialization.data(withJSONObject: ["vk_b64": gen.vkB64, "kv": gen.kv]),
+                           let vkEncoded = String(data: vkData, encoding: .utf8)
+                        {
+                            NativeSecretVault.set(vkEncoded, account: vkAccount, namespace: "cloud", vaultPath: vPath)
+                        }
+                    }
+
+                    if let vkB64 = activeVkB64 {
+                        for itemEnv in scopeKeychainEnvelopes {
+                            guard let eData = try? JSONSerialization.data(withJSONObject: itemEnv.envelope),
+                                  let eJSON = String(data: eData, encoding: .utf8),
+                                  let secret = NativeCloud.openKeychainSecret(
+                                      vkB64: vkB64,
+                                      origin: scOrigin,
+                                      scope: wireScope,
+                                      recordId: itemEnv.id,
+                                      kind: itemEnv.kind,
+                                      envelopeJSON: eJSON
+                                  ),
+                                  !secret.isEmpty
+                            else { continue }
+                            NativeSecretVault.set(secret, account: "key:\(itemEnv.id)", namespace: "host-secrets", vaultPath: vPath)
+                        }
+                    }
+
+                    // 2. Push local records + E2EE Vault Key wraps + sealed Keychain secret_envelopes
+                    guard canWrite, !myDskSeed.isEmpty else { continue }
 
                     var changes: [[String: Any]] = []
+
+                    // Wrap VK for this device and every authorized active recipient missing an up-to-date wrap
+                    if let vkB64 = activeVkB64, !myDskPub.isEmpty {
+                        var wrapTargets: [(keyDeviceId: String, dekPub: String)] = []
+                        var seenTargetDevs = Set<String>()
+                        if !myKeyDeviceId.isEmpty && !myDekPub.isEmpty {
+                            wrapTargets.append((myKeyDeviceId, myDekPub))
+                            seenTargetDevs.insert(myKeyDeviceId)
+                        }
+                        for r in recipients {
+                            if let kdid = r["key_device_id"] as? String, !kdid.isEmpty,
+                               let dpub = r["dek_public_key_b64"] as? String, !dpub.isEmpty,
+                               !seenTargetDevs.contains(kdid)
+                            {
+                                wrapTargets.append((kdid, dpub))
+                                seenTargetDevs.insert(kdid)
+                            }
+                        }
+                        var wrapsById: [String: (ver: Int64, dekPub: String)] = [:]
+                        for w in scopeWraps {
+                            wrapsById[w.recId] = (w.ver, (w.fields["recipient_dek_public_key_b64"] as? String) ?? "")
+                        }
+                        for tgt in wrapTargets {
+                            let wrapRecId = "vkw:\(tgt.keyDeviceId):kv\(activeKv)"
+                            if let existingWrap = wrapsById[wrapRecId], existingWrap.dekPub == tgt.dekPub {
+                                continue
+                            }
+                            guard let wrapDict = NativeCloud.wrapVaultKey(
+                                vkB64: vkB64,
+                                kv: activeKv,
+                                recipientDekPubB64: tgt.dekPub,
+                                senderDskSeedB64: myDskSeed,
+                                scope: wireScope,
+                                origin: scOrigin
+                            ) else { continue }
+                            let baseVer = wrapsById[wrapRecId]?.ver ?? versions["\(sc.scope)|vault_key_wrap|\(wrapRecId)"] ?? 0
+                            changes.append([
+                                "kind": "vault_key_wrap",
+                                "record_id": wrapRecId,
+                                "base_version": baseVer,
+                                "op": "merge_patch",
+                                "patch": [
+                                    "recipient_key_device_id": tgt.keyDeviceId,
+                                    "recipient_dek_public_key_b64": tgt.dekPub,
+                                    "sender_dsk_public_key_b64": myDskPub,
+                                    "wrap": wrapDict,
+                                ],
+                            ])
+                        }
+                    }
+
                     for grp in groupsSnapshot where (grp.vaultId.isEmpty ? "personal" : grp.vaultId) == sc.scope {
                         let key = "\(sc.scope)|group|\(grp.id)"
                         let baseVer = versions[key] ?? 0
@@ -2129,6 +2288,21 @@ public final class TermBaseAppState {
                         patch.removeValue(forKey: "id")
                         patch.removeValue(forKey: "local_secret_handle")
                         patch["vault_id"] = wireScope
+                        if let vkB64 = activeVkB64,
+                           let localSec = NativeSecretVault.get(account: "key:\(kc.id)", namespace: "host-secrets", vaultPath: vPath),
+                           !localSec.isEmpty,
+                           let envDict = NativeCloud.sealKeychainSecret(
+                               vkB64: vkB64,
+                               kv: activeKv,
+                               origin: scOrigin,
+                               scope: wireScope,
+                               recordId: kc.id,
+                               kind: kc.kind,
+                               secret: localSec
+                           )
+                        {
+                            patch["secret_envelope"] = envDict
+                        }
                         changes.append([
                             "kind": "keychain_item",
                             "record_id": kc.id,
@@ -2186,7 +2360,7 @@ public final class TermBaseAppState {
                     ]
                     if let data = try? JSONSerialization.data(withJSONObject: pushPayload),
                        let bodyJSON = String(data: data, encoding: .utf8),
-                       let res = NativeCloud.syncPush(origin: scOrigin, token: scToken, dskSeedB64: seed, scope: wireScope, payloadJSON: bodyJSON),
+                       let res = NativeCloud.syncPush(origin: scOrigin, token: scToken, dskSeedB64: myDskSeed, scope: wireScope, payloadJSON: bodyJSON),
                        let results = res["results"] as? [[String: Any]]
                     {
                         for r in results {

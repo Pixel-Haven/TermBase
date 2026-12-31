@@ -9,7 +9,7 @@
 )]
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use aws_lc_rs::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey, X25519};
+use aws_lc_rs::agreement::{self, EphemeralPrivateKey, PrivateKey, UnparsedPublicKey, X25519};
 use aws_lc_rs::digest::{self, SHA256};
 use aws_lc_rs::hkdf::{self, HKDF_SHA256, KeyType};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -214,21 +214,62 @@ pub fn generate_ed25519_seed_and_pub() -> Result<(Zeroizing<[u8; 32]>, [u8; 32])
     Ok((seed, pub_key))
 }
 
-/// Generates a fresh device key bundle for `POST /v2/devices` and DPoP signing:
-/// returns `(dsk_seed_b64url, dsk_pub_b64url, dek_pub_b64url)`.
-pub fn generate_device_keys_b64() -> Result<(Zeroizing<String>, String, String)> {
-    let (signing_seed, signing_pub) = generate_ed25519_seed_and_pub()?;
-    let rng = SystemRandom::new();
-    let enc_key = EphemeralPrivateKey::generate(&X25519, &rng)
+/// Generates a persistent 32-byte X25519 private seed and its corresponding 32-byte public key.
+pub fn generate_x25519_seed_and_pub() -> Result<(Zeroizing<[u8; 32]>, [u8; 32])> {
+    let seed = generate_random_key_32()?;
+    let priv_key = PrivateKey::from_private_key(&X25519, seed.as_ref())
         .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "X25519 DEK keygen failed"))?;
-    let enc_pub = enc_key
+    let pub_key = priv_key
         .compute_public_key()
         .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "X25519 DEK pub compute failed"))?;
+    let pub_arr: [u8; 32] = pub_key.as_ref().try_into().map_err(|_| {
+        TermBaseError::new(ErrorCode::CryptoError, "X25519 public key must be 32 bytes")
+    })?;
+    Ok((seed, pub_arr))
+}
+
+/// Generates a persistent device key bundle for `POST /v2/devices`, DPoP signing, and Suite `tb1`
+/// Vault Key unwrapping: returns `(dsk_seed_b64url, dsk_pub_b64url, dek_seed_b64url, dek_pub_b64url)`.
+pub fn generate_device_keys_with_dek_seed_b64()
+-> Result<(Zeroizing<String>, String, Zeroizing<String>, String)> {
+    let (signing_seed, signing_pub) = generate_ed25519_seed_and_pub()?;
+    let (dek_seed, dek_pub) = generate_x25519_seed_and_pub()?;
     Ok((
         Zeroizing::new(URL_SAFE_NO_PAD.encode(signing_seed.as_ref())),
         URL_SAFE_NO_PAD.encode(signing_pub),
-        URL_SAFE_NO_PAD.encode(enc_pub.as_ref()),
+        Zeroizing::new(URL_SAFE_NO_PAD.encode(dek_seed.as_ref())),
+        URL_SAFE_NO_PAD.encode(dek_pub),
     ))
+}
+
+/// Generates a fresh device key bundle for `POST /v2/devices` and DPoP signing:
+/// returns `(dsk_seed_b64url, dsk_pub_b64url, dek_pub_b64url)`.
+pub fn generate_device_keys_b64() -> Result<(Zeroizing<String>, String, String)> {
+    let (signing_seed, signing_pub, _enc_seed, enc_pub) = generate_device_keys_with_dek_seed_b64()?;
+    Ok((signing_seed, signing_pub, enc_pub))
+}
+
+/// Decodes a base64url (or standard base64) 32-byte key/seed buffer.
+pub fn decode_key_32_b64(b64: &str) -> Result<Zeroizing<[u8; 32]>> {
+    let raw = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(b64.trim())
+            .or_else(|_| STANDARD.decode(b64.trim()))
+            .map_err(|_| {
+                TermBaseError::new(ErrorCode::CryptoError, "invalid 32-byte key base64")
+            })?,
+    );
+    let arr: [u8; 32] = raw
+        .as_slice()
+        .try_into()
+        .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "key must be exactly 32 bytes"))?;
+    Ok(Zeroizing::new(arr))
+}
+
+/// Encodes a 32-byte key buffer as unpadded base64url.
+#[must_use]
+pub fn encode_key_32_b64(raw: &[u8; 32]) -> String {
+    URL_SAFE_NO_PAD.encode(raw)
 }
 
 /// Decodes a base64url (or standard base64) 32-byte Ed25519 seed for DPoP signing.
@@ -670,6 +711,158 @@ pub fn wrap_vault_key_for_member(
     })
 }
 
+/// Verifies the Ed25519 sender signature and unwraps a 256-bit Vault Key (`VK`) using the
+/// recipient device's persistent 32-byte X25519 DEK seed.
+pub fn unwrap_vault_key_for_member(
+    wrap: &VaultKeyWrap,
+    recipient_x25519_seed: &[u8; 32],
+    sender_ed25519_pub: &[u8; 32],
+    scope: &str,
+    origin: &str,
+) -> Result<Zeroizing<[u8; 32]>> {
+    if wrap.suite != CRYPTO_SUITE_ID {
+        return Err(TermBaseError::new(
+            ErrorCode::CryptoError,
+            "unsupported vault key wrap suite",
+        ));
+    }
+    let epk = decode_key_32_b64(&wrap.epk_b64)?;
+    let mut ct = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(wrap.ciphertext_b64.trim())
+            .or_else(|_| STANDARD.decode(wrap.ciphertext_b64.trim()))
+            .map_err(|_| {
+                TermBaseError::new(ErrorCode::CryptoError, "invalid VK wrap ciphertext base64")
+            })?,
+    );
+    let sig = URL_SAFE_NO_PAD
+        .decode(wrap.signature_b64.trim())
+        .or_else(|_| STANDARD.decode(wrap.signature_b64.trim()))
+        .map_err(|_| {
+            TermBaseError::new(ErrorCode::CryptoError, "invalid VK wrap signature base64")
+        })?;
+
+    let mut aad = build_hkdf_domain_info("vault-key-wrap-aad", origin)?;
+    append_length_prefixed(&mut aad, scope.as_bytes())?;
+    aad.extend_from_slice(&wrap.kv.to_be_bytes());
+    aad.extend_from_slice(epk.as_ref());
+
+    // Authenticate sender signature BEFORE attempting X25519 ECDH / AES-GCM decryption.
+    let mut sig_input = Vec::with_capacity(aad.len() + ct.len());
+    sig_input.extend_from_slice(&aad);
+    sig_input.extend_from_slice(ct.as_slice());
+    let verifier = SigPublicKey::new(&ED25519, sender_ed25519_pub);
+    verifier.verify(&sig_input, &sig).map_err(|_| {
+        TermBaseError::new(
+            ErrorCode::CryptoError,
+            "vault key wrap Ed25519 signature verification failed",
+        )
+    })?;
+
+    let priv_key = PrivateKey::from_private_key(&X25519, recipient_x25519_seed)
+        .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "invalid recipient X25519 seed"))?;
+    let recipient_pub = priv_key
+        .compute_public_key()
+        .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "X25519 recipient pub failed"))?;
+
+    let mut shared = Zeroizing::new(Vec::new());
+    agreement::agree(
+        &priv_key,
+        UnparsedPublicKey::new(&X25519, epk.as_ref()),
+        TermBaseError::new(ErrorCode::CryptoError, "X25519 unwrap agreement failed"),
+        |secret| {
+            shared.extend_from_slice(secret);
+            Ok(())
+        },
+    )?;
+
+    let mut salt = Vec::with_capacity(64);
+    salt.extend_from_slice(epk.as_ref());
+    salt.extend_from_slice(recipient_pub.as_ref());
+    let wrap_key = derive_hkdf_key_32(&shared, &salt, "vault-key-wrap", origin)?;
+
+    let cipher = LessSafeKey::new(
+        UnboundKey::new(&AES_256_GCM, wrap_key.as_ref())
+            .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "invalid unwrap key"))?,
+    );
+    let plain = cipher
+        .open_in_place(
+            Nonce::assume_unique_for_key([0u8; 12]),
+            Aad::from(aad.as_slice()),
+            ct.as_mut(),
+        )
+        .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "VK unwrap AES-GCM failed"))?;
+
+    let arr: [u8; 32] = plain
+        .try_into()
+        .map_err(|_| TermBaseError::new(ErrorCode::CryptoError, "unwrapped VK must be 32 bytes"))?;
+    Ok(Zeroizing::new(arr))
+}
+
+/// Canonical destination binding for reusable vault-wide Keychain items (`keychain_item`).
+#[must_use]
+pub fn keychain_canonical_destination() -> CredentialDestination {
+    CredentialDestination {
+        protocol: "keychain".to_owned(),
+        host: "*".to_owned(),
+        port: 0,
+        username: String::new(),
+        jump_chain_hash: String::new(),
+    }
+}
+
+/// Maps a Keychain item's `kind` (`password`, `ed25519`, `rsa`, `ecdsa`, etc.) to its canonical
+/// Suite `tb1` AAD `secret_kind` label.
+#[must_use]
+pub fn keychain_secret_kind_label(kind: &str) -> &'static str {
+    if kind.eq_ignore_ascii_case("password") {
+        "host_password"
+    } else {
+        "ssh_private_key"
+    }
+}
+
+/// Encrypts a reusable Keychain item's password or private key into a Suite `tb1` `SecretEnvelope`.
+pub fn seal_keychain_secret_envelope(
+    vault_key: &[u8; 32],
+    kv: u32,
+    origin: &str,
+    scope: &str,
+    record_id: &str,
+    kind: &str,
+    secret: &str,
+) -> Result<SecretEnvelope> {
+    let ctx = EnvelopeAadContext {
+        origin,
+        scope,
+        parent_kind: "keychain_item",
+        record_id,
+        secret_kind: keychain_secret_kind_label(kind),
+        kv,
+    };
+    seal_secret_envelope(vault_key, ctx, secret, keychain_canonical_destination())
+}
+
+/// Decrypts a reusable Keychain item's Suite `tb1` `SecretEnvelope` using `vault_key`.
+pub fn open_keychain_secret_envelope(
+    vault_key: &[u8; 32],
+    origin: &str,
+    scope: &str,
+    record_id: &str,
+    kind: &str,
+    envelope: &SecretEnvelope,
+) -> Result<Zeroizing<String>> {
+    let ctx = EnvelopeAadContext {
+        origin,
+        scope,
+        parent_kind: "keychain_item",
+        record_id,
+        secret_kind: keychain_secret_kind_label(kind),
+        kv: envelope.kv,
+    };
+    open_secret_envelope(vault_key, ctx, envelope, &keychain_canonical_destination())
+}
+
 /// Computes a deterministic 5-word SAS verification phrase from a commit-then-reveal transcript.
 pub fn derive_sas_5_words(transcript: &[u8]) -> [String; 5] {
     let sum = digest::digest(&SHA256, transcript);
@@ -832,5 +1025,79 @@ mod tests {
         assert!(qr.starts_with("TBF1:acc-1:"));
         assert_eq!(words.len(), 6);
         assert_eq!(derive_sas_5_words(b"commit-reveal-transcript").len(), 5);
+    }
+
+    #[test]
+    fn vault_key_wrap_unwrap_and_keychain_secret_envelope_roundtrip() {
+        let (sender_dsk_seed, sender_dsk_pub) = generate_ed25519_seed_and_pub().unwrap();
+        let (recip_dek_seed, recip_dek_pub) = generate_x25519_seed_and_pub().unwrap();
+        let vk = generate_random_key_32().unwrap();
+        let origin = "https://api.termbase.app";
+        let scope = "org:01a2cc2c-2b2d-79f4-8a63-f7b092e1c96b";
+
+        let wrap =
+            wrap_vault_key_for_member(&vk, 1, &recip_dek_pub, &sender_dsk_seed, scope, origin)
+                .unwrap();
+        let unwrapped =
+            unwrap_vault_key_for_member(&wrap, &recip_dek_seed, &sender_dsk_pub, scope, origin)
+                .unwrap();
+        assert_eq!(*unwrapped, *vk);
+
+        // Wrong recipient DEK or wrong scope MUST fail
+        let (other_dek_seed, _) = generate_x25519_seed_and_pub().unwrap();
+        assert!(
+            unwrap_vault_key_for_member(&wrap, &other_dek_seed, &sender_dsk_pub, scope, origin)
+                .is_err()
+        );
+        assert!(
+            unwrap_vault_key_for_member(
+                &wrap,
+                &recip_dek_seed,
+                &sender_dsk_pub,
+                "personal",
+                origin
+            )
+            .is_err()
+        );
+
+        // Seal & open RSA private key for reusable Keychain item
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nTEST-KEY-MATERIAL\n-----END OPENSSH PRIVATE KEY-----";
+        let env = seal_keychain_secret_envelope(
+            &unwrapped,
+            1,
+            origin,
+            scope,
+            "08986dff-cd03-401e-b72a-ac693f8c4451",
+            "rsa",
+            pem,
+        )
+        .unwrap();
+        let decrypted = open_keychain_secret_envelope(
+            &unwrapped,
+            origin,
+            scope,
+            "08986dff-cd03-401e-b72a-ac693f8c4451",
+            "rsa",
+            &env,
+        )
+        .unwrap();
+        assert_eq!(decrypted.as_str(), pem);
+
+        // Wrong record_id or scope MUST fail AAD verification
+        assert!(
+            open_keychain_secret_envelope(&unwrapped, origin, scope, "wrong-id", "rsa", &env)
+                .is_err()
+        );
+        assert!(
+            open_keychain_secret_envelope(
+                &unwrapped,
+                origin,
+                "personal",
+                "08986dff-cd03-401e-b72a-ac693f8c4451",
+                "rsa",
+                &env
+            )
+            .is_err()
+        );
     }
 }

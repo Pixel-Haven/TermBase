@@ -411,3 +411,63 @@ import Testing
     let persKcId = st.hosts.first(where: { $0.id == "h-pers-1" })?.keychainItemId
     #expect(orgKcId != nil && persKcId != nil && orgKcId != persKcId)
 }
+
+@Test func suiteTb1E2eeVaultKeyAndKeychainSecretEnvelopeRoundTripViaFFI() throws {
+    let devA = try #require(NativeCloud.ensureDeviceIdentity(existingJSON: nil))
+    let devB = try #require(NativeCloud.ensureDeviceIdentity(existingJSON: nil))
+    let dskSeedA = try #require(devA.identity["dsk_seed_b64"])
+    let dskPubA = try #require(devA.identity["dsk_public_key_b64"])
+    let dekSeedB = try #require(devB.identity["dek_seed_b64"])
+    let dekPubB = try #require(devB.identity["dek_public_key_b64"])
+
+    let vk = try #require(NativeCloud.generateVaultKey())
+    let scope = "org:01a2cc2c-2b2d-79f4-8a63-f7b092e1c96b"
+    let origin = "https://api.termbase.app"
+
+    // Device A wraps Vault Key to Device B's X25519 DEK
+    let wrapDict = try #require(NativeCloud.wrapVaultKey(
+        vkB64: vk.vkB64,
+        kv: vk.kv,
+        recipientDekPubB64: dekPubB,
+        senderDskSeedB64: dskSeedA,
+        scope: scope,
+        origin: origin
+    ))
+    let wrapData = try JSONSerialization.data(withJSONObject: wrapDict)
+    let wrapJSON = try #require(String(data: wrapData, encoding: .utf8))
+
+    // Device B verifies A's Ed25519 signature and unwraps VK
+    let unwrapped = try #require(NativeCloud.unwrapVaultKey(
+        wrapJSON: wrapJSON,
+        recipientDekSeedB64: dekSeedB,
+        senderDskPubB64: dskPubA,
+        scope: scope,
+        origin: origin
+    ))
+    #expect(unwrapped.vkB64 == vk.vkB64)
+    #expect(unwrapped.kv == vk.kv)
+
+    // Device A seals RSA private key into Suite tb1 secret_envelope; Device B opens it
+    let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nTEST-CROSS-DEVICE-KEY\n-----END OPENSSH PRIVATE KEY-----"
+    let envDict = try #require(NativeCloud.sealKeychainSecret(
+        vkB64: vk.vkB64,
+        kv: vk.kv,
+        origin: origin,
+        scope: scope,
+        recordId: "kc-di-rsa",
+        kind: "rsa",
+        secret: pem
+    ))
+    let envData = try JSONSerialization.data(withJSONObject: envDict)
+    let envJSON = try #require(String(data: envData, encoding: .utf8))
+
+    let decrypted = try #require(NativeCloud.openKeychainSecret(
+        vkB64: unwrapped.vkB64,
+        origin: origin,
+        scope: scope,
+        recordId: "kc-di-rsa",
+        kind: "rsa",
+        envelopeJSON: envJSON
+    ))
+    #expect(decrypted == pem)
+}

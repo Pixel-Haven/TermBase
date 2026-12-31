@@ -379,10 +379,10 @@ impl CloudApiClient {
     }
 
     /// Generates a fresh device identity bundle (`install_id`, `key_device_id`, `machine_id_hash`,
-    /// `dsk_seed_b64`, `dsk_public_key_b64`, `dek_public_key_b64`) for `POST /v2/devices`.
+    /// `dsk_seed_b64`, `dsk_public_key_b64`, `dek_seed_b64`, `dek_public_key_b64`) for `POST /v2/devices`.
     pub fn generate_device_identity() -> Result<Value> {
-        let (signing_seed_b64, signing_pub_b64, encryption_pub_b64) =
-            tb_keys::generate_device_keys_b64()?;
+        let (signing_seed_b64, signing_pub_b64, dek_seed_b64, encryption_pub_b64) =
+            tb_keys::generate_device_keys_with_dek_seed_b64()?;
         let install_id = Uuid::now_v7().to_string();
         let key_device_id = Uuid::now_v7().to_string();
         let machine_id_hash = tb_keys::sha256_hex_str(&format!("termbase-device:{install_id}"));
@@ -392,13 +392,82 @@ impl CloudApiClient {
             "machine_id_hash": machine_id_hash,
             "dsk_seed_b64": signing_seed_b64.as_str(),
             "dsk_public_key_b64": signing_pub_b64,
+            "dek_seed_b64": dek_seed_b64.as_str(),
             "dek_public_key_b64": encryption_pub_b64,
         }))
+    }
+
+    /// Ensures a persisted device identity includes a persistent X25519 `dek_seed_b64`.
+    /// Upgrades legacy Build <=18 identities in-place while preserving `install_id`, `key_device_id`,
+    /// and `dsk_seed_b64`. Returns `(identity_json, upgraded)`.
+    pub fn ensure_device_identity_with_dek(existing: Option<&Value>) -> Result<(Value, bool)> {
+        if let Some(val) = existing
+            && let Some(obj) = val.as_object()
+        {
+            let has_str = |k: &str| {
+                obj.get(k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            };
+            if has_str("install_id")
+                && has_str("key_device_id")
+                && has_str("machine_id_hash")
+                && has_str("dsk_seed_b64")
+                && has_str("dsk_public_key_b64")
+            {
+                if has_str("dek_seed_b64") && has_str("dek_public_key_b64") {
+                    return Ok((val.clone(), false));
+                }
+                let (dek_seed, dek_pub) = tb_keys::generate_x25519_seed_and_pub()?;
+                let mut upgraded = obj.clone();
+                upgraded.insert(
+                    "dek_seed_b64".to_owned(),
+                    Value::String(tb_keys::encode_key_32_b64(&dek_seed)),
+                );
+                upgraded.insert(
+                    "dek_public_key_b64".to_owned(),
+                    Value::String(tb_keys::encode_key_32_b64(&dek_pub)),
+                );
+                return Ok((Value::Object(upgraded), true));
+            }
+        }
+        Ok((Self::generate_device_identity()?, true))
     }
 
     /// Calls `GET /v2/devices`.
     pub async fn list_devices(&self, access_token: &str) -> Result<Value> {
         self.get_json("/v2/devices", Some(access_token)).await
+    }
+
+    /// Calls `GET /v2/sync/scopes/{scope}/recipients` to fetch active device public keys (DSK/DEK)
+    /// authorized for `scope`. Transparently falls back to `GET /v2/devices` on older servers.
+    pub async fn list_scope_recipients(&self, access_token: &str, scope: &str) -> Result<Value> {
+        let path = format!("/v2/sync/scopes/{scope}/recipients");
+        if let Ok(v) = self.get_json(&path, Some(access_token)).await {
+            return Ok(v);
+        }
+        let devs = self.list_devices(access_token).await?;
+        let rows = devs
+            .get("devices")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let recipients: Vec<Value> = rows
+            .into_iter()
+            .filter(|d| d.get("revoked_at").is_none_or(Value::is_null))
+            .map(|d| {
+                serde_json::json!({
+                    "account_id": "",
+                    "device_id": d.get("id").and_then(Value::as_str).unwrap_or(""),
+                    "key_device_id": d.get("key_device_id").and_then(Value::as_str).unwrap_or(""),
+                    "platform": d.get("platform").and_then(Value::as_str).unwrap_or(""),
+                    "name": d.get("name").and_then(Value::as_str).unwrap_or(""),
+                    "dsk_public_key_b64": d.get("dsk_public_key_b64").and_then(Value::as_str).unwrap_or(""),
+                    "dek_public_key_b64": d.get("dek_public_key_b64").and_then(Value::as_str).unwrap_or(""),
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({ "recipients": recipients }))
     }
 
     /// Calls `POST /v2/devices` to register or refresh this installation's DSK/DEK keys.

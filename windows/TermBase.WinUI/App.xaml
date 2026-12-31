@@ -39,6 +39,8 @@
             <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#34D399" />
             <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#16A34A" />
             <SolidColorBrush x:Key="ProgressBarForeground" Color="#22C55E" />
+            <!-- Prevent WinUI 3 default 548px ContentDialog clamp from clipping wide dialogs -->
+            <x:Double x:Key="ContentDialogMaxWidth">780</x:Double>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

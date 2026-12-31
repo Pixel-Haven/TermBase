@@ -2619,8 +2619,8 @@ public sealed partial class MainWindow : Window
 
         if (_cardGridMode)
         {
-            var availHostW = MainWorkspaceGrid.ActualWidth > 0 ? MainWorkspaceGrid.ActualWidth : 1000;
-            var hostCols = availHostW >= 1120 ? 3 : (availHostW >= 660 ? 2 : 1);
+            var availHostW = MainWorkspaceGrid.ActualWidth > 0 ? MainWorkspaceGrid.ActualWidth : 1032;
+            var hostCols = Math.Clamp((int)Math.Floor((availHostW + 10) / 340.0), 1, 4);
             var grid = new Grid { ColumnSpacing = 10, RowSpacing = 10 };
             for (var c = 0; c < hostCols; c++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var hostRows = (visibleHosts.Count + hostCols - 1) / hostCols;
@@ -2667,41 +2667,106 @@ public sealed partial class MainWindow : Window
         card.DragStarting += (_, args) => { args.Data.SetText($"termbase-host:{hid}"); args.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Copy; };
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        var detB = new Button { Content = new FontIcon { Glyph = "\uE946", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4) };
-        ToolTipService.SetToolTip(detB, "View Details");
+        Button MakeCardIconBtn(string glyph, string tip, string? fgHex = null)
+        {
+            var b = new Button
+            {
+                Content = new FontIcon { Glyph = glyph, FontSize = 11.5, Foreground = PureNeutralTokens.Brush(fgHex ?? p.Muted) },
+                Background = PureNeutralTokens.Brush(p.Zebra),
+                BorderBrush = PureNeutralTokens.Brush(p.Border),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Width = 28,
+                Height = 26,
+                Padding = new Thickness(0),
+            };
+            ToolTipService.SetToolTip(b, tip);
+            return b;
+        }
+        var detB = MakeCardIconBtn("\uE946", "View Details");
         detB.Click += async (_, _) => await ShowHostDetailsDialogAsync(captured);
-        var edB = new Button { Content = new FontIcon { Glyph = "\uE70F", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4) };
-        ToolTipService.SetToolTip(edB, "Edit");
+        var edB = MakeCardIconBtn("\uE70F", "Edit Connection");
         edB.Click += async (_, _) => await ShowHostEditorDialogAsync(captured);
-        var dupB = new Button { Content = new FontIcon { Glyph = "\uE8C8", FontSize = 11 }, Padding = new Thickness(6, 4, 6, 4) };
-        ToolTipService.SetToolTip(dupB, "Duplicate");
+        var dupB = MakeCardIconBtn("\uE8C8", "Duplicate Connection");
         dupB.Click += (_, _) => DuplicateHost(hid, null, useSourceGroup: true);
         actions.Children.Add(detB);
         actions.Children.Add(edB);
         actions.Children.Add(dupB);
         if (proto == "ssh")
         {
-            var sftpB = new Button { Content = "SFTP", Padding = new Thickness(6, 3, 6, 3), FontSize = 10.5 };
-            ToolTipService.SetToolTip(sftpB, "Open Dual-Pane SFTP");
+            var sftpB = MakeCardIconBtn("\uE8B7", "Open Dual-Pane SFTP");
             sftpB.Click += (_, _) => OpenSftpTab(hid);
             actions.Children.Add(sftpB);
         }
-        var delB = new Button { Content = new FontIcon { Glyph = "\uE74D", FontSize = 11, Foreground = PureNeutralTokens.Brush("#E5484D") }, Padding = new Thickness(6, 4, 6, 4) };
-        ToolTipService.SetToolTip(delB, "Delete");
+        var delB = MakeCardIconBtn("\uE74D", "Delete Connection", "#E5484D");
         delB.Click += (_, _) => DeleteHostById(hid);
         actions.Children.Add(delB);
 
         var connB = new Button
         {
-            Content = isConnected ? "Focus" : "Connect",
+            Content = new FontIcon
+            {
+                Glyph = isConnected ? "\uE769" : "\uE768",
+                FontSize = 11,
+                Foreground = PureNeutralTokens.Brush(env == "production" ? "#FFFFFF" : p.PrimaryButtonFg),
+            },
             Background = PureNeutralTokens.Brush(env == "production" ? "#E5484D" : p.BrandEmerald),
-            Foreground = PureNeutralTokens.Brush(env == "production" ? "#FFFFFF" : p.PrimaryButtonFg),
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Padding = new Thickness(9, 3, 9, 3),
-            FontSize = 11,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            Width = 32,
+            Height = 26,
+            Padding = new Thickness(0),
         };
+        ToolTipService.SetToolTip(connB, isConnected ? $"Focus {lbl}" : $"Connect to {lbl}");
         connB.Click += (_, _) => OpenHostTab(captured);
         actions.Children.Add(connB);
+
+        var protoUpper = proto switch
+        {
+            "local_pty" => "PTY",
+            "aws_ssm" => "SSM",
+            "kubectl_exec" => "K8S",
+            _ => proto.ToUpperInvariant(),
+        };
+        var jumpRoute = GetStr(h, "jump_route");
+        var metaSummary = proto == "local_pty"
+            ? "Local Shell"
+            : $"{protoUpper} · {(string.IsNullOrWhiteSpace(jumpRoute) ? "Direct" : jumpRoute)}";
+
+        var envBg = env switch
+        {
+            "production" => _isDarkTheme ? "#2B1516" : "#FDECEC",
+            "staging" => _isDarkTheme ? "#2A1F10" : "#FEF5E7",
+            "local" => _isDarkTheme ? "#12261A" : "#EAF7EF",
+            _ => p.Zebra,
+        };
+        var envPillInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        envPillInner.Children.Add(new Border
+        {
+            Width = 6,
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = PureNeutralTokens.Brush(envAccent),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        envPillInner.Children.Add(new TextBlock
+        {
+            Text = PureNeutralTokens.EnvBadgeLabel(env),
+            Foreground = PureNeutralTokens.Brush(envAccent),
+            FontSize = 9.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var envPill = new Border
+        {
+            Background = PureNeutralTokens.Brush(envBg),
+            BorderBrush = PureNeutralTokens.Brush(envAccent),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(7, 2, 7, 2),
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = envPillInner,
+        };
 
         if (compact)
         {
@@ -2709,20 +2774,24 @@ public sealed partial class MainWindow : Window
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             g.Children.Add(MakeProtocolBadge(proto));
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWholeWords });
-            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port} · {PureNeutralTokens.EnvBadgeLabel(env)}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.WrapWholeWords });
+            info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.WrapWholeWords });
             Grid.SetColumn(info, 1);
-            Grid.SetColumn(actions, 2);
+            envPill.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(envPill, 2);
+            Grid.SetColumn(actions, 3);
             g.Children.Add(info);
+            g.Children.Add(envPill);
             g.Children.Add(actions);
             card.Child = g;
         }
         else
         {
-            var sp = new StackPanel { Spacing = 8 };
-            var top = new Grid { ColumnSpacing = 8 };
+            var sp = new StackPanel { Spacing = 10 };
+            var top = new Grid { ColumnSpacing = 10 };
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -2731,12 +2800,28 @@ public sealed partial class MainWindow : Window
             info.Children.Add(new TextBlock { Text = lbl, Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.WrapWholeWords });
             info.Children.Add(new TextBlock { Text = $"{user}@{addr}:{port}", Foreground = PureNeutralTokens.Brush(p.Muted), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.WrapWholeWords });
             Grid.SetColumn(info, 1);
-            var envPill = new Border { Background = PureNeutralTokens.Brush(p.Zebra), BorderBrush = PureNeutralTokens.Brush(envAccent), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(5, 1, 5, 1), VerticalAlignment = VerticalAlignment.Top, Child = new TextBlock { Text = PureNeutralTokens.EnvBadgeLabel(env), Foreground = PureNeutralTokens.Brush(envAccent), FontSize = 9.5, FontWeight = Microsoft.UI.Text.FontWeights.Bold } };
             Grid.SetColumn(envPill, 2);
             top.Children.Add(info);
             top.Children.Add(envPill);
+
+            var bottom = new Grid { ColumnSpacing = 8 };
+            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var metaLbl = new TextBlock
+            {
+                Text = metaSummary,
+                Foreground = PureNeutralTokens.Brush(p.Muted),
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextWrapping = TextWrapping.WrapWholeWords,
+            };
+            Grid.SetColumn(metaLbl, 0);
+            Grid.SetColumn(actions, 1);
+            bottom.Children.Add(metaLbl);
+            bottom.Children.Add(actions);
+
             sp.Children.Add(top);
-            sp.Children.Add(actions);
+            sp.Children.Add(bottom);
             card.Child = sp;
         }
         return card;

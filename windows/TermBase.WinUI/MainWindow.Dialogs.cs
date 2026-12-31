@@ -1234,28 +1234,96 @@ public sealed partial class MainWindow
     }
 
     // ─── 5. Full 6-Section Host Editor (General, Auth & Keys, RDP, Jump, Safe Mode, Hooks) + Test Connection ───
-    private async Task ShowHostEditorDialogAsync(JsonElement? existing)
+    // ─── 5. Native macOS-Parity Host Connection Editor (760×580 2-Column Sidebar + Settings Cards) ───
+    private Task ShowHostEditorDialogAsync(JsonElement? existing)
     {
         var p = CurrentPalette;
         var isEdit = existing is not null;
         var editingId = isEdit ? GetStr(existing!.Value, "id") : null;
 
-        var labelBox = new TextBox { Header = "Label / Display Name", PlaceholderText = "prod-api-01", Text = isEdit ? GetStr(existing!.Value, "label") : "" };
-        var protoCombo = new ComboBox { Header = "Protocol", HorizontalAlignment = HorizontalAlignment.Stretch };
+        // Helpers matching macOS HostEditorSheet QryBase-style rounded settings cards
+        Border MakeSettingsCard(params UIElement[] rows)
+        {
+            var inner = new StackPanel { Spacing = 0 };
+            for (var i = 0; i < rows.Length; i++)
+            {
+                if (i > 0)
+                {
+                    inner.Children.Add(new Border
+                    {
+                        Height = 1,
+                        Background = PureNeutralTokens.Brush(p.Border),
+                        Margin = new Thickness(14, 0, 14, 0),
+                    });
+                }
+                inner.Children.Add(rows[i]);
+            }
+            return new Border
+            {
+                Background = PureNeutralTokens.Brush(p.Panel),
+                BorderBrush = PureNeutralTokens.Brush(p.Border),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Child = inner,
+            };
+        }
+
+        Grid MakeSettingsRow(string labelText, FrameworkElement control)
+        {
+            var row = new Grid { Padding = new Thickness(14, 7, 14, 7), ColumnSpacing = 12, MinHeight = 40 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(148) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var lbl = new TextBlock
+            {
+                Text = labelText,
+                Foreground = PureNeutralTokens.Brush(p.Text),
+                FontSize = 12.5,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            control.HorizontalAlignment = HorizontalAlignment.Stretch;
+            control.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(lbl, 0);
+            Grid.SetColumn(control, 1);
+            row.Children.Add(lbl);
+            row.Children.Add(control);
+            return row;
+        }
+
+        TextBlock MakeCardGroupHeader(string text) => new()
+        {
+            Text = text,
+            Foreground = PureNeutralTokens.Brush(p.Muted),
+            FontSize = 11,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Margin = new Thickness(4, 12, 0, 5),
+        };
+
+        TextBlock MakeFootnote(string text) => new()
+        {
+            Text = text,
+            Foreground = PureNeutralTokens.Brush(p.Muted),
+            FontSize = 11,
+            TextWrapping = TextWrapping.WrapWholeWords,
+            Margin = new Thickness(4, 6, 4, 2),
+        };
+
+        // Form controls
+        var labelBox = new TextBox { PlaceholderText = "e.g. prod-api-01", Text = isEdit ? GetStr(existing!.Value, "label") : "" };
+        var protoCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         string[] protos = ["ssh", "rdp", "local_pty", "mosh", "telnet", "serial", "aws_ssm", "kubectl_exec"];
         string[] protoLabels = ["SSHv2", "RDP (Remote Desktop)", "Local PTY Shell", "Mosh", "Telnet", "Serial Port", "AWS SSM", "kubectl exec"];
         var curProto = isEdit ? GetStr(existing!.Value, "protocol", "ssh").ToLowerInvariant() : "ssh";
         for (var i = 0; i < protos.Length; i++) protoCombo.Items.Add(new ComboBoxItem { Content = protoLabels[i], Tag = protos[i] });
         protoCombo.SelectedIndex = Math.Max(0, Array.IndexOf(protos, curProto));
 
-        var envCombo = new ComboBox { Header = "Environment Classification", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var envCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         string[] envs = ["default", "local", "staging", "production"];
         var curEnv = isEdit ? GetStr(existing!.Value, "environment", "default").ToLowerInvariant() : "default";
         foreach (var ev in envs) envCombo.Items.Add(new ComboBoxItem { Content = PureNeutralTokens.EnvBadgeLabel(ev), Tag = ev });
         envCombo.SelectedIndex = Math.Max(0, Array.IndexOf(envs, curEnv));
 
-        var groupCombo = new ComboBox { Header = "Folder / Group", HorizontalAlignment = HorizontalAlignment.Stretch };
-        groupCombo.Items.Add(new ComboBoxItem { Content = "(Root — All Hosts)", Tag = "" });
+        var groupCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+        groupCombo.Items.Add(new ComboBoxItem { Content = "None (All Hosts)", Tag = "" });
         var curGroup = isEdit ? GetStr(existing!.Value, "group_id") : (_activeGroupId ?? "");
         var selGrp = 0;
         for (var i = 0; i < _groups.Count; i++)
@@ -1266,7 +1334,7 @@ public sealed partial class MainWindow
         }
         groupCombo.SelectedIndex = selGrp;
 
-        var vaultCombo = new ComboBox { Header = "Vault Scope", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var vaultCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         vaultCombo.Items.Add(new ComboBoxItem { Content = "Personal Vault", Tag = "personal" });
         var curVault = isEdit ? GetStr(existing!.Value, "vault_id", "personal") : EffectiveWriteVaultScope;
         var selVault = 0;
@@ -1281,7 +1349,7 @@ public sealed partial class MainWindow
         foreach (var o in _orgs)
         {
             var tag = o.VaultScope;
-            var orgVaultLbl = string.IsNullOrWhiteSpace(o.ServerLabel) ? $"Org: {o.Name}" : $"Org: {o.Name} ({o.ServerLabel})";
+            var orgVaultLbl = string.IsNullOrWhiteSpace(o.ServerLabel) ? o.Name : $"{o.Name} ({o.ServerLabel})";
             vaultCombo.Items.Add(new ComboBoxItem { Content = orgVaultLbl, Tag = tag });
             if (tag == curVault) selVault = vIdx;
             vIdx++;
@@ -1296,26 +1364,17 @@ public sealed partial class MainWindow
         }
         vaultCombo.SelectedIndex = selVault;
 
-        var addrBox = new TextBox { Header = "Hostname / IP / Serial Port", PlaceholderText = "10.20.4.12 or COM3", Text = isEdit ? GetStr(existing!.Value, "address") : "" };
-        var portBox = new TextBox { Header = "Port", Text = isEdit ? GetInt(existing!.Value, "port", 22).ToString() : "22" };
-        protoCombo.SelectionChanged += (_, _) =>
-        {
-            var t = (protoCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "ssh";
-            if (!isEdit)
-            {
-                portBox.Text = t switch { "rdp" => "3389", "telnet" => "23", "local_pty" or "serial" => "0", _ => "22" };
-            }
-        };
+        var addrBox = new TextBox { PlaceholderText = "10.0.1.24 or server.example.com", FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? GetStr(existing!.Value, "address") : "" };
+        var portBox = new TextBox { PlaceholderText = "22", FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? GetInt(existing!.Value, "port", 22).ToString() : "22" };
 
-        // Auth & Keys
-        var userBox = new TextBox { Header = "Username", PlaceholderText = "root / ops / Administrator", Text = isEdit ? GetStr(existing!.Value, "username", Environment.UserName) : Environment.UserName };
-        var kcCombo = new ComboBox { Header = "Saved Keychain Identity (optional)", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var userBox = new TextBox { PlaceholderText = "ubuntu / root / Administrator", FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? GetStr(existing!.Value, "username", Environment.UserName) : Environment.UserName };
+        var kcCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         var curKcId = isEdit ? GetStr(existing!.Value, "keychain_item_id") : "";
         void RebuildHostKeychainCombo(string targetVaultScope, string? preserveKcId)
         {
             var normTarget = string.IsNullOrWhiteSpace(targetVaultScope) ? "personal" : targetVaultScope;
             kcCombo.Items.Clear();
-            kcCombo.Items.Add(new ComboBoxItem { Content = "(None — use direct password/key below)", Tag = "" });
+            kcCombo.Items.Add(new ComboBoxItem { Content = "None (use direct password / key)", Tag = "" });
             var nextSel = 0;
             var addedIds = new HashSet<string>(StringComparer.Ordinal);
             if (!string.IsNullOrEmpty(preserveKcId))
@@ -1359,27 +1418,40 @@ public sealed partial class MainWindow
 
         var hasLinkedKc = !string.IsNullOrEmpty(curKcId)
             && _keychainItems.Any(k => GetStr(k, "id") == curKcId);
-        // Only pre-fill direct password/PEM fields when the host isn't already bound to a Keychain identity;
-        // otherwise leave them empty so editing a duplicated connection preserves the shared Keychain entry.
         var curPw = (!hasLinkedKc && editingId is not null) ? ResolveHostPassword(editingId) ?? "" : "";
         var curPem = (!hasLinkedKc && editingId is not null) ? ResolveHostKeyPem(editingId) ?? "" : "";
         var passBox = new PasswordBox
         {
-            Header = "Password (encrypted in AES-256-GCM Vault)",
-            PlaceholderText = hasLinkedKc ? "Using selected Keychain identity (leave blank to keep)" : "Optional password",
+            PlaceholderText = hasLinkedKc ? "Using selected Keychain identity (leave blank to keep)" : "Encrypted in TermBase AES-256-GCM Vault",
             Password = curPw,
         };
+        var quickUserBox = new TextBox { PlaceholderText = "ubuntu / root / Administrator", FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = userBox.Text };
+        var quickPassBox = new PasswordBox { PlaceholderText = passBox.PlaceholderText, Password = passBox.Password };
+        var syncingCredFields = false;
+        quickUserBox.TextChanged += (_, _) => { if (!syncingCredFields) { syncingCredFields = true; userBox.Text = quickUserBox.Text; syncingCredFields = false; } };
+        userBox.TextChanged += (_, _) => { if (!syncingCredFields) { syncingCredFields = true; quickUserBox.Text = userBox.Text; syncingCredFields = false; } };
+        quickPassBox.PasswordChanged += (_, _) => { if (!syncingCredFields) { syncingCredFields = true; passBox.Password = quickPassBox.Password; syncingCredFields = false; } };
+        passBox.PasswordChanged += (_, _) => { if (!syncingCredFields) { syncingCredFields = true; quickPassBox.Password = passBox.Password; syncingCredFields = false; } };
+
         var pemBox = new TextBox
         {
-            Header = "SSH Private Key (PEM / OpenSSH)",
-            PlaceholderText = hasLinkedKc ? "Using selected Keychain identity (leave blank to keep)" : "Paste PEM private key or click Browse…",
+            PlaceholderText = hasLinkedKc ? "Using selected Keychain identity (leave blank to keep)" : "Paste OpenSSH / PEM private key or click Browse…",
             AcceptsReturn = true,
-            Height = 84,
+            Height = 110,
             FontFamily = new FontFamily("Cascadia Mono, Consolas"),
             FontSize = 11,
             Text = curPem,
         };
-        var browseKeyBtn = new Button { Content = "Browse Private Key File…" };
+        var browseKeyBtn = new Button
+        {
+            Content = "Browse Private Key File…",
+            Background = PureNeutralTokens.Brush(p.Zebra),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 5, 10, 5),
+            FontSize = 12,
+        };
         browseKeyBtn.Click += async (_, _) =>
         {
             var picked = await PickSingleFileAsync("*");
@@ -1387,7 +1459,7 @@ public sealed partial class MainWindow
                 pemBox.Text = File.ReadAllText(picked);
         };
 
-        // RDP & Display (reads canonical nested `rdp` object with legacy fallback)
+        // RDP & Display
         var initDomain = isEdit ? GetStr(existing!.Value, "domain") : "";
         var initTls = !isEdit || !existing!.Value.TryGetProperty("rdp_enable_tls", out var tl) || tl.ValueKind != JsonValueKind.False;
         var initNla = !isEdit || !existing!.Value.TryGetProperty("rdp_enable_nla", out var nl) || nl.ValueKind != JsonValueKind.False;
@@ -1397,28 +1469,254 @@ public sealed partial class MainWindow
             if (rdpEl.TryGetProperty("enable_tls", out var rt)) initTls = rt.ValueKind != JsonValueKind.False;
             if (rdpEl.TryGetProperty("enable_nla", out var rn)) initNla = rn.ValueKind != JsonValueKind.False;
         }
-        var domainBox = new TextBox { Header = "Windows Domain (RDP)", PlaceholderText = "CORP", Text = initDomain };
-        var rdpTlsToggle = new ToggleSwitch { Header = "TLS Transport Security", IsOn = initTls };
-        var rdpNlaToggle = new ToggleSwitch { Header = "CredSSP / NLA Authentication", IsOn = initNla };
+        var domainBox = new TextBox { PlaceholderText = "Optional (e.g. CORP)", Text = initDomain };
+        var rdpTlsToggle = new ToggleSwitch { IsOn = initTls, OnContent = "On", OffContent = "Off" };
+        var rdpNlaToggle = new ToggleSwitch { IsOn = initNla, OnContent = "On", OffContent = "Off" };
 
-        // Jump & Safe Mode & Hooks
-        var jumpBox = new TextBox { Header = "Jump / Bastion Route", PlaceholderText = "bastion.example.com", Text = isEdit ? GetStr(existing!.Value, "jump_route") : "" };
-        var safeCombo = new ComboBox { Header = "Production Safe Mode Policy", HorizontalAlignment = HorizontalAlignment.Stretch };
+        // Jump & Proxy
+        var jumpBox = new TextBox { PlaceholderText = "Direct or via bastion.example.com", FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? GetStr(existing!.Value, "jump_route") : "" };
+        var agentFwdToggle = new ToggleSwitch
+        {
+            IsOn = isEdit && existing!.Value.TryGetProperty("agent_forwarding", out var afEl) && afEl.ValueKind == JsonValueKind.True,
+            OnContent = "On",
+            OffContent = "Off",
+        };
+        var keepaliveBox = new TextBox
+        {
+            PlaceholderText = "30",
+            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
+            Text = isEdit ? GetInt(existing!.Value, "keepalive_seconds", 30).ToString() : "30",
+        };
+
+        // Safe Mode & Hooks
+        var safeCombo = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
         string[] safeLevels = ["off", "alert", "guarded"];
+        string[] safeLabels = ["Off", "Alert (Warn before destructive)", "Guarded (Require confirmation)"];
         var curSafe = isEdit ? GetStr(existing!.Value, "safe_mode", "guarded").ToLowerInvariant() : "guarded";
-        foreach (var sl in safeLevels) safeCombo.Items.Add(new ComboBoxItem { Content = sl.ToUpperInvariant(), Tag = sl });
+        for (var i = 0; i < safeLevels.Length; i++) safeCombo.Items.Add(new ComboBoxItem { Content = safeLabels[i], Tag = safeLevels[i] });
         safeCombo.SelectedIndex = Math.Max(0, Array.IndexOf(safeLevels, curSafe));
 
-        var preHookBox = new TextBox { Header = "Pre-Connect Hook Script", AcceptsReturn = true, Height = 56, FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? ExtractHookCommand(existing!.Value, "pre_connect_hook") : "" };
-        var postHookBox = new TextBox { Header = "Post-Disconnect Teardown Script", AcceptsReturn = true, Height = 56, FontFamily = new FontFamily("Cascadia Mono, Consolas"), Text = isEdit ? ExtractHookCommand(existing!.Value, "post_disconnect_hook") : "" };
-        var tagsBox = new TextBox { Header = "Tags (comma-separated)", Text = isEdit ? JoinTags(existing!.Value) : "" };
-        var notesBox = new TextBox { Header = "Notes", AcceptsReturn = true, Height = 56, Text = isEdit ? GetStr(existing!.Value, "notes") : "" };
+        var preHookBox = new TextBox { PlaceholderText = "e.g. wg-quick up corp (optional)", AcceptsReturn = true, Height = 68, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Text = isEdit ? ExtractHookCommand(existing!.Value, "pre_connect_hook") : "" };
+        var postHookBox = new TextBox { PlaceholderText = "Guaranteed cleanup hook on disconnect / quit", AcceptsReturn = true, Height = 68, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11.5, Text = isEdit ? ExtractHookCommand(existing!.Value, "post_disconnect_hook") : "" };
+        var tagsBox = new TextBox { PlaceholderText = "prod, api, ap-southeast-1", Text = isEdit ? JoinTags(existing!.Value) : "" };
+        var notesBox = new TextBox { PlaceholderText = "Optional operational notes", Text = isEdit ? GetStr(existing!.Value, "notes") : "" };
 
-        // Test Connection live TCP latency probe
-        var testStatus = new TextBlock { Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
-        var testBtn = new Button { Content = "Test Connection" };
+        // Right-pane header (updates live with label & protocol just like macOS HostEditorSheet)
+        var headerTitleLbl = new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(labelBox.Text) ? (isEdit ? "Edit Host Connection" : "New Host Connection") : labelBox.Text,
+            Foreground = PureNeutralTokens.Brush(p.Text),
+            FontSize = 15.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+        };
+        var headerSubLbl = new TextBlock
+        {
+            Text = protoLabels[Math.Max(0, protoCombo.SelectedIndex)],
+            Foreground = PureNeutralTokens.Brush(p.Muted),
+            FontSize = 12,
+        };
+        labelBox.TextChanged += (_, _) =>
+        {
+            headerTitleLbl.Text = string.IsNullOrWhiteSpace(labelBox.Text) ? (isEdit ? "Edit Host Connection" : "New Host Connection") : labelBox.Text.Trim();
+        };
+        protoCombo.SelectionChanged += (_, _) =>
+        {
+            var idx = Math.Max(0, protoCombo.SelectedIndex);
+            headerSubLbl.Text = protoLabels[idx];
+            var t = (protoCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "ssh";
+            if (!isEdit)
+                portBox.Text = t switch { "rdp" => "3389", "telnet" => "23", "local_pty" or "serial" => "0", _ => "22" };
+        };
+
+        // 6 Section Panels matching macOS HostEditorSheet 1:1
+        var generalPane = new StackPanel { Spacing = 0 };
+        generalPane.Children.Add(MakeSettingsCard(
+            MakeSettingsRow("Name", labelBox),
+            MakeSettingsRow("Protocol", protoCombo),
+            MakeSettingsRow("Environment", envCombo),
+            MakeSettingsRow("Group", groupCombo),
+            MakeSettingsRow("Vault Scope", vaultCombo)));
+        generalPane.Children.Add(MakeCardGroupHeader("CONNECTION"));
+        generalPane.Children.Add(MakeSettingsCard(
+            MakeSettingsRow("Host / IP", addrBox),
+            MakeSettingsRow("Port", portBox)));
+        generalPane.Children.Add(MakeCardGroupHeader("QUICK CREDENTIALS"));
+        generalPane.Children.Add(MakeSettingsCard(
+            MakeSettingsRow("Username", quickUserBox),
+            MakeSettingsRow("Password", quickPassBox)));
+        generalPane.Children.Add(MakeFootnote("Passwords and private keys are encrypted locally with AES-256-GCM inside TermBase's own self-contained vault (0600)."));
+
+        var authPane = new StackPanel { Spacing = 0 };
+        var pemBlock = new StackPanel { Spacing = 6, Padding = new Thickness(14, 10, 14, 12) };
+        var pemHdrRow = new Grid();
+        pemHdrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        pemHdrRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        pemHdrRow.Children.Add(new TextBlock { Text = "SSH Private Key (PEM / OpenSSH)", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(browseKeyBtn, 1);
+        pemHdrRow.Children.Add(browseKeyBtn);
+        pemBlock.Children.Add(pemHdrRow);
+        pemBlock.Children.Add(pemBox);
+        authPane.Children.Add(MakeSettingsCard(
+            MakeSettingsRow("Username", userBox),
+            MakeSettingsRow("Keychain Identity", kcCombo),
+            MakeSettingsRow("Password", passBox),
+            pemBlock));
+        authPane.Children.Add(MakeFootnote("When a Keychain identity is selected, leave Password & Private Key blank to reuse that shared Keychain entry without duplicating it."));
+
+        var rdpPane = new StackPanel { Spacing = 0 };
+        rdpPane.Children.Add(MakeSettingsCard(
+            MakeSettingsRow("Windows Domain", domainBox),
+            MakeSettingsRow("TLS Transport Security", rdpTlsToggle),
+            MakeSettingsRow("CredSSP / NLA Auth", rdpNlaToggle)));
+        rdpPane.Children.Add(MakeFootnote("Powered by pure-Rust IronRDP (tb-rdp) with strict TOFU TLS certificate fingerprint verification."));
+
+        var jumpPane = new StackPanel { Spacing = 0 };
+        jumpPane.Children.Add(MakeSettingsCard(
+            MakeSettingsRow("Jump / Bastion Route", jumpBox),
+            MakeSettingsRow("SSH Agent Forwarding", agentFwdToggle),
+            MakeSettingsRow("Keepalive (sec)", keepaliveBox)));
+        jumpPane.Children.Add(MakeFootnote("Keepalive probes prevent NAT and firewall idle disconnects on long-running SSH sessions."));
+
+        var safePane = new StackPanel { Spacing = 0 };
+        var envBannerDot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center };
+        var envBannerTxt = new TextBlock { FontSize = 12, FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var envBannerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
+        envBannerRow.Children.Add(envBannerDot);
+        envBannerRow.Children.Add(envBannerTxt);
+        safePane.Children.Add(MakeSettingsCard(
+            MakeSettingsRow("Safe Mode Policy", safeCombo),
+            MakeSettingsRow("Environment Banner", envBannerRow)));
+        safePane.Children.Add(MakeFootnote("Guarded mode intercepts destructive commands (rm -rf, mkfs, DROP DATABASE, shutdown, kubectl delete) and requires explicit confirmation before reaching the remote host."));
+
+        var hooksPane = new StackPanel { Spacing = 0 };
+        var preBlock = new StackPanel { Spacing = 5, Padding = new Thickness(14, 10, 14, 10) };
+        preBlock.Children.Add(new TextBlock { Text = "Pre-Connect Hook Script", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        preBlock.Children.Add(preHookBox);
+        var postBlock = new StackPanel { Spacing = 5, Padding = new Thickness(14, 10, 14, 10) };
+        postBlock.Children.Add(new TextBlock { Text = "Post-Disconnect Teardown Script", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        postBlock.Children.Add(postHookBox);
+        hooksPane.Children.Add(MakeSettingsCard(preBlock, postBlock));
+        hooksPane.Children.Add(MakeCardGroupHeader("METADATA"));
+        hooksPane.Children.Add(MakeSettingsCard(
+            MakeSettingsRow("Tags", tagsBox),
+            MakeSettingsRow("Notes", notesBox)));
+
+        var sectionHost = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Padding = new Thickness(0, 0, 6, 4),
+            Content = generalPane,
+        };
+
+        // Left recessed sidebar rail (192px — 1:1 macOS HostEditorSheet)
+        var sections = new (string key, string glyph, string title, UIElement pane)[]
+        {
+            ("general", "\uE713", "General", generalPane),
+            ("auth", "\uE8D7", "Auth & Keys", authPane),
+            ("rdp", "\uE7F4", "RDP & Display", rdpPane),
+            ("jump", "\uE968", "Jump & Proxy", jumpPane),
+            ("safe", "\uE72E", "Safe Mode", safePane),
+            ("hooks", "\uE756", "Startup & Hooks", hooksPane),
+        };
+        var activeSectionKey = "general";
+        var navButtons = new List<(string key, Border border, FontIcon icon, TextBlock text)>();
+        var sidebarStack = new StackPanel { Spacing = 3 };
+
+        var saveConnectBtn = new Button
+        {
+            Content = "Save & Connect",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Padding = new Thickness(14, 6, 14, 6),
+            CornerRadius = new CornerRadius(7),
+            BorderThickness = new Thickness(0),
+            FontSize = 12.5,
+        };
+
+        void RefreshEnvAccent()
+        {
+            var ev = (envCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "default";
+            var accentHex = PureNeutralTokens.EnvAccentHex(ev, p);
+            envBannerDot.Background = PureNeutralTokens.Brush(accentHex);
+            envBannerTxt.Text = PureNeutralTokens.EnvBadgeLabel(ev);
+            envBannerTxt.Foreground = PureNeutralTokens.Brush(accentHex);
+            saveConnectBtn.Background = PureNeutralTokens.Brush(ev == "production" ? "#E5484D" : accentHex);
+            saveConnectBtn.Foreground = PureNeutralTokens.Brush(ev == "production" ? "#FFFFFF" : p.PrimaryButtonFg);
+            foreach (var (key, bdr, ic, txt) in navButtons)
+            {
+                var sel = key == activeSectionKey;
+                bdr.Background = sel ? PureNeutralTokens.Brush(_isDarkTheme ? "#262626" : "#EAEAEA") : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                ic.Foreground = PureNeutralTokens.Brush(sel ? accentHex : p.Muted);
+                txt.Foreground = PureNeutralTokens.Brush(sel ? accentHex : p.Text);
+                txt.FontWeight = sel ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+            }
+        }
+        envCombo.SelectionChanged += (_, _) => RefreshEnvAccent();
+
+        foreach (var sec in sections)
+        {
+            var capturedSec = sec;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, VerticalAlignment = VerticalAlignment.Center };
+            var ic = new FontIcon { Glyph = sec.glyph, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+            var txt = new TextBlock { Text = sec.title, FontSize = 13, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(ic);
+            row.Children.Add(txt);
+            var navBorder = new Border
+            {
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(10, 8, 10, 8),
+                Child = row,
+            };
+            navBorder.Tapped += (_, _) =>
+            {
+                activeSectionKey = capturedSec.key;
+                sectionHost.Content = capturedSec.pane;
+                RefreshEnvAccent();
+            };
+            navButtons.Add((sec.key, navBorder, ic, txt));
+            sidebarStack.Children.Add(navBorder);
+        }
+        RefreshEnvAccent();
+
+        var sidebarBorder = new Border
+        {
+            Width = 192,
+            Background = PureNeutralTokens.Brush(p.Rail),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8),
+            Child = sidebarStack,
+        };
+
+        // Test connection feedback strip (hidden until used)
+        var testFeedbackBar = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            Background = PureNeutralTokens.Brush(p.Toolbar),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(16, 7, 16, 7),
+        };
+        var testStatus = new TextBlock { FontSize = 11.5, TextWrapping = TextWrapping.WrapWholeWords };
+        testFeedbackBar.Child = testStatus;
+
+        // Bottom Action Footer (1:1 macOS HostEditorSheet: Test Connection | Import… | Spacer | Cancel | Save | Save & Connect)
+        Button MakeFooterOutlineBtn(string text) => new()
+        {
+            Content = text,
+            Background = PureNeutralTokens.Brush(p.Panel),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            Foreground = PureNeutralTokens.Brush(p.Text),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(12, 6, 12, 6),
+            FontSize = 12,
+        };
+
+        var testBtn = MakeFooterOutlineBtn("Test Connection");
         testBtn.Click += async (_, _) =>
         {
+            testFeedbackBar.Visibility = Visibility.Visible;
             var tProto = (protoCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "ssh";
             if (tProto == "local_pty")
             {
@@ -1428,7 +1726,12 @@ public sealed partial class MainWindow
             }
             var hostAddr = addrBox.Text?.Trim() ?? "";
             var hostPort = int.TryParse(portBox.Text?.Trim(), out var pt) && pt > 0 ? pt : (tProto == "rdp" ? 3389 : 22);
-            if (string.IsNullOrEmpty(hostAddr)) { testStatus.Text = "Enter a hostname or IP first."; return; }
+            if (string.IsNullOrEmpty(hostAddr))
+            {
+                testStatus.Text = "Enter a Host / IP address first.";
+                testStatus.Foreground = PureNeutralTokens.Brush("#E5484D");
+                return;
+            }
             testBtn.IsEnabled = false;
             testStatus.Text = $"Probing {hostAddr}:{hostPort}…";
             testStatus.Foreground = PureNeutralTokens.Brush(p.Muted);
@@ -1439,173 +1742,225 @@ public sealed partial class MainWindow
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 await tcp.ConnectAsync(hostAddr, hostPort, cts.Token);
                 sw.Stop();
-                testStatus.Text = $"✓ TCP reachable in {sw.ElapsedMilliseconds} ms";
+                testStatus.Text = $"✓ TCP reachable at {hostAddr}:{hostPort} ({sw.ElapsedMilliseconds} ms)";
                 testStatus.Foreground = PureNeutralTokens.Brush(p.BrandEmerald);
             }
             catch (Exception ex)
             {
-                testStatus.Text = $"✕ Unreachable: {ex.Message}";
+                testStatus.Text = $"✕ Unreachable ({hostAddr}:{hostPort}): {ex.Message}";
                 testStatus.Foreground = PureNeutralTokens.Brush("#E5484D");
             }
             finally { testBtn.IsEnabled = true; }
         };
-        var testRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        testRow.Children.Add(testBtn);
-        testRow.Children.Add(testStatus);
 
-        // 2-Column QryBase/macOS-style sectioned Pivot/TabView inside modal
-        var pivot = new Pivot { MinWidth = 580, MaxHeight = 440 };
+        var importBtn = MakeFooterOutlineBtn("Import…");
+        importBtn.Click += (_, _) => { CloseFloatingOverlay(); _ = ShowImportWizardDialogAsync(); };
 
-        var genPanel = new StackPanel { Spacing = 8, Padding = new Thickness(0, 8, 0, 0) };
-        genPanel.Children.Add(labelBox);
-        genPanel.Children.Add(protoCombo);
-        genPanel.Children.Add(envCombo);
-        genPanel.Children.Add(groupCombo);
-        genPanel.Children.Add(vaultCombo);
-        genPanel.Children.Add(addrBox);
-        genPanel.Children.Add(portBox);
-        genPanel.Children.Add(testRow);
-        pivot.Items.Add(new PivotItem { Header = "General", Content = new ScrollViewer { Content = genPanel } });
-
-        var authPanel = new StackPanel { Spacing = 8, Padding = new Thickness(0, 8, 0, 0) };
-        authPanel.Children.Add(userBox);
-        authPanel.Children.Add(kcCombo);
-        authPanel.Children.Add(passBox);
-        authPanel.Children.Add(pemBox);
-        authPanel.Children.Add(browseKeyBtn);
-        pivot.Items.Add(new PivotItem { Header = "Auth & Keys", Content = new ScrollViewer { Content = authPanel } });
-
-        var rdpPanel = new StackPanel { Spacing = 8, Padding = new Thickness(0, 8, 0, 0) };
-        rdpPanel.Children.Add(domainBox);
-        rdpPanel.Children.Add(rdpTlsToggle);
-        rdpPanel.Children.Add(rdpNlaToggle);
-        pivot.Items.Add(new PivotItem { Header = "RDP", Content = new ScrollViewer { Content = rdpPanel } });
-
-        var advPanel = new StackPanel { Spacing = 8, Padding = new Thickness(0, 8, 0, 0) };
-        advPanel.Children.Add(jumpBox);
-        advPanel.Children.Add(safeCombo);
-        advPanel.Children.Add(preHookBox);
-        advPanel.Children.Add(postHookBox);
-        advPanel.Children.Add(tagsBox);
-        advPanel.Children.Add(notesBox);
-        pivot.Items.Add(new PivotItem { Header = "Safe Mode & Hooks", Content = new ScrollViewer { Content = advPanel } });
-
-        var dialog = new ContentDialog
+        void CommitHost(bool connectImmediately)
         {
-            Title = isEdit ? "Edit Connection" : "New Connection",
-            Content = pivot,
-            PrimaryButtonText = "Save & Connect",
-            SecondaryButtonText = "Save",
-            CloseButtonText = "Cancel",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        var res = await ShowDialogSafeAsync(dialog);
-        if (res != ContentDialogResult.Primary && res != ContentDialogResult.Secondary) return;
-
-        var hid = editingId ?? Guid.NewGuid().ToString();
-        var proto = (protoCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "ssh";
-        var env = (envCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "default";
-        var grpId = (groupCombo.SelectedItem as ComboBoxItem)?.Tag as string;
-        var vScope = (vaultCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? EffectiveWriteVaultScope;
-        var kcId = (kcCombo.SelectedItem as ComboBoxItem)?.Tag as string;
-        var safeLvl = (safeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "guarded";
-        var addr = addrBox.Text?.Trim() ?? (proto == "local_pty" ? "localhost" : "");
-        var lbl = string.IsNullOrWhiteSpace(labelBox.Text) ? (string.IsNullOrEmpty(addr) ? "New Host" : addr) : labelBox.Text.Trim();
-        var portNum = int.TryParse(portBox.Text?.Trim(), out var pn) ? pn : (proto == "rdp" ? 3389 : 22);
-
-        var vaultObj = LoadOrCreateVaultObject();
-        var hostsArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
-        vaultObj["hosts"] = hostsArr;
-
-        var trimmedUser = userBox.Text?.Trim() ?? "";
-        if (!string.IsNullOrEmpty(passBox.Password))
-        {
-            var matchedKid = FindOrCreateKeychainIdentity(vaultObj, vScope, "password", trimmedUser, lbl, passBox.Password, kcId);
-            if (!string.IsNullOrEmpty(matchedKid))
+            var hid = editingId ?? Guid.NewGuid().ToString();
+            var proto = (protoCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "ssh";
+            var env = (envCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "default";
+            var grpId = (groupCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+            var vScope = (vaultCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? EffectiveWriteVaultScope;
+            var kcId = (kcCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+            var safeLvl = (safeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "guarded";
+            var addr = addrBox.Text?.Trim() ?? (proto == "local_pty" ? "localhost" : "");
+            if (proto != "local_pty" && string.IsNullOrWhiteSpace(addr))
             {
-                kcId = matchedKid;
-                DeleteVaultSecret("host-secrets", $"host:{hid}:password");
+                testFeedbackBar.Visibility = Visibility.Visible;
+                testStatus.Text = "Host / IP address is required.";
+                testStatus.Foreground = PureNeutralTokens.Brush("#E5484D");
+                return;
             }
-            else
-            {
-                SetVaultSecret("host-secrets", $"host:{hid}:password", passBox.Password);
-            }
-        }
-        if (!string.IsNullOrWhiteSpace(pemBox.Text))
-        {
-            var pemTrimmed = pemBox.Text.Trim();
-            var pemKind = pemTrimmed.Contains("RSA PRIVATE KEY") ? "rsa" : (pemTrimmed.Contains("EC PRIVATE KEY") ? "ecdsa" : "ed25519");
-            var matchedKid = FindOrCreateKeychainIdentity(vaultObj, vScope, pemKind, trimmedUser, lbl, pemTrimmed, kcId);
-            if (!string.IsNullOrEmpty(matchedKid))
-            {
-                kcId = matchedKid;
-                DeleteVaultSecret("host-secrets", $"host:{hid}:key");
-            }
-            else
-            {
-                SetVaultSecret("host-secrets", $"host:{hid}:key", pemTrimmed);
-            }
-        }
+            var lbl = string.IsNullOrWhiteSpace(labelBox.Text) ? (string.IsNullOrEmpty(addr) ? "New Host" : addr) : labelBox.Text.Trim();
+            var portNum = int.TryParse(portBox.Text?.Trim(), out var pn) ? pn : (proto == "rdp" ? 3389 : 22);
+            var keepaliveSecs = int.TryParse(keepaliveBox.Text?.Trim(), out var ka) && ka >= 0 ? ka : 30;
 
-        var hostNode = new JsonObject
-        {
-            ["id"] = hid,
-            ["vault_id"] = vScope,
-            ["group_id"] = string.IsNullOrEmpty(grpId) ? null : grpId,
-            ["label"] = lbl,
-            ["protocol"] = proto,
-            ["address"] = addr,
-            ["port"] = portNum,
-            ["username"] = string.IsNullOrWhiteSpace(userBox.Text) ? null : userBox.Text.Trim(),
-            ["environment"] = env,
-            ["keychain_item_id"] = string.IsNullOrEmpty(kcId) ? null : kcId,
-            ["safe_mode"] = safeLvl,
-            ["jump_chain"] = new JsonArray(),
-            ["agent_forwarding"] = false,
-            ["pre_connect_hook"] = string.IsNullOrWhiteSpace(preHookBox.Text) ? null : new JsonObject { ["command"] = preHookBox.Text.Trim(), ["timeout_seconds"] = 30, ["abort_on_failure"] = false },
-            ["post_disconnect_hook"] = string.IsNullOrWhiteSpace(postHookBox.Text) ? null : new JsonObject { ["command"] = postHookBox.Text.Trim(), ["timeout_seconds"] = 30, ["abort_on_failure"] = false },
-            ["rdp"] = proto == "rdp"
-                ? new JsonObject
+            var vaultObj = LoadOrCreateVaultObject();
+            var hostsArr = vaultObj["hosts"] as JsonArray ?? new JsonArray();
+            vaultObj["hosts"] = hostsArr;
+
+            var trimmedUser = userBox.Text?.Trim() ?? "";
+            if (!string.IsNullOrEmpty(passBox.Password))
+            {
+                var matchedKid = FindOrCreateKeychainIdentity(vaultObj, vScope, "password", trimmedUser, lbl, passBox.Password, kcId);
+                if (!string.IsNullOrEmpty(matchedKid))
                 {
-                    ["domain"] = string.IsNullOrWhiteSpace(domainBox.Text) ? null : domainBox.Text.Trim(),
-                    ["width"] = 1280,
-                    ["height"] = 800,
-                    ["color_depth"] = 32,
-                    ["enable_tls"] = rdpTlsToggle.IsOn,
-                    ["enable_nla"] = rdpNlaToggle.IsOn,
-                    ["allow_standard_security"] = !rdpNlaToggle.IsOn,
-                    ["clipboard_enabled"] = true,
-                    ["dynamic_resize"] = true,
+                    kcId = matchedKid;
+                    DeleteVaultSecret("host-secrets", $"host:{hid}:password");
                 }
-                : null,
-            ["tags"] = ParseTagsArray(tagsBox.Text),
-            ["favorite"] = false,
-            ["notes"] = string.IsNullOrWhiteSpace(notesBox.Text) ? null : notesBox.Text.Trim(),
-        };
-
-        var replaced = false;
-        for (var i = 0; i < hostsArr.Count; i++)
-        {
-            if (hostsArr[i]?["id"]?.GetValue<string>() == hid)
+                else
+                {
+                    SetVaultSecret("host-secrets", $"host:{hid}:password", passBox.Password);
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(pemBox.Text))
             {
-                hostsArr[i] = hostNode;
-                replaced = true;
-                break;
+                var pemTrimmed = pemBox.Text.Trim();
+                var pemKind = pemTrimmed.Contains("RSA PRIVATE KEY") ? "rsa" : (pemTrimmed.Contains("EC PRIVATE KEY") ? "ecdsa" : "ed25519");
+                var matchedKid = FindOrCreateKeychainIdentity(vaultObj, vScope, pemKind, trimmedUser, lbl, pemTrimmed, kcId);
+                if (!string.IsNullOrEmpty(matchedKid))
+                {
+                    kcId = matchedKid;
+                    DeleteVaultSecret("host-secrets", $"host:{hid}:key");
+                }
+                else
+                {
+                    SetVaultSecret("host-secrets", $"host:{hid}:key", pemTrimmed);
+                }
+            }
+
+            var hostNode = new JsonObject
+            {
+                ["id"] = hid,
+                ["vault_id"] = vScope,
+                ["group_id"] = string.IsNullOrEmpty(grpId) ? null : grpId,
+                ["label"] = lbl,
+                ["protocol"] = proto,
+                ["address"] = string.IsNullOrEmpty(addr) ? "localhost" : addr,
+                ["port"] = portNum,
+                ["username"] = string.IsNullOrWhiteSpace(trimmedUser) ? null : trimmedUser,
+                ["environment"] = env,
+                ["keychain_item_id"] = string.IsNullOrEmpty(kcId) ? null : kcId,
+                ["safe_mode"] = safeLvl,
+                ["jump_chain"] = new JsonArray(),
+                ["jump_route"] = string.IsNullOrWhiteSpace(jumpBox.Text) ? null : jumpBox.Text.Trim(),
+                ["agent_forwarding"] = agentFwdToggle.IsOn,
+                ["keepalive_seconds"] = keepaliveSecs,
+                ["pre_connect_hook"] = string.IsNullOrWhiteSpace(preHookBox.Text) ? null : new JsonObject { ["command"] = preHookBox.Text.Trim(), ["timeout_seconds"] = 30, ["abort_on_failure"] = false },
+                ["post_disconnect_hook"] = string.IsNullOrWhiteSpace(postHookBox.Text) ? null : new JsonObject { ["command"] = postHookBox.Text.Trim(), ["timeout_seconds"] = 30, ["abort_on_failure"] = false },
+                ["rdp"] = proto == "rdp"
+                    ? new JsonObject
+                    {
+                        ["domain"] = string.IsNullOrWhiteSpace(domainBox.Text) ? null : domainBox.Text.Trim(),
+                        ["width"] = 1280,
+                        ["height"] = 800,
+                        ["color_depth"] = 32,
+                        ["enable_tls"] = rdpTlsToggle.IsOn,
+                        ["enable_nla"] = rdpNlaToggle.IsOn,
+                        ["allow_standard_security"] = !rdpNlaToggle.IsOn,
+                        ["clipboard_enabled"] = true,
+                        ["dynamic_resize"] = true,
+                    }
+                    : null,
+                ["tags"] = ParseTagsArray(tagsBox.Text),
+                ["favorite"] = isEdit && existing!.Value.TryGetProperty("favorite", out var favEl) && favEl.ValueKind == JsonValueKind.True,
+                ["notes"] = string.IsNullOrWhiteSpace(notesBox.Text) ? null : notesBox.Text.Trim(),
+            };
+
+            var replaced = false;
+            for (var i = 0; i < hostsArr.Count; i++)
+            {
+                if (hostsArr[i]?["id"]?.GetValue<string>() == hid)
+                {
+                    hostsArr[i] = hostNode;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) hostsArr.Add(hostNode);
+
+            CloseFloatingOverlay();
+            SaveVaultAndReload(vaultObj);
+            PromoteDirectHostSecretsIntoKeychain();
+            LoadVaultHosts();
+            RenderSection();
+            ShowToast(isEdit ? $"Saved '{lbl}'" : $"Created '{lbl}'");
+
+            if (connectImmediately)
+            {
+                var saved = _hosts.FirstOrDefault(x => GetStr(x, "id") == hid);
+                if (saved.ValueKind == JsonValueKind.Object) OpenHostTab(saved);
             }
         }
-        if (!replaced) hostsArr.Add(hostNode);
 
-        SaveVaultAndReload(vaultObj);
-        PromoteDirectHostSecretsIntoKeychain();
-        LoadVaultHosts();
-        RenderSection();
-        ShowToast(isEdit ? $"Saved '{lbl}'" : $"Created '{lbl}'");
+        var cancelBtn = MakeFooterOutlineBtn("Cancel");
+        cancelBtn.Click += (_, _) => CloseFloatingOverlay();
+        var saveBtn = MakeFooterOutlineBtn("Save");
+        saveBtn.Click += (_, _) => CommitHost(connectImmediately: false);
+        saveConnectBtn.Click += (_, _) => CommitHost(connectImmediately: true);
 
-        if (res == ContentDialogResult.Primary)
+        var footerLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        footerLeft.Children.Add(testBtn);
+        footerLeft.Children.Add(importBtn);
+        if (isEdit && !string.IsNullOrEmpty(editingId))
         {
-            var saved = _hosts.FirstOrDefault(x => GetStr(x, "id") == hid);
-            if (saved.ValueKind == JsonValueKind.Object) OpenHostTab(saved);
+            var dupBtn = MakeFooterOutlineBtn("Duplicate");
+            dupBtn.Click += (_, _) => { CloseFloatingOverlay(); DuplicateHost(editingId, null, useSourceGroup: true); };
+            footerLeft.Children.Add(dupBtn);
         }
+
+        var footerRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        footerRight.Children.Add(cancelBtn);
+        footerRight.Children.Add(saveBtn);
+        footerRight.Children.Add(saveConnectBtn);
+
+        var footerGrid = new Grid { Padding = new Thickness(16, 12, 16, 12) };
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        footerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(footerLeft, 0);
+        Grid.SetColumn(footerRight, 2);
+        footerGrid.Children.Add(footerLeft);
+        footerGrid.Children.Add(footerRight);
+
+        var footerBorder = new Border
+        {
+            Background = PureNeutralTokens.Brush(p.Toolbar),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = footerGrid,
+        };
+
+        // Right detail pane (Header + Scrollable settings cards)
+        var rightHeader = new StackPanel { Spacing = 2, Margin = new Thickness(2, 2, 2, 12) };
+        rightHeader.Children.Add(headerTitleLbl);
+        rightHeader.Children.Add(headerSubLbl);
+
+        var rightPane = new Grid();
+        rightPane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rightPane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(rightHeader, 0);
+        Grid.SetRow(sectionHost, 1);
+        rightPane.Children.Add(rightHeader);
+        rightPane.Children.Add(sectionHost);
+
+        // Main 2-column body (192px left sidebar + right detail pane)
+        var bodyGrid = new Grid { Padding = new Thickness(14, 14, 14, 10), ColumnSpacing = 14 };
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(sidebarBorder, 0);
+        Grid.SetColumn(rightPane, 1);
+        bodyGrid.Children.Add(sidebarBorder);
+        bodyGrid.Children.Add(rightPane);
+
+        // Outer modal card (760×580 — exact macOS HostEditorSheet proportions)
+        var outerLayout = new Grid();
+        outerLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        outerLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        outerLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(bodyGrid, 0);
+        Grid.SetRow(testFeedbackBar, 1);
+        Grid.SetRow(footerBorder, 2);
+        outerLayout.Children.Add(bodyGrid);
+        outerLayout.Children.Add(testFeedbackBar);
+        outerLayout.Children.Add(footerBorder);
+
+        var modalCard = new Border
+        {
+            Width = 760,
+            Height = 580,
+            Background = PureNeutralTokens.Brush(p.Canvas),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Shadow = new ThemeShadow(),
+            Child = outerLayout,
+        };
+
+        ShowFloatingOverlay(modalCard);
+        return Task.CompletedTask;
     }
 
     // ─── 6. Host Details Dialog ────────────────────────────────────────────────
@@ -2875,21 +3230,65 @@ public sealed partial class MainWindow
             TextWrapping = TextWrapping.WrapWholeWords,
         });
 
-        var dlg = new ContentDialog
+        var copyBtn = new Button
         {
-            Title = "AI Agents & MCP Server",
-            Content = new ScrollViewer { Content = root, MaxHeight = 460 },
-            PrimaryButtonText = "Copy Config",
-            CloseButtonText = "Done",
-            DefaultButton = ContentDialogButton.Primary,
+            Content = "Copy Config",
+            Background = PureNeutralTokens.Brush(p.BrandEmerald),
+            Foreground = PureNeutralTokens.Brush(p.PrimaryButtonFg),
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            CornerRadius = new CornerRadius(7),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(14, 6, 14, 6),
         };
-        var res = await ShowDialogSafeAsync(dlg);
-        if (res == ContentDialogResult.Primary)
+        copyBtn.Click += (_, _) =>
         {
-            var pkg = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            var pkg = new DataPackage();
             pkg.SetText(configBox.Text);
-            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(pkg);
+            Clipboard.SetContent(pkg);
             ShowToast("Copied MCP config to clipboard");
-        }
+        };
+        var doneBtn = new Button
+        {
+            Content = "Done",
+            Background = PureNeutralTokens.Brush(p.Panel),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            Foreground = PureNeutralTokens.Brush(p.Text),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(14, 6, 14, 6),
+        };
+        doneBtn.Click += (_, _) => CloseFloatingOverlay();
+
+        var hdrGrid = new Grid();
+        hdrGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        hdrGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var hdrTitle = new StackPanel { Spacing = 2 };
+        hdrTitle.Children.Add(new TextBlock { Text = "AI Agents & MCP Server", Foreground = PureNeutralTokens.Brush(p.Text), FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.Bold });
+        hdrTitle.Children.Add(new TextBlock { Text = "Let any MCP-compatible AI agent use your TermBase vaults, hosts, SSH, and SFTP.", Foreground = PureNeutralTokens.Brush(p.Muted), FontSize = 12 });
+        Grid.SetColumn(hdrTitle, 0);
+        Grid.SetColumn(doneBtn, 1);
+        hdrGrid.Children.Add(hdrTitle);
+        hdrGrid.Children.Add(doneBtn);
+
+        var outerStack = new StackPanel { Spacing = 14, Padding = new Thickness(20) };
+        outerStack.Children.Add(hdrGrid);
+        outerStack.Children.Add(root);
+        var actRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
+        actRow.Children.Add(copyBtn);
+        outerStack.Children.Add(actRow);
+
+        var card = new Border
+        {
+            Width = 660,
+            MaxHeight = 620,
+            Background = PureNeutralTokens.Brush(p.Canvas),
+            BorderBrush = PureNeutralTokens.Brush(p.Border),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Shadow = new ThemeShadow(),
+            Child = new ScrollViewer { Content = outerStack },
+        };
+        ShowFloatingOverlay(card);
+        return Task.CompletedTask;
     }
 }

@@ -2633,14 +2633,12 @@ fn launch_gtk_app() -> ExitCode {
             let sync_ed = Rc::clone(&cloud_sync_slot);
             Rc::new(move |existing: Option<Host>, default_proto: Protocol| {
                 let is_edit = existing.is_some();
-                let dlg = adw::AlertDialog::new(
-                    Some(if is_edit { "Edit Host Connection" } else { "New Host Connection" }),
-                    Some("Credentials are encrypted inside TermBase's own AES-256-GCM Keychain vault."),
-                );
-                let form = gtk4::Box::new(gtk4::Orientation::Vertical, 7);
-                form.set_width_request(440);
+                let dlg = adw::Dialog::builder()
+                    .content_width(720)
+                    .content_height(520)
+                    .build();
                 let lbl_e = gtk4::Entry::new();
-                lbl_e.set_placeholder_text(Some("Label (e.g. prod-api-01)"));
+                lbl_e.set_placeholder_text(Some("e.g. prod-api-01"));
                 let proto_dd = gtk4::DropDown::from_strings(&[
                     "SSHv2",
                     "RDP",
@@ -2914,172 +2912,411 @@ fn launch_gtk_app() -> ExitCode {
                     safe_dd.set_selected(2);
                 }
 
-                form.append(&lbl_e);
-                form.append(&vault_dd);
-                form.append(&proto_dd);
-                form.append(&addr_e);
-                form.append(&port_e);
-                form.append(&user_e);
-                form.append(&kc_dd);
-                form.append(&pass_e);
-                form.append(&pem_e);
-                form.append(&env_dd);
-                form.append(&safe_dd);
-                form.append(&pre_hook_e);
-                form.append(&post_hook_e);
-                form.append(&test_row);
-                dlg.set_extra_child(Some(&form));
-                dlg.add_response("cancel", "Cancel");
-                dlg.add_response("save", if is_edit { "Save" } else { "Save Host" });
-                dlg.add_response("connect", "Save & Connect");
-                dlg.set_response_appearance("connect", adw::ResponseAppearance::Suggested);
+                let make_row = |title: &str, ctrl: &gtk4::Widget| -> gtk4::Box {
+                    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
+                    let l = gtk4::Label::new(Some(title));
+                    l.set_xalign(0.0);
+                    l.set_width_request(144);
+                    ctrl.set_hexpand(true);
+                    row.append(&l);
+                    row.append(ctrl);
+                    row
+                };
 
-                let st_c = Rc::clone(&st_ed);
-                let rend_c = Rc::clone(&rend_ed);
-                let kc_c = Rc::clone(&kc_ed);
-                let open_c = Rc::clone(&open_t_ed);
-                let sync_c = Rc::clone(&sync_ed);
-                dlg.connect_response(None, move |_, resp| {
-                    if resp != "save" && resp != "connect" {
-                        return;
-                    }
-                    let proto = match proto_dd.selected() {
-                        1 => Protocol::Rdp,
-                        2 => Protocol::LocalPty,
-                        3 => Protocol::Mosh,
-                        4 => Protocol::Telnet,
-                        5 => Protocol::Serial,
-                        6 => Protocol::AwsSsm,
-                        7 => Protocol::KubectlExec,
-                        _ => Protocol::Ssh,
-                    };
-                    let addr = addr_e.text().trim().to_owned();
-                    let final_addr = if proto == Protocol::LocalPty && addr.is_empty() {
-                        "localhost".to_owned()
-                    } else if addr.is_empty() {
-                        return;
-                    } else {
-                        addr
-                    };
-                    let label = {
-                        let t = lbl_e.text().trim().to_owned();
-                        if t.is_empty() { final_addr.clone() } else { t }
-                    };
-                    let default_p = match proto {
-                        Protocol::Rdp => 3389,
-                        Protocol::Telnet => 23,
-                        _ => 22,
-                    };
-                    let port = if matches!(proto, Protocol::LocalPty | Protocol::Serial) {
-                        None
-                    } else {
-                        Some(port_e.text().trim().parse::<u16>().unwrap_or(default_p))
-                    };
-                    let env = match env_dd.selected() {
-                        1 => EnvironmentTier::Local,
-                        2 => EnvironmentTier::Staging,
-                        3 => EnvironmentTier::Production,
-                        _ => EnvironmentTier::Default,
-                    };
-                    let safe_lvl = match safe_dd.selected() {
-                        0 => SafeModeLevel::Off,
-                        1 => SafeModeLevel::Alert,
-                        _ => SafeModeLevel::Guarded,
-                    };
-                    let selected_kc = usize::try_from(kc_dd.selected())
-                        .ok()
-                        .and_then(|i| i.checked_sub(1))
-                        .and_then(|i| kc_items_cell.borrow().get(i).map(|(id, _)| id.clone()));
-                    let user_txt = user_e.text().trim().to_owned();
-                    let pass_txt = pass_e.text().to_string();
-                    let pem_raw = pem_e.text().trim().to_owned();
-                    let pem_txt = if !pem_raw.is_empty() && !pem_raw.contains("BEGIN") && std::path::Path::new(&pem_raw).is_file() {
-                        std::fs::read_to_string(&pem_raw).unwrap_or(pem_raw)
-                    } else {
-                        pem_raw
-                    };
-                    let pre_txt = pre_hook_e.text().trim().to_owned();
-                    let post_txt = post_hook_e.text().trim().to_owned();
-
-                    let mut st = st_c.borrow_mut();
-                    let target_group = existing
+                let rdp_domain_e = gtk4::Entry::new();
+                rdp_domain_e.set_placeholder_text(Some("Optional Windows domain (e.g. CORP)"));
+                let rdp_tls_chk = gtk4::CheckButton::with_label("Enable TLS Transport Security");
+                rdp_tls_chk.set_active(
+                    existing
                         .as_ref()
-                        .map_or_else(|| st.active_group_id.clone(), |h| h.group_id.clone());
-                    let target_vault = usize::try_from(vault_dd.selected())
-                        .ok()
-                        .and_then(|i| vault_choices.get(i))
-                        .map_or_else(
-                            || {
-                                existing
-                                    .as_ref()
-                                    .map_or_else(|| st.effective_write_vault(), |h| h.vault_id.clone())
-                            },
-                            |(sc, _)| sc.clone(),
-                        );
-                    let hid = existing.as_ref().map_or_else(
-                        || {
-                            let nanos = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map_or(0, |d| d.as_nanos());
-                            format!("host-{nanos:x}-{}", st.doc.hosts.len() + 1)
-                        },
-                        |h| h.id.clone(),
-                    );
-                    let host = Host {
-                        id: hid,
-                        vault_id: target_vault,
-                        group_id: target_group,
-                        label,
-                        protocol: proto,
-                        address: final_addr,
-                        port,
-                        username: (!user_txt.is_empty()).then_some(user_txt),
-                        keychain_item_id: selected_kc,
-                        environment: env,
-                        safe_mode: Some(safe_lvl),
-                        ai_policy: None,
-                        jump_chain: Vec::new(),
-                        agent_forwarding: existing.as_ref().is_some_and(|h| h.agent_forwarding),
-                        startup_snippet_id: None,
-                        pre_connect_hook: (!pre_txt.is_empty()).then_some(tb_core::HookSpec {
-                            command: pre_txt,
-                            timeout_seconds: 30,
-                            abort_on_failure: false,
-                        }),
-                        post_disconnect_hook: (!post_txt.is_empty()).then_some(tb_core::HookSpec {
-                            command: post_txt,
-                            timeout_seconds: 30,
-                            abort_on_failure: false,
-                        }),
-                        serial: None,
-                        rdp: if proto == Protocol::Rdp {
-                            existing.as_ref().and_then(|h| h.rdp.clone()).or_else(|| Some(tb_core::RdpConfig::default()))
+                        .and_then(|h| h.rdp.as_ref())
+                        .is_none_or(|r| r.enable_tls),
+                );
+                let rdp_nla_chk = gtk4::CheckButton::with_label("Enable CredSSP / NLA Authentication");
+                rdp_nla_chk.set_active(
+                    existing
+                        .as_ref()
+                        .and_then(|h| h.rdp.as_ref())
+                        .is_none_or(|r| r.enable_nla),
+                );
+                if let Some(ref dom) = existing.as_ref().and_then(|h| h.rdp.as_ref()).and_then(|r| r.domain.as_ref()) {
+                    rdp_domain_e.set_text(dom);
+                }
+
+                let agent_fwd_chk = gtk4::CheckButton::with_label("SSH Agent Forwarding");
+                agent_fwd_chk.set_active(existing.as_ref().is_some_and(|h| h.agent_forwarding));
+                let keepalive_e = gtk4::Entry::new();
+                keepalive_e.set_text(
+                    &existing
+                        .as_ref()
+                        .and_then(|h| h.keepalive_seconds)
+                        .unwrap_or(30)
+                        .to_string(),
+                );
+                let tags_e = gtk4::Entry::new();
+                tags_e.set_placeholder_text(Some("prod, api, ap-southeast-1"));
+                let notes_e = gtk4::Entry::new();
+                notes_e.set_placeholder_text(Some("Optional operational notes"));
+                if let Some(ref h) = existing {
+                    tags_e.set_text(&h.tags.join(", "));
+                    if let Some(ref n) = h.notes {
+                        notes_e.set_text(n);
+                    }
+                }
+
+                // 6 grouped section pages matching macOS & Windows 1:1
+                let sec_stack = gtk4::Stack::new();
+                sec_stack.set_hexpand(true);
+                sec_stack.set_vexpand(true);
+
+                let gen_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                gen_box.add_css_class("tb-card");
+                gen_box.append(&make_row("Name", lbl_e.upcast_ref()));
+                gen_box.append(&make_row("Protocol", proto_dd.upcast_ref()));
+                gen_box.append(&make_row("Environment", env_dd.upcast_ref()));
+                gen_box.append(&make_row("Vault Scope", vault_dd.upcast_ref()));
+                gen_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+                gen_box.append(&make_row("Host / IP", addr_e.upcast_ref()));
+                gen_box.append(&make_row("Port", port_e.upcast_ref()));
+                let gen_sc = gtk4::ScrolledWindow::builder().vexpand(true).child(&gen_box).build();
+                sec_stack.add_named(&gen_sc, Some("general"));
+
+                let auth_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                auth_box.add_css_class("tb-card");
+                auth_box.append(&make_row("Username", user_e.upcast_ref()));
+                auth_box.append(&make_row("Keychain Identity", kc_dd.upcast_ref()));
+                auth_box.append(&make_row("Password", pass_e.upcast_ref()));
+                auth_box.append(&make_row("SSH Private Key", pem_e.upcast_ref()));
+                let auth_note = gtk4::Label::new(Some(
+                    "Credentials are encrypted locally with AES-256-GCM. Leave Password/Key blank to keep a selected Keychain identity without duplicating it.",
+                ));
+                auth_note.add_css_class("tb-muted");
+                auth_note.set_xalign(0.0);
+                auth_note.set_wrap(true);
+                auth_note.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                auth_box.append(&auth_note);
+                let auth_sc = gtk4::ScrolledWindow::builder().vexpand(true).child(&auth_box).build();
+                sec_stack.add_named(&auth_sc, Some("auth"));
+
+                let rdp_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                rdp_box.add_css_class("tb-card");
+                rdp_box.append(&make_row("Windows Domain", rdp_domain_e.upcast_ref()));
+                rdp_box.append(&rdp_tls_chk);
+                rdp_box.append(&rdp_nla_chk);
+                sec_stack.add_named(&rdp_box, Some("rdp"));
+
+                let jump_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                jump_box.add_css_class("tb-card");
+                jump_box.append(&agent_fwd_chk);
+                jump_box.append(&make_row("Keepalive (sec)", keepalive_e.upcast_ref()));
+                sec_stack.add_named(&jump_box, Some("jump"));
+
+                let safe_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                safe_box.add_css_class("tb-card");
+                safe_box.append(&make_row("Safe Mode Policy", safe_dd.upcast_ref()));
+                let safe_note = gtk4::Label::new(Some(
+                    "Guarded mode intercepts destructive commands (rm -rf, mkfs, DROP DATABASE, shutdown, kubectl delete) before they reach the remote host.",
+                ));
+                safe_note.add_css_class("tb-muted");
+                safe_note.set_xalign(0.0);
+                safe_note.set_wrap(true);
+                safe_note.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+                safe_box.append(&safe_note);
+                sec_stack.add_named(&safe_box, Some("safe"));
+
+                let hooks_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                hooks_box.add_css_class("tb-card");
+                hooks_box.append(&make_row("Pre-Connect Hook", pre_hook_e.upcast_ref()));
+                hooks_box.append(&make_row("Post-Disconnect", post_hook_e.upcast_ref()));
+                hooks_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+                hooks_box.append(&make_row("Tags", tags_e.upcast_ref()));
+                hooks_box.append(&make_row("Notes", notes_e.upcast_ref()));
+                sec_stack.add_named(&hooks_box, Some("hooks"));
+
+                // Left recessed 6-section sidebar matching macOS & Windows 1:1
+                let ed_sidebar = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
+                ed_sidebar.add_css_class("tb-sidebar");
+                ed_sidebar.set_width_request(184);
+                let nav_btns: Rc<RefCell<Vec<(String, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
+                for (key, label_txt) in [
+                    ("general", "General"),
+                    ("auth", "Auth & Keys"),
+                    ("rdp", "RDP & Display"),
+                    ("jump", "Jump & Proxy"),
+                    ("safe", "Safe Mode"),
+                    ("hooks", "Startup & Hooks"),
+                ] {
+                    let b = gtk4::Button::with_label(label_txt);
+                    b.add_css_class("tb-nav-btn");
+                    if key == "general" {
+                        b.add_css_class("tb-nav-btn-active");
+                    }
+                    let stk = sec_stack.clone();
+                    let all_b = Rc::clone(&nav_btns);
+                    let k_str = key.to_owned();
+                    b.connect_clicked(move |_| {
+                        stk.set_visible_child_name(&k_str);
+                        for (bk, btn_ref) in all_b.borrow().iter() {
+                            if bk == &k_str {
+                                btn_ref.add_css_class("tb-nav-btn-active");
+                            } else {
+                                btn_ref.remove_css_class("tb-nav-btn-active");
+                            }
+                        }
+                    });
+                    nav_btns.borrow_mut().push((key.to_owned(), b.clone()));
+                    ed_sidebar.append(&b);
+                }
+
+                let right_col = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+                right_col.set_hexpand(true);
+                right_col.set_vexpand(true);
+                let hdr_title = gtk4::Label::new(Some(if is_edit {
+                    "Edit Host Connection"
+                } else {
+                    "New Host Connection"
+                }));
+                hdr_title.set_xalign(0.0);
+                right_col.append(&hdr_title);
+                right_col.append(&sec_stack);
+
+                let body_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+                body_row.set_margin_top(12);
+                body_row.set_margin_bottom(10);
+                body_row.set_margin_start(12);
+                body_row.set_margin_end(12);
+                body_row.set_vexpand(true);
+                body_row.append(&ed_sidebar);
+                body_row.append(&right_col);
+
+                let footer = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                footer.set_margin_top(8);
+                footer.set_margin_bottom(10);
+                footer.set_margin_start(12);
+                footer.set_margin_end(12);
+                let footer_spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                footer_spacer.set_hexpand(true);
+                let cancel_btn = gtk4::Button::with_label("Cancel");
+                cancel_btn.add_css_class("tb-btn-neutral");
+                let save_btn = gtk4::Button::with_label(if is_edit { "Save" } else { "Save Host" });
+                save_btn.add_css_class("tb-btn-neutral");
+                let save_conn_btn = gtk4::Button::with_label("Save & Connect");
+                save_conn_btn.add_css_class("tb-btn-primary");
+                footer.append(&test_row);
+                footer.append(&footer_spacer);
+                footer.append(&cancel_btn);
+                footer.append(&save_btn);
+                footer.append(&save_conn_btn);
+
+                let modal_root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+                modal_root.append(&body_row);
+                modal_root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+                modal_root.append(&footer);
+                dlg.set_child(Some(&modal_root));
+
+                {
+                    let d_c = dlg.clone();
+                    cancel_btn.connect_clicked(move |_| {
+                        d_c.close();
+                    });
+                }
+
+                let commit_host: Rc<dyn Fn(bool)> = {
+                    let dlg_c = dlg.clone();
+                    let st_c = Rc::clone(&st_ed);
+                    let rend_c = Rc::clone(&rend_ed);
+                    let kc_c = Rc::clone(&kc_ed);
+                    let open_c = Rc::clone(&open_t_ed);
+                    let sync_c = Rc::clone(&sync_ed);
+                    let proto_dd = proto_dd.clone();
+                    let addr_e = addr_e.clone();
+                    let lbl_e = lbl_e.clone();
+                    let port_e = port_e.clone();
+                    let env_dd = env_dd.clone();
+                    let safe_dd = safe_dd.clone();
+                    let kc_dd = kc_dd.clone();
+                    let kc_items_cell = Rc::clone(&kc_items_cell);
+                    let user_e = user_e.clone();
+                    let pass_e = pass_e.clone();
+                    let pem_e = pem_e.clone();
+                    let pre_hook_e = pre_hook_e.clone();
+                    let post_hook_e = post_hook_e.clone();
+                    let vault_dd = vault_dd.clone();
+                    let vault_choices = vault_choices.clone();
+                    let rdp_domain_e = rdp_domain_e.clone();
+                    let rdp_tls_chk = rdp_tls_chk.clone();
+                    let rdp_nla_chk = rdp_nla_chk.clone();
+                    let agent_fwd_chk = agent_fwd_chk.clone();
+                    let keepalive_e = keepalive_e.clone();
+                    let tags_e = tags_e.clone();
+                    let notes_e = notes_e.clone();
+                    Rc::new(move |connect_after: bool| {
+                        let proto = match proto_dd.selected() {
+                            1 => Protocol::Rdp,
+                            2 => Protocol::LocalPty,
+                            3 => Protocol::Mosh,
+                            4 => Protocol::Telnet,
+                            5 => Protocol::Serial,
+                            6 => Protocol::AwsSsm,
+                            7 => Protocol::KubectlExec,
+                            _ => Protocol::Ssh,
+                        };
+                        let addr = addr_e.text().trim().to_owned();
+                        let final_addr = if proto == Protocol::LocalPty && addr.is_empty() {
+                            "localhost".to_owned()
+                        } else if addr.is_empty() {
+                            return;
                         } else {
+                            addr
+                        };
+                        let label = {
+                            let t = lbl_e.text().trim().to_owned();
+                            if t.is_empty() { final_addr.clone() } else { t }
+                        };
+                        let default_p = match proto {
+                            Protocol::Rdp => 3389,
+                            Protocol::Telnet => 23,
+                            _ => 22,
+                        };
+                        let port = if matches!(proto, Protocol::LocalPty | Protocol::Serial) {
                             None
-                        },
-                        keepalive_seconds: Some(30),
-                        tags: existing.as_ref().map_or_else(Vec::new, |h| h.tags.clone()),
-                        favorite: existing.as_ref().is_some_and(|h| h.favorite),
-                        notes: existing.as_ref().and_then(|h| h.notes.clone()),
-                    };
-                    let host_for_connect = host.clone();
-                    let pw_opt = (!pass_txt.is_empty()).then_some(pass_txt.as_str());
-                    let pem_opt = (!pem_txt.is_empty()).then_some(pem_txt.as_str());
-                    let _ = st.upsert_host(host, pw_opt, pem_opt);
-                    drop(st);
-                    rend_c("");
-                    if let Some(f) = kc_c.borrow().as_ref() {
-                        f();
-                    }
-                    if let Some(s) = sync_c.borrow().as_ref() {
-                        s();
-                    }
-                    if resp == "connect" && host_for_connect.protocol != Protocol::Rdp
-                        && let Some(f) = open_c.borrow().as_ref()
-                    {
-                        f(Some(host_for_connect), None, None);
-                    }
-                });
+                        } else {
+                            Some(port_e.text().trim().parse::<u16>().unwrap_or(default_p))
+                        };
+                        let env = match env_dd.selected() {
+                            1 => EnvironmentTier::Local,
+                            2 => EnvironmentTier::Staging,
+                            3 => EnvironmentTier::Production,
+                            _ => EnvironmentTier::Default,
+                        };
+                        let safe_lvl = match safe_dd.selected() {
+                            0 => SafeModeLevel::Off,
+                            1 => SafeModeLevel::Alert,
+                            _ => SafeModeLevel::Guarded,
+                        };
+                        let selected_kc = usize::try_from(kc_dd.selected())
+                            .ok()
+                            .and_then(|i| i.checked_sub(1))
+                            .and_then(|i| kc_items_cell.borrow().get(i).map(|(id, _)| id.clone()));
+                        let user_txt = user_e.text().trim().to_owned();
+                        let pass_txt = pass_e.text().to_string();
+                        let pem_raw = pem_e.text().trim().to_owned();
+                        let pem_txt = if !pem_raw.is_empty() && !pem_raw.contains("BEGIN") && std::path::Path::new(&pem_raw).is_file() {
+                            std::fs::read_to_string(&pem_raw).unwrap_or(pem_raw)
+                        } else {
+                            pem_raw
+                        };
+                        let pre_txt = pre_hook_e.text().trim().to_owned();
+                        let post_txt = post_hook_e.text().trim().to_owned();
+                        let rdp_dom = rdp_domain_e.text().trim().to_owned();
+                        let keepalive = keepalive_e.text().trim().parse::<u16>().unwrap_or(30);
+                        let tags_vec: Vec<String> = tags_e
+                            .text()
+                            .split(',')
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        let notes_txt = notes_e.text().trim().to_owned();
+
+                        let mut st = st_c.borrow_mut();
+                        let target_group = existing
+                            .as_ref()
+                            .map_or_else(|| st.active_group_id.clone(), |h| h.group_id.clone());
+                        let target_vault = usize::try_from(vault_dd.selected())
+                            .ok()
+                            .and_then(|i| vault_choices.get(i))
+                            .map_or_else(
+                                || {
+                                    existing
+                                        .as_ref()
+                                        .map_or_else(|| st.effective_write_vault(), |h| h.vault_id.clone())
+                                },
+                                |(sc, _)| sc.clone(),
+                            );
+                        let hid = existing.as_ref().map_or_else(
+                            || {
+                                let nanos = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(0, |d| d.as_nanos());
+                                format!("host-{nanos:x}-{}", st.doc.hosts.len() + 1)
+                            },
+                            |h| h.id.clone(),
+                        );
+                        let host = Host {
+                            id: hid,
+                            vault_id: target_vault,
+                            group_id: target_group,
+                            label,
+                            protocol: proto,
+                            address: final_addr,
+                            port,
+                            username: (!user_txt.is_empty()).then_some(user_txt),
+                            keychain_item_id: selected_kc,
+                            environment: env,
+                            safe_mode: Some(safe_lvl),
+                            ai_policy: None,
+                            jump_chain: Vec::new(),
+                            agent_forwarding: agent_fwd_chk.is_active(),
+                            startup_snippet_id: None,
+                            pre_connect_hook: (!pre_txt.is_empty()).then_some(tb_core::HookSpec {
+                                command: pre_txt,
+                                timeout_seconds: 30,
+                                abort_on_failure: false,
+                            }),
+                            post_disconnect_hook: (!post_txt.is_empty()).then_some(tb_core::HookSpec {
+                                command: post_txt,
+                                timeout_seconds: 30,
+                                abort_on_failure: false,
+                            }),
+                            serial: None,
+                            rdp: if proto == Protocol::Rdp {
+                                Some(tb_core::RdpConfig {
+                                    domain: (!rdp_dom.is_empty()).then_some(rdp_dom),
+                                    enable_tls: rdp_tls_chk.is_active(),
+                                    enable_nla: rdp_nla_chk.is_active(),
+                                    allow_standard_security: !rdp_nla_chk.is_active(),
+                                    ..existing
+                                        .as_ref()
+                                        .and_then(|h| h.rdp.clone())
+                                        .unwrap_or_default()
+                                })
+                            } else {
+                                None
+                            },
+                            keepalive_seconds: Some(keepalive),
+                            tags: tags_vec,
+                            favorite: existing.as_ref().is_some_and(|h| h.favorite),
+                            notes: (!notes_txt.is_empty()).then_some(notes_txt),
+                        };
+                        let host_for_connect = host.clone();
+                        let pw_opt = (!pass_txt.is_empty()).then_some(pass_txt.as_str());
+                        let pem_opt = (!pem_txt.is_empty()).then_some(pem_txt.as_str());
+                        let _ = st.upsert_host(host, pw_opt, pem_opt);
+                        drop(st);
+                        dlg_c.close();
+                        rend_c("");
+                        if let Some(f) = kc_c.borrow().as_ref() {
+                            f();
+                        }
+                        if let Some(s) = sync_c.borrow().as_ref() {
+                            s();
+                        }
+                        if connect_after
+                            && host_for_connect.protocol != Protocol::Rdp
+                            && let Some(f) = open_c.borrow().as_ref()
+                        {
+                            f(Some(host_for_connect), None, None);
+                        }
+                    })
+                };
+                {
+                    let ch = Rc::clone(&commit_host);
+                    save_btn.connect_clicked(move |_| ch(false));
+                }
+                {
+                    let ch = Rc::clone(&commit_host);
+                    save_conn_btn.connect_clicked(move |_| ch(true));
+                }
                 dlg.present(Some(&win_ed));
             })
         };

@@ -166,10 +166,11 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         0x666666, 0xFF6B6E, 0x4ADE80, 0xFBBF24, 0x60A5FA, 0xC084FC, 0x22D3EE, 0xFFFFFF,
     ];
 
-    private const int CellW = 8;
-    private const int CellH = 18;
-    private const int PadX = 12;
-    private const int PadY = 10;
+    // Match macOS NativeTerminalCanvas 1:1 (13.0pt monospace, 18.5pt line height, 12x10 padding)
+    private const double FontSizeDip = 13.0;
+    private const double LineHeightDip = 18.5;
+    private const double PadXDip = 12.0;
+    private const double PadYDip = 10.0;
 
     private readonly LiveTerminalBackend _backend;
     private readonly Image _surface;
@@ -180,8 +181,15 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     private ThemePalette _palette;
     private WriteableBitmap? _bitmap;
     private byte[]? _pixelStaging;
+    private int[] _dxBuf = new int[512];
     private nint _hFontReg;
     private nint _hFontBold;
+    private double _fontScale = 0.0;
+    private int _cellWPx = 8;
+    private int _cellHPx = 19;
+    private int _textOffsetYPx = 2;
+    private double _cellWDip = 7.8;
+    private double _cellHDip = LineHeightDip;
     private int _bmpW;
     private int _bmpH;
     private ushort _lastCols = 100;
@@ -191,6 +199,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     private bool _isFocused;
     private bool _reportedClosed;
     private bool _disposed;
+    private bool _xamlRootHooked;
     private long _lastPointerInteractMs;
     private (int row, int col)? _selStart;
     private (int row, int col)? _selEnd;
@@ -212,7 +221,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
 
         _surface = new Image
         {
-            Stretch = Stretch.None,
+            Stretch = Stretch.Fill,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
@@ -261,6 +270,15 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         _timer.Tick += OnPollTick;
         Loaded += (_, _) =>
         {
+            if (!_xamlRootHooked && _focusHost.XamlRoot is not null)
+            {
+                _xamlRootHooked = true;
+                _focusHost.XamlRoot.Changed += (_, _) =>
+                {
+                    _forceRedraw = true;
+                    SyncResizeIfNeeded();
+                };
+            }
             if (!_disposed && !_reportedClosed) _timer.Start();
             SyncResizeIfNeeded();
             FocusTerminal();
@@ -294,12 +312,15 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
 
     private void SyncResizeIfNeeded()
     {
-        var w = (int)Math.Floor(_focusHost.ActualWidth);
-        var h = (int)Math.Floor(_focusHost.ActualHeight);
-        if (w < 60 || h < 40) return;
+        var aw = _focusHost.ActualWidth;
+        var ah = _focusHost.ActualHeight;
+        if (double.IsNaN(aw) || double.IsInfinity(aw) || double.IsNaN(ah) || double.IsInfinity(ah)) return;
+        if (aw < 60 || ah < 40) return;
 
-        var cols = (ushort)Math.Clamp((w - PadX * 2) / CellW, 20, 400);
-        var rows = (ushort)Math.Clamp((h - PadY * 2) / CellH, 6, 160);
+        var cellW = Math.Max(6.0, _cellWDip);
+        var cellH = Math.Max(12.0, _cellHDip);
+        var cols = (ushort)Math.Clamp((int)Math.Floor((aw - PadXDip * 2.0) / cellW), 20, 400);
+        var rows = (ushort)Math.Clamp((int)Math.Floor((ah - PadYDip * 2.0) / cellH), 6, 160);
         if (cols != _lastCols || rows != _lastRows)
         {
             _lastCols = cols;
@@ -308,7 +329,10 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
             DimensionsChanged?.Invoke(cols, rows);
             _forceRedraw = true;
         }
-        if (w != _bmpW || h != _bmpH)
+        var scale = Math.Max(1.0, _focusHost.XamlRoot?.RasterizationScale ?? 1.0);
+        var physW = Math.Clamp((int)Math.Round(aw * scale), 64, 8192);
+        var physH = Math.Clamp((int)Math.Round(ah * scale), 64, 8192);
+        if (physW != _bmpW || physH != _bmpH || Math.Abs(scale - _fontScale) > 0.01)
         {
             _forceRedraw = true;
         }
@@ -321,8 +345,8 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         _focusHost.CapturePointer(e.Pointer);
         FocusTerminal();
         var pt = e.GetCurrentPoint(_focusHost).Position;
-        var col = Math.Max(0, (int)((pt.X - PadX) / CellW));
-        var row = Math.Max(0, (int)((pt.Y - PadY) / CellH));
+        var col = Math.Max(0, (int)Math.Floor((pt.X - PadXDip) / Math.Max(6.0, _cellWDip)));
+        var row = Math.Max(0, (int)Math.Floor((pt.Y - PadYDip) / Math.Max(12.0, _cellHDip)));
         _selStart = (row, col);
         _selEnd = (row, col);
         _selecting = true;
@@ -334,8 +358,8 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         if (!_selecting) return;
         e.Handled = true;
         var pt = e.GetCurrentPoint(_focusHost).Position;
-        var col = Math.Max(0, (int)((pt.X - PadX) / CellW));
-        var row = Math.Max(0, (int)((pt.Y - PadY) / CellH));
+        var col = Math.Max(0, (int)Math.Floor((pt.X - PadXDip) / Math.Max(6.0, _cellWDip)));
+        var row = Math.Max(0, (int)Math.Floor((pt.Y - PadYDip) / Math.Max(12.0, _cellHDip)));
         _selEnd = (row, col);
         _forceRedraw = true;
     }
@@ -434,6 +458,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
     {
         if (_selStart is null || _selEnd is null || _selStart == _selEnd || _backend.TermHandle == nint.Zero) return;
         var (s, e) = NormalizeSelection(_selStart.Value, _selEnd.Value);
+        var metricsChanged = false;
         if (NativeBridge.TermLockFrameOut(_backend.TermHandle, out var lease) != 0)
         {
             NativeBridge.TermUnlockFramePtr(ref lease);
@@ -470,6 +495,12 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         finally
         {
             NativeBridge.TermUnlockFramePtr(ref lease);
+        }
+
+        // Resize terminal AFTER releasing the frame lock (prevents re-entrant Rust mutex deadlock!)
+        if (metricsChanged)
+        {
+            SyncResizeIfNeeded();
         }
     }
 
@@ -544,15 +575,78 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         catch { }
     }
 
+    private unsafe bool EnsureScaledFonts(nint hdc, double scale)
+    {
+        if (_hFontReg != nint.Zero && _hFontBold != nint.Zero && Math.Abs(scale - _fontScale) <= 0.01)
+            return false;
+
+        if (_hFontReg != nint.Zero) { Gdi32.DeleteObject(_hFontReg); _hFontReg = nint.Zero; }
+        if (_hFontBold != nint.Zero) { Gdi32.DeleteObject(_hFontBold); _hFontBold = nint.Zero; }
+
+        // Negative height in Win32 GDI = exact character em-height in physical pixels (matches macOS 13.0pt 1:1)
+        var fontHeightPx = -Math.Max(10, (int)Math.Round(FontSizeDip * scale));
+        string chosenFace = "Consolas";
+        string[] preferredFaces = ["JetBrains Mono", "Cascadia Mono", "Consolas"];
+        var faceBuf = stackalloc char[64];
+        foreach (var candidate in preferredFaces)
+        {
+            var probe = Gdi32.CreateFontW(fontHeightPx, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0x31, candidate);
+            if (probe == nint.Zero) continue;
+            var prev = Gdi32.SelectObject(hdc, probe);
+            var n = Gdi32.GetTextFaceW(hdc, 64, faceBuf);
+            Gdi32.SelectObject(hdc, prev);
+            Gdi32.DeleteObject(probe);
+            if (n > 0 && new string(faceBuf, 0, n).TrimEnd('\0').Equals(candidate, StringComparison.OrdinalIgnoreCase))
+            {
+                chosenFace = candidate;
+                break;
+            }
+        }
+
+        // ClearType (5) + FIXED_PITCH | FF_MODERN (0x31)
+        _hFontReg = Gdi32.CreateFontW(fontHeightPx, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0x31, chosenFace);
+        _hFontBold = Gdi32.CreateFontW(fontHeightPx, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0x31, chosenFace);
+        _fontScale = scale;
+
+        var prevFont = Gdi32.SelectObject(hdc, _hFontReg);
+        const string sample = "MMMMMMMMMM";
+        fixed (char* sPtr = sample)
+        {
+            if (Gdi32.GetTextExtentPoint32W(hdc, sPtr, sample.Length, out var sz10) && sz10.cx > 0 && sz10.cy > 0)
+            {
+                _cellWPx = Math.Max(6, (int)Math.Round(sz10.cx / (double)sample.Length));
+                _cellHPx = Math.Max(sz10.cy + (int)Math.Round(3.0 * scale), (int)Math.Round(LineHeightDip * scale));
+                _textOffsetYPx = Math.Max(0, (_cellHPx - sz10.cy) / 2);
+            }
+            else
+            {
+                _cellWPx = Math.Max(6, (int)Math.Round(7.8 * scale));
+                _cellHPx = Math.Max(14, (int)Math.Round(LineHeightDip * scale));
+                _textOffsetYPx = Math.Max(1, (int)Math.Round(2.0 * scale));
+            }
+        }
+        Gdi32.SelectObject(hdc, prevFont);
+
+        var prevWDip = _cellWDip;
+        var prevHDip = _cellHDip;
+        _cellWDip = _cellWPx / scale;
+        _cellHDip = _cellHPx / scale;
+        return Math.Abs(_cellWDip - prevWDip) > 0.05 || Math.Abs(_cellHDip - prevHDip) > 0.05;
+    }
+
     private unsafe void RenderFrame()
     {
         if (_disposed || _backend.TermHandle == nint.Zero) return;
         var aw = _focusHost.ActualWidth;
         var ah = _focusHost.ActualHeight;
         if (double.IsNaN(aw) || double.IsInfinity(aw) || double.IsNaN(ah) || double.IsInfinity(ah)) return;
-        var w = Math.Clamp((int)Math.Floor(aw), 64, 4096);
-        var h = Math.Clamp((int)Math.Floor(ah), 64, 4096);
+        if (aw < 64 || ah < 40) return;
 
+        var scale = Math.Max(1.0, _focusHost.XamlRoot?.RasterizationScale ?? 1.0);
+        var w = Math.Clamp((int)Math.Round(aw * scale), 64, 8192);
+        var h = Math.Clamp((int)Math.Round(ah * scale), 64, 8192);
+
+        var metricsChanged = false;
         if (NativeBridge.TermLockFrameOut(_backend.TermHandle, out var lease) != 0)
         {
             NativeBridge.TermUnlockFramePtr(ref lease);
@@ -561,7 +655,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         try
         {
             if (lease.Cells == nint.Zero || lease.Cols == 0 || lease.Rows == 0) return;
-            if (!_forceRedraw && lease.DirtyGen == _lastRenderedGen && w == _bmpW && h == _bmpH)
+            if (!_forceRedraw && lease.DirtyGen == _lastRenderedGen && w == _bmpW && h == _bmpH && Math.Abs(scale - _fontScale) <= 0.01)
                 return;
             _lastRenderedGen = lease.DirtyGen;
             _forceRedraw = false;
@@ -573,6 +667,8 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                 _bmpH = h;
                 _surface.Source = _bitmap;
             }
+            _surface.Width = aw;
+            _surface.Height = ah;
 
             var bgRgb = PureNeutralTokens.ParseRgb24(_palette.Canvas);
             var fgRgb = PureNeutralTokens.ParseRgb24(_palette.Text);
@@ -599,12 +695,15 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
             }
 
             var oldBmp = Gdi32.SelectObject(hdc, hDib);
-            if (_hFontReg == nint.Zero)
-                _hFontReg = Gdi32.CreateFontW(-15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0x31, "Cascadia Mono");
-            if (_hFontBold == nint.Zero)
-                _hFontBold = Gdi32.CreateFontW(-15, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 5, 0x31, "Cascadia Mono");
+            metricsChanged = EnsureScaledFonts(hdc, scale);
             var oldFont = Gdi32.SelectObject(hdc, _hFontReg);
             Gdi32.SetBkMode(hdc, 1); // TRANSPARENT
+
+            var padXPx = (int)Math.Round(PadXDip * scale);
+            var padYPx = (int)Math.Round(PadYDip * scale);
+            var cellW = _cellWPx;
+            var cellH = _cellHPx;
+            var strokePx = Math.Max(1, (int)Math.Round(scale));
 
             try
             {
@@ -623,9 +722,13 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                     normEnd = ne;
                 }
 
+                if (_dxBuf.Length < cols)
+                    _dxBuf = new int[Math.Max(cols, 512)];
+                for (var i = 0; i < cols; i++) _dxBuf[i] = cellW;
+
                 for (var r = 0; r < rows; r++)
                 {
-                    var y = PadY + r * CellH;
+                    var y = padYPx + r * cellH;
                     if (y >= h) break;
                     var rowBase = r * cols;
                     if (rowBase + cols > totalCells) break;
@@ -633,7 +736,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                     // Draw cell backgrounds, selection, and cursor
                     for (var c = 0; c < cols; c++)
                     {
-                        var x = PadX + c * CellW;
+                        var x = padXPx + c * cellW;
                         if (x >= w) break;
                         var cell = cells[rowBase + c];
                         var isSel = normStart is not null && normEnd is not null
@@ -646,19 +749,19 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                         {
                             if (_isFocused)
                             {
-                                FillGdiRect(hdc, x, y + 1, CellW, CellH - 2, cursorRgb);
+                                FillGdiRect(hdc, x, y + strokePx, cellW, cellH - strokePx * 2, cursorRgb);
                             }
                             else
                             {
-                                FillGdiRect(hdc, x, y + 1, CellW, 1, cursorRgb);
-                                FillGdiRect(hdc, x, y + CellH - 2, CellW, 1, cursorRgb);
-                                FillGdiRect(hdc, x, y + 1, 1, CellH - 2, cursorRgb);
-                                FillGdiRect(hdc, x + CellW - 1, y + 1, 1, CellH - 2, cursorRgb);
+                                FillGdiRect(hdc, x, y + strokePx, cellW, strokePx, cursorRgb);
+                                FillGdiRect(hdc, x, y + cellH - strokePx * 2, cellW, strokePx, cursorRgb);
+                                FillGdiRect(hdc, x, y + strokePx, strokePx, cellH - strokePx * 2, cursorRgb);
+                                FillGdiRect(hdc, x + cellW - strokePx, y + strokePx, strokePx, cellH - strokePx * 2, cursorRgb);
                             }
                         }
                         else if (isSel)
                         {
-                            FillGdiRect(hdc, x, y, CellW, CellH, selRgb);
+                            FillGdiRect(hdc, x, y, cellW, cellH, selRgb);
                         }
                         else
                         {
@@ -666,12 +769,12 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                             if (bgMode != 0)
                             {
                                 var cellBg = ResolveRgb(cell.BgRgb, bgMode, bgRgb);
-                                FillGdiRect(hdc, x, y, CellW, CellH, cellBg);
+                                FillGdiRect(hdc, x, y, cellW, cellH, cellBg);
                             }
                         }
                     }
 
-                    // Batch contiguous same-style text runs
+                    // Batch contiguous same-style text runs with explicit lpDx locking EVERY glyph to exact cellW!
                     var cIdx = 0;
                     while (cIdx < cols)
                     {
@@ -695,7 +798,11 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
                             var fgColor = ResolveRgb(first.FgRgb, fgMode, fgRgb);
                             Gdi32.SelectObject(hdc, bold ? _hFontBold : _hFontReg);
                             Gdi32.SetTextColor(hdc, RgbToColorRef(fgColor));
-                            Gdi32.ExtTextOutW(hdc, PadX + cIdx * CellW, y + 1, 0, nint.Zero, runStr, (uint)runStr.Length, nint.Zero);
+                            fixed (char* strPtr = runStr)
+                            fixed (int* dxPtr = _dxBuf)
+                            {
+                                Gdi32.ExtTextOutW(hdc, padXPx + cIdx * cellW, y + _textOffsetYPx, 0, nint.Zero, strPtr, (uint)runStr.Length, dxPtr);
+                            }
                         }
                         cIdx = endIdx;
                     }
@@ -734,6 +841,12 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         finally
         {
             NativeBridge.TermUnlockFramePtr(ref lease);
+        }
+
+        // Resize terminal AFTER releasing the frame lock (prevents re-entrant Rust mutex deadlock!)
+        if (metricsChanged)
+        {
+            SyncResizeIfNeeded();
         }
     }
 
@@ -835,6 +948,13 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
             public int bottom;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct SIZE
+        {
+            public int cx;
+            public int cy;
+        }
+
         [DllImport("gdi32.dll")]
         public static extern nint CreateCompatibleDC(nint hdc);
 
@@ -853,6 +973,12 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
         public static extern nint CreateFontW(int cHeight, int cWidth, int cEscapement, int cOrientation, int cWeight, uint bItalic, uint bUnderline, uint bStrikeOut, uint iCharSet, uint iOutPrecision, uint iClipPrecision, uint iQuality, uint iPitchAndFamily, string pszFaceName);
 
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+        public static extern unsafe int GetTextFaceW(nint hdc, int c, char* lpName);
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+        public static extern unsafe bool GetTextExtentPoint32W(nint hdc, char* lpString, int c, out SIZE psizl);
+
         [DllImport("gdi32.dll")]
         public static extern uint SetTextColor(nint hdc, uint color);
 
@@ -860,7 +986,7 @@ public sealed class NativeTerminalCanvas : UserControl, IDisposable
         public static extern int SetBkMode(nint hdc, int mode);
 
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
-        public static extern bool ExtTextOutW(nint hdc, int x, int y, uint options, nint lprect, string lpString, uint c, nint lpDx);
+        public static extern unsafe bool ExtTextOutW(nint hdc, int x, int y, uint options, nint lprect, char* lpString, uint c, int* lpDx);
 
         [DllImport("gdi32.dll")]
         public static extern nint CreateSolidBrush(uint color);

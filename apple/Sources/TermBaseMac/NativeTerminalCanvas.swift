@@ -97,8 +97,8 @@ final class NativeTerminalNSView: NSView {
     init(backend: LiveTerminalBackend, themeMode: TermBaseThemeMode) {
         self.backend = backend
         self.themeMode = themeMode
-        let sample = ("M" as NSString).size(withAttributes: [.font: monoFont])
-        self.charWidth = max(7.5, ceil(sample.width))
+        let sample10 = ("MMMMMMMMMM" as NSString).size(withAttributes: [.font: monoFont])
+        self.charWidth = max(7.0, sample10.width / 10.0)
         super.init(frame: .zero)
         wantsLayer = true
         applyCanvasBackground()

@@ -38,8 +38,9 @@ const ANSI_16: [u32; 16] = [
     0x00FF_FFFF,
 ];
 
-const CELL_W: f64 = 8.0;
-const CELL_H: f64 = 18.0;
+// Match macOS & Windows 1:1 (13.0px monospace, 18.5px line height, 12x10 padding)
+const FONT_SIZE_PX: f64 = 13.0;
+const CELL_H: f64 = 18.5;
 const PAD_X: f64 = 12.0;
 const PAD_Y: f64 = 10.0;
 
@@ -173,6 +174,7 @@ impl NativeTerminalPane {
         let theme = Rc::new(Cell::new(initial_theme));
         let alive = Rc::new(Cell::new(true));
         let dims = Rc::new(Cell::new((100u16, 32u16)));
+        let cell_w_rc = Rc::new(Cell::new(7.8_f64));
         let sel_start: Rc<Cell<Option<(usize, usize)>>> = Rc::new(Cell::new(None));
         let sel_end: Rc<Cell<Option<(usize, usize)>>> = Rc::new(Cell::new(None));
 
@@ -183,9 +185,13 @@ impl NativeTerminalPane {
             .can_focus(true)
             .build();
 
-        // Draw cell grid via Cairo
+        // Draw cell grid via Cairo (crisp subpixel/slight-hinted 13.0px monospace, exact measured cell advance)
         {
             let emu_d = Rc::clone(&emu);
+            let bk_d = Rc::clone(&backend);
+            let dims_d = Rc::clone(&dims);
+            let on_dims_d = Rc::clone(&on_dims);
+            let cell_w_d = Rc::clone(&cell_w_rc);
             let theme_d = Rc::clone(&theme);
             let sel_s = Rc::clone(&sel_start);
             let sel_e = Rc::clone(&sel_end);
@@ -201,6 +207,59 @@ impl NativeTerminalPane {
 
                 cr.set_source_rgb(bg_r, bg_g, bg_b);
                 let _ = cr.paint();
+
+                if let Ok(mut fopts) = cairo::FontOptions::new() {
+                    fopts.set_antialias(cairo::Antialias::Subpixel);
+                    fopts.set_hint_style(cairo::HintStyle::Slight);
+                    cr.set_font_options(&fopts);
+                }
+
+                // Measure true glyph advance of the resolved monospace font at 13.0px (matches macOS & Windows 1:1)
+                cr.select_font_face(
+                    "monospace",
+                    cairo::FontSlant::Normal,
+                    cairo::FontWeight::Normal,
+                );
+                cr.set_font_size(FONT_SIZE_PX);
+                let measured_w = cr
+                    .text_extents("MMMMMMMMMM")
+                    .ok()
+                    .map_or(7.8, |te| (te.x_advance() / 10.0).max(6.5));
+                let text_baseline = cr.font_extents().ok().map_or(13.5, |fe| {
+                    ((CELL_H - fe.height()).max(0.0) * 0.5) + fe.ascent()
+                });
+                let prev_w = cell_w_d.get();
+                if (measured_w - prev_w).abs() > 0.05 {
+                    cell_w_d.set(measured_w);
+                    let uw = (f64::from(width) - PAD_X * 2.0).max(20.0);
+                    let uh = (f64::from(height) - PAD_Y * 2.0).max(20.0);
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let new_cols = ((uw / measured_w) as u16).clamp(20, 400);
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let new_rows = ((uh / CELL_H) as u16).clamp(6, 160);
+                    if dims_d.get() != (new_cols, new_rows) {
+                        dims_d.set((new_cols, new_rows));
+                        if let Ok(nd) = TerminalDimensions::new(new_cols, new_rows) {
+                            emu_d.borrow_mut().resize(nd);
+                        }
+                        bk_d.resize(new_cols, new_rows);
+                        on_dims_d(new_cols, new_rows);
+                    }
+                }
+                let cell_w = cell_w_d.get();
+
+                // Check if bold advance differs from regular so bold runs NEVER drift/overlap!
+                cr.select_font_face(
+                    "monospace",
+                    cairo::FontSlant::Normal,
+                    cairo::FontWeight::Bold,
+                );
+                cr.set_font_size(FONT_SIZE_PX);
+                let bold_w = cr
+                    .text_extents("MMMMMMMMMM")
+                    .ok()
+                    .map_or(cell_w, |te| te.x_advance() / 10.0);
+                let bold_needs_per_cell = (bold_w - cell_w).abs() > 0.05;
 
                 let focused = widget.has_focus();
                 let norm_sel = match (sel_s.get(), sel_e.get()) {
@@ -237,7 +296,7 @@ impl NativeTerminalPane {
                     // Cell backgrounds, selection highlight, and emerald cursor
                     for c in 0..cols {
                         #[allow(clippy::cast_precision_loss)]
-                        let x = PAD_X + (c as f64) * CELL_W;
+                        let x = PAD_X + (c as f64) * cell_w;
                         if x > w_f {
                             break;
                         }
@@ -255,18 +314,18 @@ impl NativeTerminalPane {
                         if is_cursor {
                             if focused {
                                 cr.set_source_rgba(34.0 / 255.0, 197.0 / 255.0, 94.0 / 255.0, 0.85);
-                                cr.rectangle(x, y + 1.0, CELL_W, CELL_H - 2.0);
+                                cr.rectangle(x, y + 1.0, cell_w, CELL_H - 2.0);
                                 let _ = cr.fill();
                             } else {
                                 cr.set_source_rgba(34.0 / 255.0, 197.0 / 255.0, 94.0 / 255.0, 0.65);
                                 cr.set_line_width(1.0);
-                                cr.rectangle(x + 0.5, y + 1.5, CELL_W - 1.0, CELL_H - 3.0);
+                                cr.rectangle(x + 0.5, y + 1.5, cell_w - 1.0, CELL_H - 3.0);
                                 let _ = cr.stroke();
                             }
                         } else if is_sel {
                             let gray = if is_dark { 0.35 } else { 0.78 };
                             cr.set_source_rgba(gray, gray, gray, 0.65);
-                            cr.rectangle(x, y, CELL_W, CELL_H);
+                            cr.rectangle(x, y, cell_w, CELL_H);
                             let _ = cr.fill();
                         } else {
                             let bg_mode = color_mode::bg(cell.color_mode);
@@ -274,13 +333,13 @@ impl NativeTerminalPane {
                                 let (rr, gg, bb) =
                                     rgb_tuple(resolve_rgb(cell.bg_rgb, bg_mode, default_bg));
                                 cr.set_source_rgb(rr, gg, bb);
-                                cr.rectangle(x, y, CELL_W + 0.5, CELL_H);
+                                cr.rectangle(x, y, cell_w + 0.5, CELL_H);
                                 let _ = cr.fill();
                             }
                         }
                     }
 
-                    // Contiguous styled text runs
+                    // Contiguous styled text runs (exact measured advance; per-cell fallback if bold differs)
                     let mut c_idx = 0;
                     while c_idx < cols {
                         let first = cells[row_base + c_idx];
@@ -314,11 +373,24 @@ impl NativeTerminalPane {
                                     cairo::FontWeight::Normal
                                 },
                             );
-                            cr.set_font_size(13.0);
-                            #[allow(clippy::cast_precision_loss)]
-                            let tx = PAD_X + (c_idx as f64) * CELL_W;
-                            cr.move_to(tx, y + 13.5);
-                            let _ = cr.show_text(trimmed);
+                            cr.set_font_size(FONT_SIZE_PX);
+                            if bold && bold_needs_per_cell {
+                                let mut buf = [0u8; 4];
+                                for (offset, ch) in trimmed.chars().enumerate() {
+                                    if ch == ' ' {
+                                        continue;
+                                    }
+                                    #[allow(clippy::cast_precision_loss)]
+                                    let gx = PAD_X + ((c_idx + offset) as f64) * cell_w;
+                                    cr.move_to(gx, y + text_baseline);
+                                    let _ = cr.show_text(ch.encode_utf8(&mut buf));
+                                }
+                            } else {
+                                #[allow(clippy::cast_precision_loss)]
+                                let tx = PAD_X + (c_idx as f64) * cell_w;
+                                cr.move_to(tx, y + text_baseline);
+                                let _ = cr.show_text(trimmed);
+                            }
                         }
                         c_idx = end_idx;
                     }
@@ -331,11 +403,13 @@ impl NativeTerminalPane {
             let emu_r = Rc::clone(&emu);
             let bk_r = Rc::clone(&backend);
             let dims_r = Rc::clone(&dims);
+            let cw_r = Rc::clone(&cell_w_rc);
             area.connect_resize(move |a, width, height| {
+                let cw = cw_r.get().max(6.5);
                 let uw = (f64::from(width) - PAD_X * 2.0).max(20.0);
                 let uh = (f64::from(height) - PAD_Y * 2.0).max(20.0);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let cols = ((uw / CELL_W) as u16).clamp(20, 400);
+                let cols = ((uw / cw) as u16).clamp(20, 400);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let rows = ((uh / CELL_H) as u16).clamp(6, 160);
                 if dims_r.get() != (cols, rows) {
@@ -356,10 +430,12 @@ impl NativeTerminalPane {
             let area_c = area.clone();
             let sel_s = Rc::clone(&sel_start);
             let sel_e = Rc::clone(&sel_end);
+            let cw_c = Rc::clone(&cell_w_rc);
             click.connect_pressed(move |_, _, x, y| {
                 area_c.grab_focus();
+                let cw = cw_c.get().max(6.5);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let col = ((x - PAD_X).max(0.0) / CELL_W) as usize;
+                let col = ((x - PAD_X).max(0.0) / cw) as usize;
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let row = ((y - PAD_Y).max(0.0) / CELL_H) as usize;
                 sel_s.set(Some((row, col)));
@@ -372,14 +448,16 @@ impl NativeTerminalPane {
             let area_d = area.clone();
             let sel_s2 = Rc::clone(&sel_start);
             let sel_e2 = Rc::clone(&sel_end);
+            let cw_d = Rc::clone(&cell_w_rc);
             drag.connect_drag_update(move |_, ox, oy| {
                 if let Some((sr, sc)) = sel_s2.get() {
+                    let cw = cw_d.get().max(6.5);
                     #[allow(clippy::cast_precision_loss)]
-                    let base_x = PAD_X + (sc as f64) * CELL_W;
+                    let base_x = PAD_X + (sc as f64) * cw;
                     #[allow(clippy::cast_precision_loss)]
                     let base_y = PAD_Y + (sr as f64) * CELL_H;
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let col = ((base_x + ox - PAD_X).max(0.0) / CELL_W) as usize;
+                    let col = ((base_x + ox - PAD_X).max(0.0) / cw) as usize;
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     let row = ((base_y + oy - PAD_Y).max(0.0) / CELL_H) as usize;
                     sel_e2.set(Some((row, col)));

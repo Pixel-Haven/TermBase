@@ -3115,9 +3115,9 @@ struct McpServerSheet: View {
     @State private var copied = false
 
     private var resolvedCliPath: String {
-        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/termbase").path
+        let bundled = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/termbase").path
         if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
-        let installed = "/Applications/TermBase.app/Contents/MacOS/termbase"
+        let installed = "/Applications/TermBase.app/Contents/Helpers/termbase"
         if FileManager.default.isExecutableFile(atPath: installed) { return installed }
         if FileManager.default.isExecutableFile(atPath: "/usr/local/bin/termbase") { return "/usr/local/bin/termbase" }
         return installed

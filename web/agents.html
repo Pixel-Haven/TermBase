@@ -61,7 +61,7 @@
       <h2>Bundled <code>termbase</code> Binary Locations</h2>
       <p>The <code>termbase</code> CLI &amp; MCP binary ships inside every TermBase desktop installer. You can also open <strong>Command Palette (<code>⌘K</code> / <code>Ctrl+K</code>) → AI Agents &amp; MCP Server…</strong> inside the app for one-click copyable configs.</p>
       <ul>
-        <li><strong>macOS:</strong> <code>/Applications/TermBase.app/Contents/MacOS/termbase</code></li>
+        <li><strong>macOS:</strong> <code>/Applications/TermBase.app/Contents/Helpers/termbase</code></li>
         <li><strong>Windows:</strong> <code>%LOCALAPPDATA%\Programs\TermBase\cli\termbase.exe</code> (also added to <code>PATH</code> as <code>termbase</code>)</li>
         <li><strong>Linux (<code>.deb</code> / <code>.rpm</code>):</strong> <code>/usr/bin/termbase</code> (or pass <code>mcp serve</code> directly to the <code>.AppImage</code>)</li>
       </ul>
@@ -70,7 +70,7 @@
 
       <h3>Claude Code (CLI)</h3>
       <pre class="code-box mono"># macOS
-claude mcp add termbase -- "/Applications/TermBase.app/Contents/MacOS/termbase" mcp serve
+claude mcp add termbase -- "/Applications/TermBase.app/Contents/Helpers/termbase" mcp serve
 
 # Windows (PowerShell)
 claude mcp add termbase -- "$env:LOCALAPPDATA\Programs\TermBase\cli\termbase.exe" mcp serve
@@ -83,7 +83,7 @@ claude mcp add termbase -- termbase mcp serve</pre>
       <pre class="code-box mono">{
   "mcpServers": {
     "termbase": {
-      "command": "/Applications/TermBase.app/Contents/MacOS/termbase",
+      "command": "/Applications/TermBase.app/Contents/Helpers/termbase",
       "args": ["mcp", "serve"]
     }
   }
@@ -91,7 +91,7 @@ claude mcp add termbase -- termbase mcp serve</pre>
 
       <h3>OpenAI Codex (<code>~/.codex/config.toml</code>)</h3>
       <pre class="code-box mono">[mcp_servers.termbase]
-command = "/Applications/TermBase.app/Contents/MacOS/termbase"
+command = "/Applications/TermBase.app/Contents/Helpers/termbase"
 args = ["mcp", "serve"]</pre>
 
       <h3>VS Code (<code>.vscode/mcp.json</code>)</h3>
@@ -99,7 +99,7 @@ args = ["mcp", "serve"]</pre>
   "servers": {
     "termbase": {
       "type": "stdio",
-      "command": "/Applications/TermBase.app/Contents/MacOS/termbase",
+      "command": "/Applications/TermBase.app/Contents/Helpers/termbase",
       "args": ["mcp", "serve"]
     }
   }

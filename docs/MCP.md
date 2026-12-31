@@ -29,7 +29,7 @@ Every TermBase desktop install bundles the `termbase` CLI & MCP server out of th
 
 | Platform | Default Bundled Path |
 | :--- | :--- |
-| **macOS** | `/Applications/TermBase.app/Contents/MacOS/termbase` *(also in `termbase-cli-*.tar.gz`)* |
+| **macOS** | `/Applications/TermBase.app/Contents/Helpers/termbase` *(also in `termbase-cli-*.tar.gz`)* |
 | **Windows** | `%LOCALAPPDATA%\Programs\TermBase\cli\termbase.exe` *(also added to `PATH` by the installer as `termbase`)* |
 | **Linux (`.deb` / `.rpm`)** | `/usr/bin/termbase` *(on `PATH` as `termbase`)* |
 | **Linux (`.AppImage`)** | `/path/to/TermBase-0.1.0-linux-amd64.AppImage` *(automatically dispatches `mcp serve` to the bundled CLI)* |
@@ -54,7 +54,7 @@ Every TermBase desktop install bundles the `termbase` CLI & MCP server out of th
 
 **macOS:**
 ```bash
-claude mcp add termbase -- "/Applications/TermBase.app/Contents/MacOS/termbase" mcp serve
+claude mcp add termbase -- "/Applications/TermBase.app/Contents/Helpers/termbase" mcp serve
 ```
 
 **Windows (PowerShell):**
@@ -82,7 +82,7 @@ Edit your Claude Desktop config file:
 {
   "mcpServers": {
     "termbase": {
-      "command": "/Applications/TermBase.app/Contents/MacOS/termbase",
+      "command": "/Applications/TermBase.app/Contents/Helpers/termbase",
       "args": ["mcp", "serve"]
     }
   }
@@ -101,7 +101,7 @@ Add to `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project):
 {
   "mcpServers": {
     "termbase": {
-      "command": "/Applications/TermBase.app/Contents/MacOS/termbase",
+      "command": "/Applications/TermBase.app/Contents/Helpers/termbase",
       "args": ["mcp", "serve"]
     }
   }
@@ -118,7 +118,7 @@ Add to `~/.gemini/antigravity/mcp_config.json`:
 {
   "mcpServers": {
     "termbase": {
-      "command": "/Applications/TermBase.app/Contents/MacOS/termbase",
+      "command": "/Applications/TermBase.app/Contents/Helpers/termbase",
       "args": ["mcp", "serve"]
     }
   }
@@ -133,7 +133,7 @@ Add to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.termbase]
-command = "/Applications/TermBase.app/Contents/MacOS/termbase"
+command = "/Applications/TermBase.app/Contents/Helpers/termbase"
 args = ["mcp", "serve"]
 ```
 
@@ -148,7 +148,7 @@ Add to `.vscode/mcp.json`:
   "servers": {
     "termbase": {
       "type": "stdio",
-      "command": "/Applications/TermBase.app/Contents/MacOS/termbase",
+      "command": "/Applications/TermBase.app/Contents/Helpers/termbase",
       "args": ["mcp", "serve"]
     }
   }
@@ -211,5 +211,5 @@ Verify your MCP server responds cleanly over stdio before wiring it into an AI a
 
 ```bash
 printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_vaults","arguments":{}}}\n' \
-  | /Applications/TermBase.app/Contents/MacOS/termbase mcp serve
+  | /Applications/TermBase.app/Contents/Helpers/termbase mcp serve
 ```

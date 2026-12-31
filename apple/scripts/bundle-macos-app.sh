@@ -62,12 +62,29 @@ rm -f "${ROOT_DIR}/apple/.build/release/TermBaseMac" \
 
 echo "3/4 Packaging ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Helpers" "${APP_BUNDLE}/Contents/Resources"
 cp "${ROOT_DIR}/apple/.build/release/TermBaseMac" "${APP_BUNDLE}/Contents/MacOS/TermBase"
-cp "${ROOT_DIR}/target/release/termbase" "${APP_BUNDLE}/Contents/MacOS/termbase"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/TermBase" "${APP_BUNDLE}/Contents/MacOS/termbase"
+# Place the CLI/MCP helper in Contents/Helpers/termbase (NEVER Contents/MacOS/termbase!)
+# because macOS APFS is case-insensitive and Contents/MacOS/termbase overwrites Contents/MacOS/TermBase.
+cp "${ROOT_DIR}/target/release/termbase" "${APP_BUNDLE}/Contents/Helpers/termbase"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/TermBase" "${APP_BUNDLE}/Contents/Helpers/termbase"
 
-for bin in "${APP_BUNDLE}/Contents/MacOS/TermBase" "${APP_BUNDLE}/Contents/MacOS/termbase"; do
+# Guard rails: verify GUI and CLI binaries are distinct and GUI links AppKit.framework
+if [[ "${APP_BUNDLE}/Contents/MacOS/TermBase" -ef "${APP_BUNDLE}/Contents/Helpers/termbase" ]]; then
+  echo "ERROR: GUI TermBase and CLI termbase resolved to the same file!" >&2
+  exit 1
+fi
+if ! otool -L "${APP_BUNDLE}/Contents/MacOS/TermBase" | grep -q 'AppKit\.framework'; then
+  echo "ERROR: Contents/MacOS/TermBase does not link AppKit.framework (wrong binary copied!):" >&2
+  otool -L "${APP_BUNDLE}/Contents/MacOS/TermBase" >&2
+  exit 1
+fi
+if ! "${APP_BUNDLE}/Contents/Helpers/termbase" --version | grep -q '^termbase '; then
+  echo "ERROR: Contents/Helpers/termbase failed --version smoke check!" >&2
+  exit 1
+fi
+
+for bin in "${APP_BUNDLE}/Contents/MacOS/TermBase" "${APP_BUNDLE}/Contents/Helpers/termbase"; do
   if otool -L "${bin}" | tail -n +2 | grep -qE 'libtb_ffi\.dylib|/Users/|/tmp/|/var/'; then
     echo "ERROR: ${bin} linked a non-system dynamic library:" >&2
     otool -L "${bin}" >&2
@@ -120,21 +137,27 @@ PLIST
 
 echo "4/4 Code-signing and verifying ${APP_BUNDLE} (identity: ${RESOLVED_IDENTITY})..."
 if [[ "${RESOLVED_IDENTITY}" == "-" ]]; then
-  codesign --force --deep --sign "-" --identifier app.termbase.macos "${APP_BUNDLE}"
+  codesign --force --sign "-" --identifier app.termbase.cli "${APP_BUNDLE}/Contents/Helpers/termbase"
+  codesign --force --sign "-" --identifier app.termbase.macos "${APP_BUNDLE}"
 else
+  # Sign nested CLI helper first with hardened runtime + timestamp (no --deep clobbering)
+  codesign --force --options runtime --timestamp \
+    --sign "${RESOLVED_IDENTITY}" \
+    --identifier app.termbase.cli \
+    "${APP_BUNDLE}/Contents/Helpers/termbase"
   TEAM_OU="$(extract_team_ou "${RESOLVED_IDENTITY}")"
   if [[ -n "${TEAM_OU}" ]]; then
     # Pin designated requirement to bundle ID + Apple CA + Team OU so macOS Keychain
     # "Always Allow" persists across every OTA build without requiring restricted
     # provisioning-profile entitlements that break standalone Developer ID launches.
     DESIGNATED_REQ="designated => identifier \"app.termbase.macos\" and anchor apple generic and certificate leaf[subject.OU] = \"${TEAM_OU}\""
-    codesign --force --deep --options runtime --timestamp \
+    codesign --force --options runtime --timestamp \
       --sign "${RESOLVED_IDENTITY}" \
       --identifier app.termbase.macos \
       --requirements "=${DESIGNATED_REQ}" \
       "${APP_BUNDLE}"
   else
-    codesign --force --deep --options runtime --timestamp \
+    codesign --force --options runtime --timestamp \
       --sign "${RESOLVED_IDENTITY}" \
       --identifier app.termbase.macos \
       "${APP_BUNDLE}"
